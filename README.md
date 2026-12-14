@@ -77,6 +77,7 @@ Send ordinary high-volume analytics directly to the [collector](apps/ingest/docs
 ## Guides
 
 - [Studio and app queries](docs/studio.md), [source setup](docs/sources.md) and [migrating and comparing reports](docs/examples.md)
+- [Dashboard parity with PostHog](docs/dashboard-parity.md) and [proposed MCP tools](docs/mcp.md)
 - [Server, Effect, OpenFeature and browser SDKs](apps/flags/docs/sdks.md) and [.NET 8 server SDK](apps/flags/dotnet/README.md)
 - [Audiences, consented sampling, baseline estimates and release previews](apps/flags/docs/audiences.md)
 - [Decision rules and statistical assumptions](apps/flags/docs/statistics.md) and [evidence-backed rollout proposals](docs/proposals.md)
