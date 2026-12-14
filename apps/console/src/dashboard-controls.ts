@@ -2,7 +2,7 @@ import { Html } from "@effect/ui/html"
 import { UiSchema } from "@effect/ui"
 import { Option, Schema, Struct } from "effect"
 import { group, type UI } from "./view"
-import { ValuesSchema } from "./studio-ui"
+import { ValuesSchema, VariableSchema, ScalarSchema, FilterSchema } from "./studio-schema"
 import { Plus, X } from "./icons"
 import type { DashboardFilters, DashboardVariable, Values } from "@waystone/core/studio"
 import { Identifier } from "./studio-ui"
@@ -369,35 +369,6 @@ export function VariableFields<M>(
   )
 }
 
-export const FilterSchema = Schema.Struct({
-  days: Schema.optionalKey(Schema.Number),
-  asOf: Schema.optionalKey(Schema.Number),
-  interval: Schema.optionalKey(Schema.Literals(["day", "week"])),
-  filters: Schema.optionalKey(
-    Schema.mutable(Schema.Array(Schema.Struct({ property: Schema.String, value: Schema.String }))),
-  ),
-  breakdown: Schema.optionalKey(Schema.String),
-  cohort: Schema.optionalKey(Schema.String),
-})
-const ScalarSchema = Schema.Union([Schema.Boolean, Schema.String, Schema.Number])
-export const VariableSchema = Schema.Struct({
-  key: Schema.String,
-  label: Schema.String,
-  type: Schema.Literals(["boolean", "number", "text"]),
-  default: Schema.NullOr(ScalarSchema),
-  options: Schema.optionalKey(
-    Schema.mutable(
-      Schema.Array(
-        Schema.Struct({
-          label: Schema.String,
-          value: ScalarSchema,
-          values: Schema.optionalKey(ValuesSchema),
-          overrideText: Schema.optionalKey(Schema.String),
-        }),
-      ),
-    ),
-  ),
-})
 export const DashboardInput = Schema.Struct({
   variables: Schema.optionalKey(ValuesSchema),
   filters: Schema.optionalKey(FilterSchema),

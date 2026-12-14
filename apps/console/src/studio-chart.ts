@@ -5,7 +5,7 @@ import { FunnelChart } from "./funnel-chart"
 import { Mount, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Schema, Stream } from "effect"
-import { ChartData, ChartOptions, ChartMode, ChartEvents, People } from "./chart-schema"
+import { ChartData, ChartOptions, ChartMode, ChartEvents, People, RowSchema } from "./chart-schema"
 import { ArrowLeft, ArrowRight } from "./icons"
 import { count } from "./ui"
 import "./studio-chart.css"
@@ -182,28 +182,23 @@ const DataTable = Html.component({
   },
 })
 
-type Point = { index: number; value: number; base: number; row: Row }
-type Plot = {
-  labels: string[]
-  series: [string, Point[]][]
-  low: number
-  high: number
-  grouped: boolean
-  numericX: boolean
-}
-const Figure = Schema.Struct({
-  ...ChartOptions,
-  mode: ChartMode,
-  data: Schema.declare<Plot>(
-    (x): x is Plot =>
-      !!x &&
-      typeof x === "object" &&
-      "series" in x &&
-      Array.isArray(x.series) &&
-      "labels" in x &&
-      Array.isArray(x.labels),
-  ),
+const Point = Schema.Struct({
+  index: Schema.Number,
+  value: Schema.Number,
+  base: Schema.Number,
+  row: RowSchema,
 })
+type Point = typeof Point.Type
+const Plot = Schema.Struct({
+  labels: Schema.mutable(Schema.Array(Schema.String)),
+  series: Schema.mutable(Schema.Array(Schema.Tuple([Schema.String, Schema.mutable(Schema.Array(Point))]))),
+  low: Schema.Number,
+  high: Schema.Number,
+  grouped: Schema.Boolean,
+  numericX: Schema.Boolean,
+})
+type Plot = typeof Plot.Type
+const Figure = Schema.Struct({ ...ChartOptions, mode: ChartMode, data: Plot })
 const color = (index: number) => colors[index] ?? "hsl(" + ((index * 137.5) % 360) + ",46%,41%)"
 
 // Category axes follow query order. Give each numerical scatter observation
@@ -240,22 +235,25 @@ function plot(rows: Row[], columns: string[], mode: Display): Plot | undefined {
     series.set(name, items)
   }
   if (!series.size || series.size > (mode === "heatmap" ? 120 : 24)) return
-  const positive = Array(labels.length).fill(0)
-  const negative = Array(labels.length).fill(0)
+  const positive = Array<number>(labels.length).fill(0)
+  const negative = Array<number>(labels.length).fill(0)
   let low = 0,
     high = 0
   for (const points of series.values()) {
     points.sort((a, b) => a.index - b.index)
     let total = 0
-    for (const p of points) {
-      if (mode === "cumulative") p.value = total += p.value
-      if (mode === "stacked") {
-        const baseline = p.value < 0 ? negative : positive
-        p.base = baseline[p.index]
-        baseline[p.index] += p.value
+    for (const [i, point] of points.entries()) {
+      if (mode === "cumulative") {
+        total += point.value
+        points[i] = { ...point, value: total }
+      } else if (mode === "stacked") {
+        const baseline = point.value < 0 ? negative : positive
+        points[i] = { ...point, base: baseline[point.index] }
+        baseline[point.index] += point.value
       }
-      low = Math.min(low, p.value + p.base)
-      high = Math.max(high, p.value + p.base)
+      const y = points[i].value + points[i].base
+      low = Math.min(low, y)
+      high = Math.max(high, y)
     }
   }
   if (!Number.isFinite(high - low)) return

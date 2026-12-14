@@ -231,7 +231,7 @@ export function compileSchema(schema: unknown, label: string) {
           },
         }
       case "format": {
-        const {parse: _parse, ...formatRule} = rule
+        const { parse: _parse, ...formatRule } = rule
         return {
           ...formatRule,
           validate({ node, data, pointer }) {

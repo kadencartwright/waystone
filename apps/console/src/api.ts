@@ -1,6 +1,6 @@
 import { Context, Effect, Layer, Redacted, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
-import type { Config, Flag } from "@waystone/core/types"
+import { ConfigSchema } from "./config-schema"
 import type { StudioAction } from "@waystone/core/studio"
 
 // The query cache needs a non-secret identity, even for a second sign-in to
@@ -17,28 +17,7 @@ export const Access = Schema.Struct({
 })
 export type Access = typeof Access.Type
 
-// A draft is allowed to be incomplete until the domain validator runs on save.
-export const FlagSchema = Schema.declare<Flag>(
-  (v): v is Flag =>
-    typeof v === "object" &&
-    v !== null &&
-    "key" in v &&
-    typeof v.key === "string" &&
-    "variants" in v &&
-    Array.isArray(v.variants) &&
-    "rules" in v &&
-    Array.isArray(v.rules),
-)
-export const ConfigSchema = Schema.declare<Config>(
-  (v): v is Config =>
-    typeof v === "object" &&
-    v !== null &&
-    "flags" in v &&
-    Array.isArray(v.flags) &&
-    v.flags.every(Schema.is(FlagSchema)) &&
-    "segments" in v &&
-    typeof v.segments === "object",
-)
+export { ConfigSchema, FlagSchema } from "./config-schema"
 export const Snapshot = Schema.Struct({ version: Schema.Number, config: ConfigSchema })
 export type Snapshot = typeof Snapshot.Type
 export type Revision = {

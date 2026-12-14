@@ -1,6 +1,8 @@
 import { Effect, Fiber, Redacted, Schema } from "effect"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { transport } from "../src/api"
+import { sampleConfig } from "@waystone/core/sample"
+import { Snapshot, transport } from "../src/api"
+import { StudioCatalogSchema } from "../src/studio-schema"
 import { FetchHttpClient, HttpClient } from "effect/http"
 const request = (...args: Parameters<ReturnType<typeof transport>["request"]>) =>
   Effect.gen(function* () {
@@ -13,6 +15,38 @@ const session = { env: "staging", scope: "session" }
 describe("console requests", () => {
   afterEach(() => {
     vi.unstubAllGlobals()
+  })
+
+  it("validates nested targeting rules without rejecting draft flags", () => {
+    const valid = Schema.is(Snapshot)
+    expect(valid({ version: 1, config: sampleConfig })).toBe(true)
+    const flag = sampleConfig.flags[0]
+    const config = { flags: [{ ...flag, key: "" }], segments: {} }
+    expect(valid({ version: 1, config })).toBe(true)
+    expect(valid({ version: 1, config: { ...config, segments: { all: { not: { any: [null] } } } } })).toBe(
+      false,
+    )
+    expect(valid({ version: 1, config: { ...config, flags: [{ ...flag, variants: [{}] }] } })).toBe(false)
+  })
+
+  it("rejects malformed versioned reports before rendering the catalog", () => {
+    const valid = Schema.is(StudioCatalogSchema)
+    const catalog = { admin: true, tables: [], dashboards: [], sources: [], metrics: [] }
+    const saved = {
+      name: "test",
+      title: "Report",
+      version: 1,
+      createdAt: 1,
+      sql: "select 1",
+      params: {},
+      chart: "table",
+      ttlSeconds: 60,
+    }
+    expect(valid({ ...catalog, queries: [saved] })).toBe(true)
+    expect(valid({ ...catalog, queries: [{ ...saved, params: { count: "integer" } }] })).toBe(false)
+    expect(
+      valid({ ...catalog, queries: [{ ...saved, insight: { kind: "trend", days: 1, events: ["play"] } }] }),
+    ).toBe(false)
   })
 
   it("starts lazily and sends the authenticated Studio request exactly once", async () => {

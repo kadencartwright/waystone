@@ -9,38 +9,13 @@ import type { Config } from "@waystone/core/types"
 import { validateConfig } from "@waystone/core/validation"
 import { Alert } from "./ui"
 import { SqlEditor } from "./sql-editor"
+import { Properties, EventSource } from "./config-schema"
+import { MetricSchema } from "./studio-schema"
 import { Identifier, StudioProps } from "./studio-ui"
 
 const defaultSql = "SELECT user_id FROM events"
 
-const EventSource = Schema.Literals(["server", "browser", "either"])
-const Properties = Schema.Record(
-  Schema.String,
-  Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Null]),
-)
 const parseProperties = Schema.decodeUnknownSync(Schema.fromJsonString(Properties))
-const Published = {
-  key: Schema.String,
-  title: Schema.String,
-  revision: Schema.Number,
-  createdAt: Schema.Number,
-  models: Schema.Record(Schema.String, Schema.Number),
-}
-const MetricSchema = Schema.Union([
-  Schema.Struct({
-    ...Published,
-    kind: Schema.Literal("people"),
-    windowHours: Schema.Number,
-    rule: Schema.Struct({ event: Schema.String, source: EventSource, where: Schema.optionalKey(Properties) }),
-  }),
-  Schema.Struct({
-    ...Published,
-    kind: Schema.Literal("sql"),
-    sql: Schema.String,
-    report: Schema.optionalKey(Schema.String),
-    engine: Schema.optionalKey(Schema.Literal("iceberg")),
-  }),
-])
 const MetricKind = Schema.Literals(["people", "sql"])
 const Report = { name: Schema.String, version: Schema.Number }
 const Fields = Schema.Record(Schema.String, Schema.String)

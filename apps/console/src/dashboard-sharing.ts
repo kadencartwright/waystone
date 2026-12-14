@@ -7,7 +7,8 @@ import { Check, Link2, RotateCcw, Shield, Trash2 } from "./icons"
 import { Alert, Modal, ResourceState } from "./ui"
 import { Session, ConsoleApi, RequestError } from "./api"
 import { BoardSchema, StudioProps } from "./studio-ui"
-import { DashboardSchema, definition } from "./dashboard-editor"
+import { DashboardSchema } from "./studio-schema"
+import { definition } from "./dashboard-editor"
 
 const Credential = Schema.Redacted(Schema.String, { disallowJsonEncode: true })
 const DialogEvents = UiSchema.TaggedEnum({ RequestedClose: {}, RequestedReload: {} })

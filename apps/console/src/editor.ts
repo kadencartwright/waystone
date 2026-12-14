@@ -2,6 +2,7 @@ import { Command, Component, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Clock, Effect, Result, Schema, Struct } from "effect"
 import { group, type UI, attribute } from "./view"
+import { Operators } from "./config-schema"
 import { ConfigSchema, FlagSchema } from "./api"
 import { ArrowUp, FlaskConical, Plus, Trash2 } from "./icons"
 import { isNumeric, metricsFor } from "@waystone/core/measurement"
@@ -23,23 +24,6 @@ import {
 import { ConfirmFlagChange, CustomSplit, VariantGrid } from "./variant-grid"
 import { experimentDefaults, emptyMetric } from "./draft"
 
-const Operators = Schema.Literals([
-  "eq",
-  "neq",
-  "in",
-  "notIn",
-  "gt",
-  "gte",
-  "lt",
-  "lte",
-  "exists",
-  "contains",
-  "startsWith",
-  "endsWith",
-  "semverGte",
-  "semverLt",
-  "cidr",
-])
 const AudienceForm = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("everyone") }),
   Schema.Struct({ kind: Schema.Literal("segment"), segment: Schema.String }),

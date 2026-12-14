@@ -5,7 +5,8 @@ import { Effect, Schema } from "effect"
 import { failureMessage, validateInput } from "./effects"
 import { ConsoleApi, Session } from "./api"
 import { ChevronRight, Database, DatabaseZap, Pencil, Plus, RefreshCw, SquareTerminal, Upload } from "./icons"
-import type { Columns, Row, TableInfo } from "@waystone/core/studio"
+import { TableSchema, ColumnType, ColumnsSchema } from "./studio-schema"
+import type { Columns, Row } from "@waystone/core/studio"
 import { Alert, Modal, count, pretty } from "./ui"
 import { SqlEditor, SqlText } from "./sql-editor"
 import { Identifier, StudioProps } from "./studio-ui"
@@ -13,9 +14,6 @@ import { RowSchema } from "./chart-schema"
 
 const ModelVersion = Schema.Struct({ version: Schema.Number })
 const SyncStatus = Schema.Struct({ status: Schema.String })
-const TableSchema = Schema.declare<TableInfo>(
-  (v): v is TableInfo => !!v && typeof v === "object" && "columns" in v && "kind" in v && "name" in v,
-)
 const TableFormProps = { session: Session, table: Schema.optional(TableSchema) }
 const TableFormEvents = UiSchema.TaggedEnum({ RequestedClose: {}, Saved: { notice: Schema.String } })
 const ModelMessage = UiSchema.TaggedEnum({
@@ -158,8 +156,6 @@ function infer(rows: Row[]): Columns {
   )
 }
 
-const ColumnType = Schema.Literals(["INTEGER", "TEXT", "REAL"])
-const ColumnsSchema = Schema.Record(Schema.String, ColumnType)
 const ImportMessage = UiSchema.TaggedEnum({
   UpdatedName: { name: Schema.String },
   UpdatedRows: { data: Schema.String },

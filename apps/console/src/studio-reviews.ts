@@ -9,8 +9,7 @@ import type { StudioReview } from "@waystone/core/studio"
 import { Session, ConsoleApi, RequestError } from "./api"
 import { Alert, Modal, pretty } from "./ui"
 import { SqlText } from "./sql-editor"
-import { DashboardSchema } from "./dashboard-editor"
-import { QuerySchema } from "./studio-ui"
+import { DashboardSchema, QuerySchema } from "./studio-schema"
 import "./studio-reviews.css"
 
 const date = (value: number) => new Date(value < 1e12 ? value * 1000 : value)

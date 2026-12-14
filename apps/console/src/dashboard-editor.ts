@@ -22,13 +22,8 @@ import {
   type Saved,
   StudioProps,
 } from "./studio-ui"
-import {
-  commitVariables,
-  FilterFields,
-  VariableFields,
-  FilterSchema,
-  VariableSchema,
-} from "./dashboard-controls"
+import { commitVariables, FilterFields, VariableFields } from "./dashboard-controls"
+import { TilesSchema, DashboardSchema } from "./studio-schema"
 import { groupTiles, isReport, move, newId, tileTitle } from "./dashboard-layout"
 import { DashboardNote } from "./dashboard-notes"
 
@@ -38,33 +33,6 @@ export const BoardDraftSchema = Schema.Struct({
   copy: Schema.optional(BoardSchema),
 })
 export type BoardDraft = typeof BoardDraftSchema.Type
-const GroupSchema = Schema.Struct({
-  id: Schema.String,
-  title: Schema.String,
-  collapsed: Schema.optionalKey(Schema.Boolean),
-})
-const AnnotationSchema = Schema.Struct({ date: Schema.String, text: Schema.String })
-const TeamSchema = Schema.mutable(Schema.Array(Schema.String))
-const TilesSchema = Schema.mutable(Schema.Array(TileSchema))
-export const DashboardSchema = Schema.Struct({
-  name: Schema.String,
-  title: Schema.String,
-  tiles: TilesSchema,
-  description: Schema.optionalKey(Schema.String),
-  pinned: Schema.optionalKey(Schema.Boolean),
-  tags: Schema.optionalKey(TeamSchema),
-  folder: Schema.optionalKey(Schema.String),
-  template: Schema.optionalKey(Schema.Boolean),
-  view: Schema.optionalKey(Schema.Literals(["tabs", "sections"])),
-  groups: Schema.optionalKey(Schema.mutable(Schema.Array(GroupSchema))),
-  annotations: Schema.optionalKey(Schema.mutable(Schema.Array(AnnotationSchema))),
-  variables: Schema.optionalKey(Schema.mutable(Schema.Array(VariableSchema))),
-  filters: Schema.optionalKey(FilterSchema),
-  access: Schema.optionalKey(Schema.Literals(["team", "private"])),
-  viewers: Schema.optionalKey(TeamSchema),
-  editors: Schema.optionalKey(TeamSchema),
-  archived: Schema.optionalKey(Schema.Boolean),
-})
 const tileFor = (q: Saved): Tile => ({
   name: q.name,
   version: q.version,

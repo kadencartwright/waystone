@@ -6,7 +6,8 @@ import { Html } from "@effect/ui/html"
 import { validateInput, SelectText, failureMessage } from "./effects"
 import { ConsoleApi, ConfigSchema, Session, RequestError } from "./api"
 import { ChartMode, ValueFormat } from "./chart-schema"
-import { isEventMetric, type Insight } from "@waystone/core/insights"
+import { InsightSchema } from "./studio-schema"
+import { isEventMetric } from "@waystone/core/insights"
 import {
   Braces,
   ChevronRight,
@@ -283,10 +284,6 @@ export const Seed = Schema.Union([
   Schema.Struct({ table: Schema.String, engine: Schema.Literals(["iceberg", "local"]) }),
   Schema.Struct({ query: SavedSchema, values: ValuesSchema }),
 ])
-const InsightSchema = Schema.declare<Insight>(
-  (x): x is Insight =>
-    !!x && typeof x === "object" && "events" in x && Array.isArray(x.events) && "kind" in x,
-)
 const Load = Schema.Struct({
   saved: Schema.optional(SavedSchema),
   initial: QuerySchema,
