@@ -1,5 +1,6 @@
+import { scheduledDatasets } from "./listenerRun.js"
 import { Lake, lakes, type LakeEnv, type LakeConfig } from "./lake.js"
-import { WarehousePrivacy, type Erase } from "./warehousePrivacy.js"
+import { changedRows, WarehousePrivacy, type Erase } from "./warehousePrivacy.js"
 import { metricQueries, type MetricSpec, type PublishedMetric } from "../core/metrics.js"
 import { membership, metricKey, verifyPins, type Pin } from "./metrics.js"
 import type { CaptureRow, Fact } from "../../../../packages/protocol/index.js"
@@ -121,11 +122,13 @@ export class Warehouse {
       PRIMARY KEY(source, uuid))`)
     this.db.exec("CREATE INDEX IF NOT EXISTS ws_event_time ON ws_events(event,timestamp,user_id)")
     this.db.exec("CREATE INDEX IF NOT EXISTS ws_time ON ws_events(timestamp)")
+    this.db.exec("CREATE INDEX IF NOT EXISTS ws_user ON ws_events(user_id)")
     // Use the ingestion journal's accepted identity snapshot when available.
     // A late link changes current reporting without changing recorded experiment units.
     this.db.exec(
       "CREATE TABLE IF NOT EXISTS ws_identity_map(distinct_id TEXT PRIMARY KEY,user_id TEXT NOT NULL)",
     )
+    this.db.exec("CREATE INDEX IF NOT EXISTS ws_person ON ws_identity_map(user_id)")
     this.db.exec(`CREATE VIEW IF NOT EXISTS events AS
       SELECT e.uuid,e.source,COALESCE(i.user_id,e.user_id) AS user_id,e.event,e.timestamp,e.properties,e.session_id
       FROM ws_events e LEFT JOIN ws_identity_map i ON e.user_id=i.distinct_id`)
@@ -137,12 +140,13 @@ export class Warehouse {
         ",PRIMARY KEY(fact_id))",
     )
     this.db.exec("CREATE INDEX IF NOT EXISTS ws_fact_time ON experiment_facts(occurred_at_ms)")
+    this.db.exec("CREATE INDEX IF NOT EXISTS ws_fact_unit ON experiment_facts(unit)")
     this.privacy = new WarehousePrivacy(this.db, this.kv)
     if (!this.table("experiment_facts"))
       this.kv.put(tableKey("experiment_facts"), {
         name: "experiment_facts",
         kind: "events",
-        rows: 0,
+        rows: this.countRows("experiment_facts"),
         columns: factColumns,
         updatedAt: 0,
       })
@@ -150,7 +154,7 @@ export class Warehouse {
       this.kv.put(tableKey("events"), {
         name: "events",
         kind: "events",
-        rows: 0,
+        rows: this.countRows("events"),
         columns: events,
         updatedAt: 0,
       })
@@ -257,7 +261,38 @@ export class Warehouse {
         .sort((a, b) => b.createdAt - a.createdAt),
     }
   }
+  private countRows(name: string) {
+    identifier(name)
+    const table = name === "events" ? "ws_events" : name
+    return this.db.exec<{ n: number }>('SELECT count(*) AS n FROM "' + table + '"').one().n
+  }
+  // The existing catalog is the counter store. One update per affected table
+  // commits alongside the actual SQL changes and the projection checkpoint.
+  private adjustRows(name: string, delta: number, now?: number) {
+    const table = this.table(name)!
+    const rows = table.rows + delta
+    this.kv.put(tableKey(name), {
+      ...table,
+      rows: rows < 0 ? this.countRows(name) : rows,
+      updatedAt: now ?? table.updatedAt,
+    })
+    // Replacements and identity links can change results with zero net rows.
+    this.bump(name)
+  }
+  private reconcileCounts(now: number) {
+    if (now - (this.kv.get<number>("countAudit") ?? 0) < interval(7 * 24 * 60)) return
+    this.store.transactionSync(() => {
+      for (const name of ["events", "experiment_facts"]) {
+        const table = this.table(name)!
+        const rows = this.countRows(name)
+        if (rows !== table.rows) this.kv.put(tableKey(name), { ...table, rows })
+      }
+      this.kv.put("countAudit", now)
+    })
+  }
   private project(entries: Entry[], now: number) {
+    let addedFacts = 0,
+      addedEvents = 0
     let hasFacts = false,
       hasEvents = false
     const denied = this.privacy.denied()
@@ -276,7 +311,8 @@ export class Warehouse {
       }
       if ("fact_id" in row) {
         if (row.occurred_at_ms >= now - horizon) {
-          this.db.exec(
+          addedFacts += changedRows(
+            this.db,
             "INSERT OR IGNORE INTO experiment_facts VALUES (" +
               Object.keys(factColumns)
                 .map(() => "?")
@@ -298,7 +334,8 @@ export class Warehouse {
       if (row.event === "$identify" || row.event === "$create_alias")
         for (const key of ["$anon_distinct_id", "anon_distinct_id", "$alias", "alias"]) delete properties[key]
       const session = properties.$session_id
-      this.db.exec(
+      addedEvents += changedRows(
+        this.db,
         "INSERT OR IGNORE INTO ws_events VALUES (?,?,?,?,?,?,?)",
         row.uuid,
         row.source,
@@ -309,29 +346,11 @@ export class Warehouse {
         typeof session === "string" ? session : null,
       )
     }
-    const dropped = this.db.exec(
-      "DELETE FROM experiment_facts WHERE occurred_at_ms<?",
-      now - horizon,
-    ).rowsWritten
-    if (hasFacts || dropped) {
-      const rows = this.db.exec("SELECT count(*) AS n FROM experiment_facts").one().n
-      this.kv.put(tableKey("experiment_facts"), {
-        name: "experiment_facts",
-        kind: "events",
-        rows,
-        columns: factColumns,
-        updatedAt: now,
-      })
-      this.invalidate(tableKey("experiment_facts"))
-    }
-    const removed = this.db.exec("DELETE FROM ws_events WHERE timestamp<?", now - horizon).rowsWritten
-    if (hasEvents || removed) this.setEvents(now)
+    const dropped = changedRows(this.db, "DELETE FROM experiment_facts WHERE occurred_at_ms<?", now - horizon)
+    if (hasFacts || dropped) this.adjustRows("experiment_facts", addedFacts - dropped, now)
+    const removed = changedRows(this.db, "DELETE FROM ws_events WHERE timestamp<?", now - horizon)
+    if (hasEvents || removed) this.adjustRows("events", addedEvents - removed, now)
     return { ok: true }
-  }
-  private setEvents(now: number) {
-    const rows = this.db.exec("SELECT count(*) AS n FROM ws_events").one().n
-    this.kv.put(tableKey("events"), { name: "events", kind: "events", columns: events, rows, updatedAt: now })
-    this.invalidate(tableKey("events"))
   }
   private replace(name: string, columns: Columns, rows: Row[], now: number, source?: Source) {
     identifier(name)
@@ -343,14 +362,30 @@ export class Warehouse {
     }
     if (name === "events") {
       check(source?.kind === "lake-events", "The events table is managed by capture")
-      // Reconcile the overlapping lake window by producer and stable event ID.
-      for (const row of rows)
-        if (Number(row.timestamp) >= now - horizon)
-          this.db.exec(
-            "INSERT OR REPLACE INTO ws_events VALUES (?,?,?,?,?,?,?)",
-            ...Object.keys(events).map((k) => row[k]),
+      // SQLite REPLACE reports one change even on an overwrite. Only a
+      // successful first insert contributes to the count.
+      let added = 0
+      for (const row of rows) {
+        if (typeof row.timestamp !== "number" || row.timestamp < now - horizon) continue
+        const values = Object.keys(events).map((k) => row[k])
+        if (
+          changedRows(
+            this.db,
+            "INSERT INTO ws_events VALUES (?,?,?,?,?,?,?) ON CONFLICT(source,uuid) DO NOTHING",
+            ...values,
           )
-      this.setEvents(now)
+        ) {
+          added++
+        } else {
+          this.db.exec(
+            `UPDATE ws_events SET user_id=?3,event=?4,timestamp=?5,properties=?6,session_id=?7
+             WHERE source=?2 AND uuid=?1
+             AND (user_id,event,timestamp,properties,session_id) IS NOT (?3,?4,?5,?6,?7)`,
+            ...values,
+          )
+        }
+      }
+      this.adjustRows("events", added, now)
       return { ok: true }
     }
     const kind = source ? "source" : "import"
@@ -642,11 +677,8 @@ export class Warehouse {
     const affected = this.privacy.purge(t)
     this.cache.clear()
     const invalid = new Set<string>()
-    for (const name of affected) {
-      const table = this.table(name)!
-      const rows = this.db.exec('SELECT count(*) AS n FROM "' + name + '"').one().n
-      this.kv.put(tableKey(name), { ...table, rows })
-      this.bump(name)
+    for (const [name, removed] of affected) {
+      this.adjustRows(name, -removed)
       invalid.add(tableKey(name))
     }
     // A stale model is still directly queryable. Remove all affected snapshots
@@ -756,8 +788,9 @@ export class Warehouse {
     if (!env) return
     const config = lakes(this.bindings.WAYSTONE_LAKE).get(env)
     if (!config) return
+    const scheduled = new Set(scheduledDatasets(config))
     for (const info of this.lake.info(config)) {
-      if (info.status !== "staging") continue
+      if (!scheduled.has(info.name) || info.status !== "staging") continue
       try {
         const status = await this.lake.step(env, config, info.name)
         if (status === "staging") await this.store.setAlarm(Date.now() + 1000)
@@ -793,6 +826,7 @@ export class Warehouse {
       }
       if (["preview", "run", "tile", "freeze"].includes(task.op))
         return Response.json(await this.dispatch(task, now))
+      if (task.op === "tick") this.reconcileCounts(now)
       if (task.op === "tick" || task.op === "refresh")
         return Response.json(this.refresh(now, task.op === "refresh" ? task.name : undefined))
       return Response.json(this.store.transactionSync(() => this.dispatch(task, now)))

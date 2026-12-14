@@ -4,6 +4,9 @@ export type LakeInfo = {
   everyMinutes: number
   updatedAt?: number
   rowsStaged?: number
+  rowsPublished?: number
+  compacted?: number
+  mode?: "incremental" | "full"
   status: "ready" | "pending" | "staging" | "verifying" | "failed" | "stale"
 }
 

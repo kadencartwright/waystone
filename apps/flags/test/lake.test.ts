@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs"
+import { local } from "../scripts/local.ts"
+import { scheduledDatasets } from "../src/worker/listenerRun.ts"
 import { DatabaseSync } from "node:sqlite"
 import { afterEach, expect, it, vi } from "vitest"
 import { Lake, lakes, type LakeRecord, type Page } from "../src/worker/lake.ts"
@@ -48,7 +51,7 @@ afterEach(() => {
 
 // Run emitted SQL against an independent table. Only the Basin JSON functions
 // are adapted. Stream visibility is controlled independently of send success.
-function fixture(pull: (url: URL) => Page) {
+function fixture(pull: (url: URL) => Page, index?: DurableObjectNamespace) {
   const kv = new Map<string, unknown>()
   const state = {
     get: <T>(k: string) => structuredClone(kv.get(k)) as T | undefined,
@@ -87,11 +90,12 @@ function fixture(pull: (url: URL) => Page) {
   }
   vi.stubGlobal("fetch", async (input: URL | string, init: RequestInit) => {
     const url = new URL(input)
-    if (url.hostname === "upstream.invalid") return Response.json(pull(url))
+    if (url.hostname === "upstream.invalid" || url.hostname === "exports.invalid")
+      return Response.json(pull(url))
     const sql = JSON.parse(String(init.body)).query
     return Response.json({ success: true, result: { rows: db.prepare(sql).all() } })
   })
-  const open = () => new Lake(state as unknown as SyncKvStorage, { DATASETS: stream })
+  const open = () => new Lake(state as unknown as SyncKvStorage, { DATASETS: stream, LISTENER_INDEX: index })
   const query = (lake: Lake) =>
     lake.query(env, config, spec, 1, { minimum: 1 }, lake.pin(config, spec), false)
   return {
@@ -253,3 +257,184 @@ it("requires a contiguous delta chain and revokes cached generations on erasure 
   lake.invalidate(config)
   await expect(f.query(lake)).rejects.toThrow("Awaiting")
 })
+
+it("keeps old keys through 40 incremental model refreshes and falls back after a source reset", async () => {
+  let revision = 0
+  const f = fixture((url) => {
+    const base = url.searchParams.get("since")
+    if (!revision) return { snapshot: "0", rows: [order("keep"), order("reject"), order("change")] }
+    if (revision === 41) {
+      expect(base).toBeNull()
+      return { snapshot: "41", rows: [order("replacement")] }
+    }
+    expect(base).toBe(String(revision - 1))
+    return {
+      delta: true,
+      base: String(revision - 1),
+      snapshot: String(revision),
+      rows: [order(revision === 1 ? "reject" : "change", revision - 1)],
+    }
+  })
+  const report: QuerySpec = {
+    ...spec,
+    name: "paid",
+    sql: "SELECT id, amount FROM positive ORDER BY id",
+    params: {},
+  }
+  const config = lakes(
+    JSON.stringify({
+      live: {
+        ...registry,
+        datasets: {
+          orders: source,
+          positive: {
+            kind: "model",
+            inputs: ["orders"],
+            incremental: "keyed",
+            sql: "SELECT * FROM orders WHERE amount>0",
+            key: source.key,
+            columns: source.columns,
+            pageSize: 1,
+            everyMinutes: 15,
+          },
+        },
+        reports: { paid: { ...report, inputs: ["positive"] } },
+      },
+    }),
+  ).get(env)!
+  const lake = f.open()
+  const read = async () =>
+    (await lake.query(env, config, report, 1, {}, lake.pin(config, report), false)).rows
+  const finish = async (name: string) => {
+    f.commit()
+    expect(await f.open().step(env, config, name)).toBe("ready")
+  }
+  for (; revision <= 41; revision++) {
+    expect(await lake.step(env, config, "orders", true, revision === 41)).toBe("verifying")
+    await finish("orders")
+    expect(await lake.step(env, config, "positive", true)).toBe("verifying")
+    if (revision > 0) {
+      expect(f.staged).toHaveLength(1)
+      expect(f.staged[0].deleted).toBe(revision === 1)
+    }
+    if (revision === 1) expect((await read()).map((r) => r.id)).toContain("reject")
+    await finish("positive")
+    if (revision === 40)
+      expect(await read()).toEqual([
+        { id: "change", amount: 39 },
+        { id: "keep", amount: 2 },
+      ])
+  }
+  expect(await read()).toEqual([{ id: "replacement", amount: 2 }])
+})
+
+const example = () => JSON.parse(readFileSync("examples/listener-lake.json", "utf8")).staging
+
+it("schedules one matched group, rejecting incomplete sources and mismatched cadences", () => {
+  const registry = example()
+  expect(scheduledDatasets(lakes(JSON.stringify({ live: registry })).get(env)!)).toEqual(["listens"])
+  registry.datasets.content.everyMinutes = 30
+  expect(() => lakes(JSON.stringify({ live: registry }))).toThrow()
+  registry.datasets.content.everyMinutes = 15
+  registry.datasets.history.profile = "sql-server-listens"
+  expect(() => lakes(JSON.stringify({ live: registry }))).toThrow()
+})
+
+it("publishes verified listener deltas across a restart, a no-op, partition replacement and a reset", async () => {
+  const runtime = await local({ admin: "operator", secret: "secret" })
+  try {
+    const index = (await runtime.getDurableObjectNamespace(
+      "LISTENER_INDEX",
+    )) as unknown as DurableObjectNamespace
+    const registry = example()
+    for (const n of ["blended", "listeners"]) registry.datasets[n].compactAfterRows = 1
+    const cfg = lakes(JSON.stringify({ live: registry })).get(env)!
+    const now = Date.now()
+    const first = { id: "one", user_id: "u", cms_id: "x", created_utc: now, progress_percentage: 40 }
+    const old = { ...first, id: "two", created_utc: now - 45 * 86400000 }
+    let tick = 1,
+      pulls = 0
+    const f = fixture((url) => {
+      pulls++
+      const base = url.searchParams.get("since")
+      if (tick === 1 || tick === 5) expect(base).toBeNull()
+      else expect(base).toBe(String(tick - 1))
+      const page = { snapshot: String(tick), ...(base ? { base, delta: true } : {}) }
+      if (url.pathname === "/listens") {
+        if (tick === 1) return { ...page, rows: [first, old] }
+        if (tick === 3) return { ...page, rows: [{ ...first, user_id: "v" }] }
+        if (tick === 4) return { ...page, rows: [], deleted: ["one"] }
+      }
+      return { ...page, rows: [] }
+    }, index)
+    let lake = f.open()
+    const query = async (name: string) => {
+      const report: QuerySpec = {
+        name: "listed",
+        title: "Listed",
+        chart: "table",
+        engine: "basin",
+        params: {},
+        sql: "SELECT listen_id,user_id FROM " + name + " ORDER BY listen_id",
+        ttlSeconds: 3600,
+      }
+      cfg.reports.listed = { ...report, inputs: [name] }
+      return lake.query(env, cfg, report, 1, {}, lake.pin(cfg, report), false)
+    }
+    const advance = async (manual = true, reset = false) => {
+      let status = await lake.step(env, cfg, "listeners", manual, reset)
+      for (let i = 0; i < 10 && status === "staging"; i++) status = await lake.step(env, cfg, "content")
+      return status
+    }
+    expect(await advance()).toBe("verifying")
+    expect(lake.info(cfg).every((d) => !d.updatedAt)).toBe(true)
+    f.commit()
+    expect(await advance()).toBe("ready")
+    expect((await query("listeners")).rows).toEqual([{ listen_id: "one", user_id: "u" }])
+    expect((await query("blended")).rows).toHaveLength(2)
+    expect(await advance(false)).toBe("ready")
+    expect(pulls).toBe(4)
+    tick++
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 15 * 60_000 + 1000)
+    expect(await advance(false)).toBe("ready")
+    expect(pulls).toBe(8)
+    expect(f.staged).toHaveLength(0)
+    expect(await query("listeners")).toMatchObject({ cached: true, stale: false, dataAt: Date.now() })
+    clock.mockRestore()
+    tick++
+    f.fail(true)
+    await expect(advance()).rejects.toThrow(/paused/)
+    expect(lake.info(cfg).every((d) => d.status === "failed")).toBe(true)
+    f.fail(false)
+    lake = f.open()
+    expect(await advance()).toBe("verifying")
+    expect(f.staged[0]).toEqual(f.staged[1])
+    expect(
+      f.staged
+        .filter((r) => r.dataset === "listeners")
+        .map((r) => r.deleted)
+        .sort(),
+    ).toEqual([false, true])
+    expect(await query("listeners")).toMatchObject({ stale: true, rows: [{ user_id: "u" }] })
+    f.commit()
+    expect(await advance()).toBe("ready")
+    expect(await query("listeners")).toMatchObject({ stale: false, cached: false, rows: [{ user_id: "v" }] })
+    tick++
+    expect(await advance()).toBe("verifying")
+    f.commit()
+    expect(await advance()).toBe("ready")
+    expect(lake.info(cfg).find((d) => d.name === "listeners")).toMatchObject({
+      compacted: 1,
+      mode: "incremental",
+    })
+    expect((await query("listeners")).rows).toEqual([])
+    expect((await query("blended")).rows).toEqual([{ listen_id: "two", user_id: "u" }])
+    tick++
+    expect(await advance(true, true)).toBe("ready")
+    expect((await query("blended")).rows).toEqual([])
+    expect(lake.info(cfg).every((d) => d.mode === "full")).toBe(true)
+  } finally {
+    vi.restoreAllMocks()
+    await runtime.dispose()
+  }
+}, 30000)

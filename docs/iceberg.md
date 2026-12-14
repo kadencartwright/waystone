@@ -73,9 +73,40 @@ The [Effect extraction step](../apps/flags/src/worker/lake.ts) accepts either a 
 Send exact clocks and large identifiers as text. The observation key includes all three ordering fields to retain partial updates. These mappings consume supplied exports. They do not connect directly to a SQL Server socket or call vendor APIs. The source must provide a consistent cutoff and complete pagination.
 
 - Each page has one stable `snapshot` identifier, a `rows` array and optionally a `next` cursor. For R2, use paths relative to the configured prefix. Keep all subsequent objects immutable. HTTPS gets a `cursor` and the first page's `snapshot` on continuation.
-- To supply changes, return `delta: true`, `base` equal to the last published watermark, a new `snapshot`, full replacement rows and optional `deleted` keys. Repeat those identifiers on every page. HTTPS receives the prior watermark as `since`. Without a baseline, after 32 generations or when forcing a backfill, provide a full snapshot. For R2, publish a new full manifest before starting that backfill.
+- To supply changes, return `delta: true`, `base` equal to the last published watermark, a new `snapshot`, full replacement rows and optional `deleted` keys. Repeat those identifiers on every page. HTTPS receives the prior watermark as `since`. Without a baseline or when forcing a backfill, provide a full snapshot. A legacy chain of plain UUIDs still needs one rollover at 32 generations. For R2, publish a new full manifest before starting that backfill.
 - Each page must fit 768 KiB after encoding, with up to 10,000 rows and 40 columns. Use smaller pages for wide records. The Worker checkpoints 16 pages per invocation. An alarm continues staging. Cron handles discovery, failed jobs and commit verification. The 100,000-page job limit and recent cursor checks bound broken pagination.
-- Model SQL must yield an ordered, unique text key and deterministic results against the selected generations. Use stable UTC cutoffs, avoiding changing clocks during pagination. The Worker reissues the query for each key range, so large joins can be expensive. `pageSize` accepts 1–2,000. Reports have a separate interactive limit of 1,000 rows and 512 KiB.
+- Full-refresh model SQL must yield an ordered, unique text key and deterministic results against the selected generations. Use stable UTC cutoffs, avoiding changing clocks during pagination. The Worker reissues the query for each key range, so large joins can be expensive. `pageSize` accepts 1–2,000. Reports have a separate interactive limit of 1,000 rows and 512 KiB.
+
+## Incremental models
+
+Full refresh remains the default. For a deterministic projection, filter or same-key join, opt in with `"incremental": "keyed"`. This example belongs after `listens` in the first registry.
+
+```json
+{
+  "completed": {
+    "kind": "model", "inputs": ["listens"], "everyMinutes": 15,
+    "incremental": "keyed", "key": "listen_id",
+    "columns": { "listen_id": "TEXT", "user_id": "TEXT" },
+    "sql": "SELECT listen_id, user_id FROM listens WHERE progress >= 90"
+  }
+}
+```
+
+All inputs must use the same text key. Project the original key from the left input. The [validator](../apps/flags/src/worker/keyedModels.ts) accepts a limited set of scalar expressions and inner or left joins on that key. It rejects unsupported incremental SQL, including aggregates, windows and clock-dependent expressions. Remove the option to run those as full refreshes.
+
+After the first publication, Waystone selects distinct changed keys from newly verified generations, including tombstones. Each page filters the input relations by those keys before ranking and joining. If a key disappears from the result, the model publishes a tombstone. Model outputs can feed another keyed model. An unchanged generation leaves downstream queries cached within their TTL. A reset, a definition change or a gap beyond the 32 retained ancestry IDs triggers a full model rebuild. A range from the verified baseline to the last verified sequence covers all source deltas independently of the ancestry window. Ordinary source refreshes no longer reset every 32 generations. Predicates reduce the rows entering a join. File pruning and charged bytes depend on the actual storage layout.
+
+## Listener history and snapshot
+
+Start with the [15-minute registry](../apps/flags/examples/listener-lake.json). Replace the warehouse, token and four placeholder URLs. Configure immutable paged exports or change any feed to the R2 contract above. Each feed must offer a complete first export or backfill and then contiguous changes. Every feed needs a page at each cutoff, even when its rows array is empty. Agree on a common cutoff upstream. Waystone pins the four individual watermarks together but cannot verify the clocks of independent producers.
+
+- Use one group per environment. Include the four different profiles exactly once. Configure either or both outputs with the same ordered inputs and interval. A sync of any member advances the entire group. A reset of any member rebuilds all of them. The example report counts distinct people over an inclusive range of Chicago dates. Restrict the range to the retained window.
+- The [working index](../apps/flags/src/worker/listenerIncremental.ts) combines SQL Server, Mixpanel history and R2 observations by listen ID. R2 overrides SQL Server with lossless per-field ordering. Mixpanel stays independent. The snapshot groups by person, content and UTC date, picks the highest progress and converts the earliest play to a Chicago reporting day. Changes update old and new groups, metadata changes reach affected groups, and the UTC window ages out even during idle ticks. Count distinct users across the entire weekly or monthly interval. Daily totals cannot be added to get unique people.
+- Alchemy binds a separate SQLite Durable Object for the index when the lake is configured. It holds source keys, working values and recent groups with user IDs. Plan access, retention and storage accordingly. Confirm the largest environment fits [the per-object storage limit](https://developers.cloudflare.com/durable-objects/platform/limits/) with headroom for indexes and maintenance. This implementation has no automatic sharding. A replacement export sweeps the old keys. Use deltas for routine refreshes.
+- The [publisher](../apps/flags/src/worker/listenerRun.ts) writes the sources and derived rows to the stream, verifies every nonempty generation and then advances all heads together. Until then readers get the last verified results marked stale. An interrupted publication resumes from the saved page. A missing index requires a full backfill.
+- Each output has 16 logical partitions. When a dirty partition has accumulated at least its previous size in changes and at least `compactAfterRows` writes (default 8,192), a refresh can replace it from the index. At most one partition per output is replaced per run. New readers skip older rows for that partition. This does not reclaim old Parquet files. Keep physical Iceberg maintenance and its costs in the operating plan.
+
+Studio shows refresh mode, rows published including tombstones, partitions compacted, staged rows and publication time. Group age is measured from refresh start. A 15-minute schedule reports stale after 20 minutes. Measure source lag separately. See [scan measurement](cost.md#measure-warehouse-scans) and [the listener comparison](../apps/flags/test/listener-incremental.test.ts).
 
 ## Recovery and evidence
 

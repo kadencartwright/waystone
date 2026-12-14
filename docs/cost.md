@@ -16,6 +16,18 @@ The [calculator](../scripts/cost.mjs) reuses the [ingestion model](../apps/inges
 
 These totals exclude Studio’s additional D1 queue writes and reads, Durable Object calls, SQLite storage and queries, source pulls and scheduled model refreshes. Budget for each retained model version and the 90-day event and fact history. Include any additional Basin scans in `scansGB`. Measure these costs on an isolated deployment before comparing the complete system to your existing bill.
 
+[Transactional counters](counters.md) replace per-batch recounts with logical row changes and a weekly audit. The benchmark records extra index writes as well as reads. For [incremental models](iceberg.md#incremental-models), include the working index, its storage and writes, verification queries, compaction, replacement snapshots and retries.
+
+## Measure warehouse scans
+
+Set `"logUsage": true` next to `warehouse` in an isolated lake registry. Capture the flags Worker's unsampled console output during a representative billing month. Persistent observability is disabled by default. Use an approved log collector and extract one JSON object per successful `basin_query` event, without the log envelope. The lake client emits numeric [Basin metrics](https://github.com/cloudflare/workers-sdk/blob/main/packages/wrangler/src/basin/sql.ts) only. Missing counters are null. This instrument covers the Studio Iceberg client, so budget other clients separately.
+
+```sh
+node scripts/basin-scans.mjs /tmp/waystone-scans.jsonl 0
+```
+
+The last argument is the remaining shared allowance in GB, defaulting to zero. The [calculator](../scripts/basin-scans.mjs) applies [Basin's data-query rates](https://developers.cloudflare.com/basin-sql/platform/pricing/) of $0.0025 per GB with a 10 MB minimum per query before subtracting any remaining part of the 10 GB monthly allowance. It rejects missing scan counts. It cannot detect omitted events or reconcile billing. Check completeness against account usage. Use the metered GB in the main estimate once, without applying the allowance twice. Track retries, failed or truncated reads and any missing responses separately. Measure the baseline, ordinary deltas, recovery, compaction and interactive reads. A synthetic 50 TB of metered scans costs $125 before any allowance. This covers only SQL scans.
+
 ## What changes the estimate
 
 - `events` includes `integrated`, which defaults to 5%. A capture costs one flags Worker call. Successful `exposures`, binary `outcomes` and `numeric` outcomes are projections of those calls. Each emits one additional fact. Counts can overlap when one event drives multiple metrics. The defaults cap exposures at half of integrated captures. Manual measurement traffic, client preflights and retries require separate budgeting.

@@ -1,3 +1,7 @@
+import { logBasinUsage } from "./basinUsage.js"
+import { canIncrement, keyedPage, validateKeyedModel } from "./keyedModels.js"
+import { listenerModels, type ListenerModel } from "./listenerIncremental.js"
+import { groupFor, ListenerRun, validateListeners, listenerState } from "./listenerRun.js"
 import { membership } from "./metrics.js"
 import { listenerProfiles, listenerRow, type ListenerProfile } from "./listenerSources.js"
 import * as Effect from "effect/Effect"
@@ -27,26 +31,36 @@ export type LakeRecord = {
 }
 export type LakeEnv = {
   DB?: D1Database
+  LISTENER_INDEX?: DurableObjectNamespace
   WAYSTONE_LAKE?: string
   DATASETS?: { send(rows: LakeRecord[]): Promise<void> }
   LANDING?: Pick<R2Bucket, "get">
 }
 
 type Base = { columns: Columns; key: string; everyMinutes: number; profile?: ListenerProfile }
-type Reader = Base &
+export type Reader = Base &
   (
     | { kind: "cursor"; url: string; token?: string }
     | { kind: "r2"; prefix: string }
-    | { kind: "model"; inputs: string[]; sql: string; pageSize?: number }
+    | { kind: "model"; inputs: string[]; sql: string; pageSize?: number; incremental?: "keyed" }
+    | { kind: "listener"; inputs: string[]; model: ListenerModel; compactAfterRows?: number }
   )
 type Report = { sql: string; inputs: string[]; params: Params }
 export type LakeConfig = {
+  logUsage?: boolean
   warehouse: string
   token: string
   datasets: Record<string, Reader>
   reports: Record<string, Report>
 }
-type Head = {
+export type Head = {
+  // Only the recent IDs are needed for keyed model ancestry. The verified
+  // range below includes the entire chain, even past the ancestry window.
+  first?: string
+  partitions?: Record<string, { start?: string; size: number; writes: number }>
+  rowsPublished?: number
+  compacted?: number
+  mode?: "full" | "incremental"
   generations: string[]
   watermark: string
   at: number
@@ -54,7 +68,8 @@ type Head = {
   hash: string
   inputs: Record<string, string>
 }
-type Job = {
+export type Job = {
+  previousInputs?: Record<string, string>
   generation: string
   hash: string
   started: number
@@ -77,28 +92,29 @@ export type Page = {
   next?: string | null
   delta?: boolean
 }
-type Pending = { records: LakeRecord[]; after: Job }
-type State = Pick<SyncKvStorage, "get" | "put" | "delete">
-const quote = (v: string) => "'" + v.replaceAll("'", "''") + "'"
+export type Pending = { records: LakeRecord[]; after: Job }
+export type State = Pick<SyncKvStorage, "get" | "put" | "delete">
+export const quote = (v: string) => "'" + v.replaceAll("'", "''") + "'"
 const hash = (x: unknown) => bytesToHex(sha256(utf8ToBytes(JSON.stringify(x))))
-function signature(config: LakeConfig, name: string, memo = new Map<string, string>()): string {
+export function signature(config: LakeConfig, name: string, memo = new Map<string, string>()): string {
   const existing = memo.get(name)
   if (existing) return existing
   const spec = config.datasets[name]
-  const inputs = spec.kind === "model" ? spec.inputs.map((k) => signature(config, k, memo)) : []
+  const inputs = "inputs" in spec ? spec.inputs.map((k) => signature(config, k, memo)) : []
   const digest = hash([
     config.warehouse,
+    ...(groupFor(config, name) ? ["listener-group", groupFor(config, name)] : []),
     spec.kind === "cursor" ? { ...spec, token: undefined } : spec,
     inputs,
   ])
   memo.set(name, digest)
   return digest
 }
-const last = (head: Head) => head.generations[head.generations.length - 1]
-const scope = (env: string, name: string) => `project_id=${quote(env)} AND dataset=${quote(name)}`
-const validKey = (v: unknown): v is string =>
+export const last = (head: Head) => head.generations[head.generations.length - 1]
+export const scope = (env: string, name: string) => `project_id=${quote(env)} AND dataset=${quote(name)}`
+export const validKey = (v: unknown): v is string =>
   typeof v === "string" && !!v.trim() && v.length <= 1024 && !v.includes("\0")
-const headKey = (name: string) => "lake/head/" + name
+export const headKey = (name: string) => "lake/head/" + name
 const jobKey = (name: string) => "lake/job/" + name
 const pageKey = (name: string) => "lake/page/" + name
 const invalid = "Invalid Iceberg registry"
@@ -121,6 +137,7 @@ export function lakes(raw?: string) {
         /^[a-z][a-z0-9-]{0,47}$/.test(env) &&
           /^[a-f0-9]{32}_(?:eu_|fedramp_)?[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(config.warehouse) &&
           validKey(config.token) &&
+          (config.logUsage === undefined || typeof config.logUsage === "boolean") &&
           object(config.datasets) &&
           object(config.reports),
         invalid,
@@ -128,9 +145,20 @@ export function lakes(raw?: string) {
       const known = new Set<string>()
       for (const [name, source] of Object.entries(config.datasets)) {
         identifier(name)
+        check(source.kind === "model" || !("incremental" in source), invalid)
         if (source.profile !== undefined) {
-          check(source.kind !== "model" && Object.hasOwn(listenerProfiles, source.profile), invalid)
+          check(
+            source.kind !== "model" &&
+              source.kind !== "listener" &&
+              Object.hasOwn(listenerProfiles, source.profile),
+            invalid,
+          )
           Object.assign(source, listenerProfiles[source.profile])
+        }
+        if (source.kind === "listener") {
+          checkInputs(source.inputs, known)
+          check(Object.hasOwn(listenerModels, source.model), invalid)
+          Object.assign(source, listenerModels[source.model])
         }
         snapshot(source.columns, [])
         check(
@@ -141,8 +169,16 @@ export function lakes(raw?: string) {
             source.everyMinutes <= 1440,
           invalid,
         )
-        if (source.kind === "model") {
+        if (source.kind === "listener") {
+          check(
+            source.compactAfterRows === undefined ||
+              (Number.isSafeInteger(source.compactAfterRows) && source.compactAfterRows > 0),
+            invalid,
+          )
+        } else if (source.kind === "model") {
           checkInputs(source.inputs, known)
+          check(source.incremental === undefined || source.incremental === "keyed", invalid)
+          if (source.incremental) validateKeyedModel(source, config)
           if (source.pageSize !== undefined)
             check(
               Number.isInteger(source.pageSize) && source.pageSize >= 1 && source.pageSize <= 2000,
@@ -162,6 +198,7 @@ export function lakes(raw?: string) {
         } else check(source.kind === "r2" && /^[a-zA-Z0-9_/-]+\/$/.test(source.prefix), invalid)
         known.add(name)
       }
+      validateListeners(config)
       for (const [name, spec] of Object.entries(config.reports)) {
         identifier(name)
         checkInputs(spec.inputs, known)
@@ -206,6 +243,7 @@ export async function basin(config: LakeConfig, sql: string) {
     }),
     4 * 1024 * 1024,
   )
+  if (config.logUsage) logBasinUsage(payload)
   check(
     object(payload) &&
       payload.success === true &&
@@ -218,18 +256,63 @@ export async function basin(config: LakeConfig, sql: string) {
   return payload.result.rows as Row[]
 }
 
-// Restrict every dataset to a verified set of immutable generations. A lost
-// acknowledgement can repeat a page. Latest key wins, including tombstones.
-export function relation(env: string, name: string, source: Base, head: Pick<Head, "generations">) {
+// A new UUID starts each baseline. One writer advances its zero-padded
+// sequence only after verifying the whole generation. A reset MUST use
+// a fresh prefix, so abandoned stream records can never enter a range.
+export function nextGeneration(old?: Head): string {
+  if (!old?.first) return crypto.randomUUID() + ":000000000000"
+  const [id, seq] = last(old).split(":")
+  return id + ":" + String(Number(seq) + 1).padStart(12, "0")
+}
+
+export function chain(old: Head | undefined, job: Job, force = false): Pick<Head, "generations" | "first"> {
+  if (!job.delta || !old) {
+    // A job already in flight before the sequence rollout has a plain UUID.
+    return {
+      first: /:[0-9]{12}$/.test(job.generation) ? job.generation : undefined,
+      generations: [job.generation],
+    }
+  }
+  if (!job.offset && !force) return { first: old.first, generations: old.generations }
+  const generations = [...old.generations, job.generation]
+  return { first: old.first, generations: old.first ? generations.slice(-32) : generations }
+}
+
+export function relation(
+  env: string,
+  name: string,
+  source: Base,
+  head: Pick<Head, "generations" | "first" | "partitions">,
+  keys?: string[],
+) {
   const fields = Object.entries(source.columns).map(
     ([column, type]) =>
       `json_get_${type === "INTEGER" ? "int" : type === "REAL" ? "float" : "str"}(payload_json,'${column}') AS "${column}"`,
   )
-  const priority = head.generations.map((id, i) => "WHEN " + quote(id) + " THEN " + i).join(" ")
+  const order = head.first
+    ? "generation"
+    : "CASE generation " +
+      head.generations.map((id, i) => "WHEN " + quote(id) + " THEN " + i).join(" ") +
+      " END"
+  const range = head.first
+    ? "generation BETWEEN " + quote(head.first) + " AND " + quote(head.generations.at(-1)!)
+    : "generation IN (" + head.generations.map(quote).join(",") + ")"
+  const partitions = Object.entries(head.partitions ?? {})
+    .filter(([, p]) => p.start)
+    .map(
+      ([bucket, p]) =>
+        " AND (row_key NOT LIKE " + quote(bucket + "/%") + " OR generation>=" + quote(p.start!) + ")",
+    )
+    .join("")
+  const filter = keys
+    ? keys.length
+      ? " AND row_key IN (" + keys.map(quote).join(",") + ")"
+      : " AND 1=0"
+    : ""
   return `"${name}" AS (SELECT ${fields.join(",")} FROM (
     SELECT payload_json,deleted,ROW_NUMBER() OVER (PARTITION BY row_key ORDER BY
-      CASE generation ${priority} END DESC,ordinal DESC) AS recency
-    FROM waymark.datasets WHERE ${scope(env, name)} AND generation IN (${head.generations.map(quote).join(",")})
+      ${order} DESC,ordinal DESC) AS recency
+    FROM waymark.datasets WHERE ${scope(env, name)} AND ${range}${partitions}${filter}
     ) AS changes WHERE recency=1 AND NOT deleted)`
 }
 
@@ -243,9 +326,12 @@ function withInputs(env: string, config: LakeConfig, heads: Record<string, Head>
   )
 }
 
-type SourceRequest = { env: string; config: LakeConfig; source: Reader; bindings: LakeEnv; job: Job }
-async function page({ env, config, source, bindings, job }: SourceRequest): Promise<Page> {
+export type SourceRequest = { env: string; config: LakeConfig; source: Reader; bindings: LakeEnv; job: Job }
+async function page(request: SourceRequest): Promise<Page> {
+  const { env, config, source, bindings, job } = request
+  check(source.kind !== "listener", "Use a grouped listener refresh")
   if (source.kind === "model") {
+    if (source.incremental === "keyed" && job.since && job.previousInputs) return keyedPage(request)
     // Inputs are pinned at the start of a run, even if an upstream refresh wins mid-page.
     const key = '"' + source.key + '"'
     const size = source.pageSize ?? 1000
@@ -300,7 +386,7 @@ export function extract(request: SourceRequest) {
   })
 }
 
-function stage(env: string, name: string, source: Reader, job: Job, data: Page): Pending {
+export function stage(env: string, name: string, source: Reader, job: Job, data: Page): Pending {
   const delta = data.delta ?? false
   check(
     typeof delta === "boolean" &&
@@ -335,7 +421,13 @@ function stage(env: string, name: string, source: Reader, job: Job, data: Page):
   }
   for (const row of data.rows) push(row[source.key], row)
   for (const key of deleted) push(key)
-  check(!data.next || records.length > 0, "Empty non-final page")
+  check(
+    !data.next ||
+      records.length > 0 ||
+      source.kind === "listener" ||
+      (source.kind === "model" && source.incremental === "keyed"),
+    "Empty non-final page",
+  )
   check(byteLength(JSON.stringify(records)) <= 768 * 1024, "Iceberg page exceeds 768 KiB", 413)
   return {
     records,
@@ -358,6 +450,7 @@ export class Lake {
   invalidate(config: LakeConfig) {
     this.epoch++
     this.cache.clear()
+    listenerState.clear(this.state)
     for (const name of Object.keys(config.datasets)) {
       this.state.delete(headKey(name))
       this.state.delete(jobKey(name))
@@ -393,7 +486,8 @@ export class Lake {
       !spec ||
       signature(config, name) !== h.hash ||
       !!this.job(name)?.error ||
-      Date.now() - h.at > (spec.everyMinutes + 2) * 60_000 ||
+      !!(groupFor(config, name) && listenerState.info(this.state, name)?.error) ||
+      Date.now() - h.at > (spec.everyMinutes + (groupFor(config, name) ? 5 : 2)) * 60_000 ||
       Object.entries(h.inputs).some(([key, id]) => {
         const upstream = this.read(key)
         return !upstream || last(upstream) !== id || this.stale(config, key, upstream)
@@ -412,8 +506,11 @@ export class Lake {
   info(config: LakeConfig): LakeInfo[] {
     return Object.entries(config.datasets).map(([name, spec]) => {
       const h = this.read(name),
-        j = this.job(name)
+        j = groupFor(config, name) ? listenerState.info(this.state, name) : this.job(name)
       return {
+        mode: h?.mode,
+        rowsPublished: h?.rowsPublished,
+        compacted: h?.compacted,
         name,
         kind: spec.kind,
         everyMinutes: spec.everyMinutes,
@@ -435,12 +532,25 @@ export class Lake {
   }
   async step(env: string, config: LakeConfig, name: string, manual = false, reset = false) {
     check(Object.hasOwn(config.datasets, name), "Unknown Iceberg dataset", 404)
-    check(!this.running.has(name), "Iceberg sync already active", 409)
-    this.running.add(name)
+    const group = groupFor(config, name)
+    const lock = group ? "listener/run" : name
+    check(!this.running.has(lock), "Iceberg sync already active", 409)
+    this.running.add(lock)
     const epoch = this.epoch
     const current = () => check(this.epoch === epoch, "Iceberg state invalidated by erasure", 409)
     try {
       await this.available(env, epoch)
+      if (group) {
+        for (const n of [...group.inputs, ...group.outputs]) {
+          if (reset) {
+            this.state.delete(jobKey(n))
+            this.state.delete(pageKey(n))
+          } else check(!this.job(n), "Restart the backfill before grouping an active source", 409)
+        }
+        const run = new ListenerRun(this.state, this.bindings, config, env, group, current)
+        const result = await run.step(manual, reset)
+        return result
+      }
       const source = config.datasets[name],
         old = this.read(name)
       const stream = this.bindings.DATASETS
@@ -466,14 +576,19 @@ export class Lake {
           409,
         )
         const sig = signature(config, name)
+        const compatible = !reset && old?.hash === sig && (!!old.first || old.generations.length < 32)
+        const delta =
+          compatible &&
+          (source.kind !== "model" || (source.incremental === "keyed" && canIncrement(heads, old!.inputs)))
         job = {
-          generation: crypto.randomUUID(),
+          generation: nextGeneration(delta ? old : undefined),
+          previousInputs: delta && source.kind === "model" ? old!.inputs : undefined,
           started: Date.now(),
           hash: sig,
           offset: 0,
           pages: 0,
           inputs: heads,
-          since: !reset && old?.hash === sig && old.generations.length < 32 ? old.watermark : undefined,
+          since: delta ? old!.watermark : undefined,
         }
         this.state.put(jobKey(name), job)
       }
@@ -505,10 +620,10 @@ export class Lake {
         if (Number(proof?.received) !== job.offset) return "verifying"
       }
       const entries = Object.entries(job.inputs)
-      const generations =
-        job.delta && !job.offset ? old!.generations : [...(job.delta ? old!.generations : []), job.generation]
       const published: Head = {
-        generations,
+        ...chain(old, job),
+        mode: job.delta ? "incremental" : "full",
+        rowsPublished: job.offset,
         watermark: job.snapshot!,
         at: Math.min(job.started, ...entries.map(([, h]) => h.at)),
         published: Date.now(),
@@ -517,7 +632,6 @@ export class Lake {
       }
       this.state.put(headKey(name), published)
       this.state.delete(jobKey(name))
-      this.cache.clear()
       return this.stale(config, name, published) ? "stale" : "ready"
     } catch (e) {
       const j = this.job(name)
@@ -525,7 +639,7 @@ export class Lake {
       if (e instanceof StudioError) throw e
       throw new StudioError("Iceberg refresh failed. Last verified generation retained.", 502)
     } finally {
-      this.running.delete(name)
+      this.running.delete(lock)
     }
   }
   pin(config: LakeConfig | undefined, spec: QuerySpec) {
@@ -564,12 +678,19 @@ export class Lake {
     const heads = this.inputs(config, config.reports[spec.membershipReport ?? spec.name].inputs)
     const status = () =>
       Object.entries(heads).some(
-        ([n, h]) => !!this.job(n) || this.stale(config, n, h) || last(this.read(n)!) !== last(h),
+        ([n, h]) =>
+          !!this.job(n) ||
+          !!(groupFor(config, n) && listenerState.info(this.state, n)) ||
+          this.stale(config, n, h) ||
+          last(this.read(n)!) !== last(h),
       )
-    const key = hash([version, pin, heads, values])
+    // A report depends only on its pinned input generations. No-op refreshes
+    // and changes to other models can reuse it, with current freshness metadata.
+    const key = hash([version, pin, Object.entries(heads).map(([n, h]) => [n, last(h)]), values])
+    const dataAt = Math.min(...Object.values(heads).map((h) => h.at))
     const cached = this.cache.get(key)
     if (!refresh && cached && Date.now() - cached.executedAt < spec.ttlSeconds * 1000)
-      return { ...cached, cached: true, stale: status() }
+      return { ...cached, dataAt, cached: true, stale: status() }
     let index = 0
     const sql = plan.text.replace(/\?/g, () => {
       const part = plan.args[index++]
@@ -602,7 +723,7 @@ export class Lake {
       version: version || undefined,
       executedAt: Date.now(),
       stale: status(),
-      dataAt: Math.min(...Object.values(heads).map((h) => h.at)),
+      dataAt,
     }
     if (version && spec.ttlSeconds) {
       if (this.cache.size >= 24) this.cache.delete(this.cache.keys().next().value!)

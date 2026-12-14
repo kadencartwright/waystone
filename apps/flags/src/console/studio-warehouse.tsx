@@ -266,6 +266,10 @@ export function Warehouse({
                 <h3 className="mono">{dataset.name}</h3>
                 <small>
                   Iceberg · {dataset.kind} · {dataset.status}
+                  {dataset.mode && " · " + dataset.mode + " refresh"}
+                  {dataset.rowsPublished !== undefined &&
+                    " · " + count(dataset.rowsPublished) + " rows published"}
+                  {!!dataset.compacted && " · " + count(dataset.compacted) + " partitions compacted"}
                   {dataset.rowsStaged !== undefined && " · " + count(dataset.rowsStaged) + " rows staged"}
                   {dataset.updatedAt && " · Published " + new Date(dataset.updatedAt).toLocaleString()}
                 </small>

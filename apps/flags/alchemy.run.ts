@@ -25,6 +25,7 @@ export const stack = (local: boolean) =>
           ...(lake
             ? {
                 DATASETS: lake.stream,
+                LISTENER_INDEX: Cloudflare.DurableObject("ListenerIndex", { storage: "sqlite" }),
                 LANDING: lake.landing,
                 WAYSTONE_LAKE: Config.Redacted("WAYSTONE_LAKE"),
               }

@@ -1,3 +1,4 @@
+import { scheduledDatasets } from "./listenerRun.js"
 import { lakes } from "./lake.js"
 import * as Effect from "effect/Effect"
 import type { CaptureRow, Fact } from "../../../../packages/protocol/index.js"
@@ -134,7 +135,7 @@ export async function scheduledStudio(env: Env) {
     }
   }
   for (const [name, config] of lakes(env.WAYSTONE_LAKE)) {
-    for (const dataset of Object.keys(config.datasets)) {
+    for (const dataset of scheduledDatasets(config)) {
       try {
         await send(env, name, { op: "lakeTick", name: dataset })
       } catch (e) {
