@@ -57,3 +57,29 @@ it("accepts common warehouse analysis expressions and nested, scoped queries", (
   expect(query.text).toContain("UNION ALL")
   expect(query.args).toHaveLength(4)
 })
+
+it("preserves explicit UNION grouping and branch-local pagination without changing a flat chain", () => {
+  const head = "SELECT event FROM events"
+  const end = "SELECT kind FROM facts"
+  const a = 'SELECT "event" FROM "events"'
+  const b = 'SELECT "kind" FROM "facts"'
+  expect(compile(`${head} UNION ALL (${head} UNION ${end})`).text).toBe(`${a} UNION ALL (${a} UNION ${b})`)
+  expect(compile(`${head} UNION ALL ${head} UNION ${end} ORDER BY 1 LIMIT 1`).text).toBe(
+    `${a} UNION ALL ${a} UNION ${b} ORDER BY 1 LIMIT 1`,
+  )
+  expect(compile(`${head} UNION ALL (${head} LIMIT 1) UNION (${end} LIMIT 1)`).text).toBe(
+    `${a} UNION ALL (${a} LIMIT 1) UNION (${b} LIMIT 1)`,
+  )
+  expect(compile(`${head} UNION ALL (${end} ORDER BY 1 DESC LIMIT 1 OFFSET 2)`).text).toBe(
+    `${a} UNION ALL (${b} ORDER BY 1 DESC LIMIT 1 OFFSET 2)`,
+  )
+  const query = compile(`SELECT * FROM ((${head} ORDER BY 1 LIMIT 1) UNION (${end} LIMIT 1)) AS shortlist`)
+  expect(query.text).toBe(`SELECT * FROM ((${a} ORDER BY 1 LIMIT 1) UNION (${b} LIMIT 1)) AS "shortlist"`)
+  expect(() => compile(`${head} UNION ALL (${end} UNION SELECT * FROM secret)`)).toThrow()
+})
+
+it("maps common SQL aliases onto Basin names without interpolating arguments", () => {
+  const query = compile(`SELECT variance(mod(v, 2)), ceiling(sign(v)) FROM events`)
+  expect(query.text).toBe('SELECT var_samp(("v" % 2)), ceil(signum("v")) FROM "events"')
+  expect(() => compile("SELECT mod(v) FROM events")).toThrow()
+})

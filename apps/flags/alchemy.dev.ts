@@ -6,7 +6,7 @@ import * as Alchemy from "alchemy"
 import localProvider, { LocalBasin } from "./infra-local-basin.ts"
 import { localKeys } from "./scripts/dev.ts"
 import * as Output from "alchemy/Output"
-import { Layer, Effect, Redacted } from "effect"
+import { Config, Layer, Effect, Redacted, Schema } from "effect"
 import { ingestionWorker } from "../ingest/infra/resources.ts"
 import { eventFields, factFields, identityFields } from "../ingest/src/contract.ts"
 import { application } from "./infra-app.ts"
@@ -31,7 +31,16 @@ export const localResources = Effect.gen(function* () {
   const warehouse = localWarehouse
   const bridgeKey = secret("bridge")
   const erasureKey = secret("erasure")
-  const service = yield* LocalBasin("Iceberg", { warehouse, token: Redacted.make(token), schemas })
+  const commitDelayMs = yield* Config.schema(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3_600_000 })),
+    "WAYSTONE_LOCAL_COMMIT_MS",
+  ).pipe(Config.withDefault(1_000))
+  const service = yield* LocalBasin("Iceberg", {
+    warehouse,
+    token: Redacted.make(token),
+    schemas,
+    commitDelayMs,
+  })
   const sql = yield* Cloudflare.Worker("LocalBasin", {
     main: "./scripts/local-basin.ts",
     compatibility: { date: "2026-10-01" },

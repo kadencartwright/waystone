@@ -10,11 +10,15 @@ Sign in to **pilot** using the local admin value from the ignored `apps/flags/.l
 
 | Operation | How it runs locally |
 | --- | --- |
-| Deliver events, identities, facts and datasets | The same Worker code calls `send(rows)`. [Local stream bindings](../apps/flags/scripts/local-basin.ts) forward batches to [PyIceberg](../scripts/local-basin.py), which commits Parquet files under `apps/flags/.local/iceberg`. SQLite stores Iceberg catalog pointers. |
+| Deliver events, identities, facts and datasets | The same Worker code calls `send(rows)`. [Local stream bindings](../apps/flags/scripts/local-basin.ts) forward batches to [PyIceberg](../scripts/local-basin.py), which commits Parquet files under `apps/flags/.local/iceberg`. SQLite stores catalog pointers and accepted batches waiting for commit. |
 | Run an Iceberg query | Studio validates and scopes SQL as it does in production. A local Worker binding accepts the Basin request and returns the same response shape. DataFusion evaluates the query against the latest committed snapshots. |
 | Restart | Alchemy reuses Worker state in `apps/flags/.alchemy` and the local catalog and files. Preserve the local keys with that state. |
 
-Use small synthetic datasets. The local service serializes requests and loads the tables into memory for each query. It implements a subset of Basin functions. Validate SQL compatibility, asynchronous stream visibility, access policies, production quotas and scan costs against a staging deployment.
+Local sends enforce the [5 MB ingestion limit](https://developers.cloudflare.com/basin-pipelines/platform/limits/) on the encoded request. Acknowledged batches survive a restart. As in [Basin streams](https://developers.cloudflare.com/basin-pipelines/streams/writing-to-streams/), schema validation happens after acceptance. Invalid rows are dropped independently and the Alchemy log reports the count and stream. Commit processing starts after one second by default. Set `WAYSTONE_LOCAL_COMMIT_MS=30000` when starting Alchemy to exercise a 30-second delay. Values from zero to 3,600,000 are supported. Run queries without cache when checking visibility.
+
+[Local integration tests](../apps/flags/scripts/test-local-basin.ts) run every Studio SQL function against DataFusion, including [nested JSON paths](https://developers.cloudflare.com/basin-sql/sql-reference/scalar-functions/), timestamps and [sample variance](https://developers.cloudflare.com/basin-sql/sql-reference/aggregate-functions/). Use `json_get_str(properties, 'items', 0, 'label')` to read the first item's label. Use `json_contains` to distinguish a missing key from a present JSON null. Typed getters return SQL null on mismatches.
+
+Use small synthetic datasets. The local service serializes requests and loads the tables into memory for each query. This exercises query execution and delayed visibility locally. It cannot establish identical results for every expression, cloud scheduling, access policies, production quotas or scan costs.
 
 ## Query existing Iceberg tables
 

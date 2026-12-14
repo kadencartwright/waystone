@@ -1,15 +1,15 @@
-import { parse, type Expr, type OrderByStatement, type Statement } from "pgsql-ast-parser"
+import { locationOf, parse, type Expr, type OrderByStatement, type Statement } from "pgsql-ast-parser"
 import { check, StudioError, type Plan } from "./studioSql.js"
 
 // The catalog token can read multiple projects. Treat the parser only as a
 // front end. Emit SQL from a closed set of nodes, never the submitted text.
 // Only a named, scoped relation or an earlier lexical CTE can be a table.
-const functions = new Set(
+export const icebergFunctions: ReadonlySet<string> = new Set(
   `
   count min max sum avg median stddev stddev_samp stddev_pop variance var_samp var_pop
   approx_distinct approx_median approx_percentile_cont corr covar_pop covar_samp bool_and bool_or
   row_number rank dense_rank percent_rank cume_dist ntile lag lead first_value last_value nth_value
-  abs ceil ceiling floor power sqrt ln log exp mod round trunc sign greatest least coalesce nullif
+  abs ceil ceiling floor power sqrt ln log exp mod round trunc sign signum greatest least coalesce nullif
   upper lower length char_length octet_length trim ltrim rtrim replace concat concat_ws starts_with
   ends_with split_part substr regexp_like regexp_match regexp_replace string_agg
   date_trunc date_part date_bin to_date to_char to_timestamp to_timestamp_millis to_timestamp_seconds
@@ -70,7 +70,7 @@ export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
   const source = plan.text.replace(/\?/g, () => "$" + ++index)
   let statements: Statement[]
   try {
-    statements = parse(source)
+    statements = parse(source, { locationTracking: true })
   } catch {
     throw new StudioError("Check the Iceberg SQL syntax. Use a single SELECT or WITH query.")
   }
@@ -87,8 +87,22 @@ export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
       })
       return "WITH " + parts.join(", ") + " " + query(node.in, scope)
     }
-    if (node.type === "union" || node.type === "union all")
-      return query(node.left, visible) + " " + node.type.toUpperCase() + " " + query(node.right, visible)
+    if (node.type === "union" || node.type === "union all") {
+      // The parser nests even a flat UNION chain on the right, with a global
+      // ORDER BY/LIMIT attached to its last SELECT. Only restore explicit
+      // parentheses. Reading a delimiter never interpolates user SQL.
+      const branch = (part: Statement) => {
+        const sql = query(part, visible)
+        const start = locationOf(part).start
+        // In A UNION ALL (B) UNION C the right subtree starts with B's
+        // parenthesis. Only a delimiter *before* B groups the subtree.
+        const grouped =
+          source[start] === "(" &&
+          (!(part.type === "union" || part.type === "union all") || start < locationOf(part.left).start)
+        return grouped ? "(" + sql + ")" : sql
+      }
+      return branch(node.left) + " " + node.type.toUpperCase() + " " + branch(node.right)
+    }
     check(
       node.type === "select" &&
         node.columns?.length &&
@@ -166,9 +180,16 @@ export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
           check(!x.function.schema && !x.withinGroup, unsupported)
           if (name === "exists" && x.args.length === 1 && x.args[0].type === "select")
             return "EXISTS " + expr(x.args[0])
-          check(functions.has(name), "Unsupported Iceberg function " + name)
+          check(icebergFunctions.has(name), "Unsupported Iceberg function " + name)
+          // Normalize familiar aliases to the names shared by Basin and DataFusion.
+          if (name === "mod") {
+            check(x.args.length === 2 && !x.distinct && !x.orderBy && !x.filter && !x.over, unsupported)
+            return "(" + expr(x.args[0]) + " % " + expr(x.args[1]) + ")"
+          }
+          const canonical =
+            name === "variance" ? "var_samp" : name === "sign" ? "signum" : name === "ceiling" ? "ceil" : name
           const call =
-            name +
+            canonical +
             "(" +
             (x.distinct === "distinct" ? "DISTINCT " : "") +
             expressions(x.args) +

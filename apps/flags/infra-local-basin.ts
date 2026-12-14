@@ -5,6 +5,7 @@ import { Data, Effect, Layer, Option, Stream, type Redacted } from "effect"
 
 type Properties = {
   warehouse: string
+  commitDelayMs: number
   token: Redacted.Redacted<string>
   schemas: Record<string, Record<string, string>>
 }
@@ -25,7 +26,12 @@ export default LocalProvider.make(
       start: Effect.fn("LocalBasin.start")(function* ({ news, invalidate }) {
         const child = yield* spawn({
           command: "uv run --no-project ../../scripts/local-basin.py",
-          env: { WAREHOUSE: news.warehouse, TOKEN: news.token, SCHEMAS: JSON.stringify(news.schemas) },
+          env: {
+            WAREHOUSE: news.warehouse,
+            TOKEN: news.token,
+            SCHEMAS: JSON.stringify(news.schemas),
+            COMMIT_DELAY_MS: String(news.commitDelayMs),
+          },
         })
         yield* child.stderr.pipe(
           Stream.decodeText,
