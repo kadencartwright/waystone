@@ -18,7 +18,6 @@ const admin = randomUUID(),
     adminKey: randomUUID(),
     requireSignedIdentity: true,
   }
-const serve = process.argv.includes("--serve")
 let ingest, flags
 try {
   process.chdir(directory("../apps/ingest"))
@@ -28,7 +27,6 @@ try {
   const { local } = await import("../apps/flags/scripts/local.ts")
   flags = await local({
     admin,
-    assets: serve,
     secret: randomUUID(),
     bridges: { pilot: { origin: "https://ingest.invalid", key: project.bridgeKey } },
     outboundService: {
@@ -283,35 +281,6 @@ try {
   console.log(
     "Studio verified 4 Series Analytics cards, Year in Review funnel, listening, retention and checkout, and a query-backed audience.",
   )
-  if (serve) {
-    console.log(
-      "\nOpen",
-      origin + "/?env=pilot",
-      "and sign in to environment pilot.\nTemporary admin token",
-      admin,
-    )
-    console.log(
-      "Explore the two dashboards in Studio or look up member-0 in Event catalog. Data is discarded on exit. Press Ctrl+C to stop.",
-    )
-    let active = false
-    const timer = setInterval(async () => {
-      if (active) return
-      active = true
-      try {
-        await manage("exports", { op: "flush" })
-        await manage("studio", { op: "refresh", name: "events" })
-      } catch (error) {
-        console.warn(error.message)
-      } finally {
-        active = false
-      }
-    }, 5000)
-    await new Promise((resolve) => {
-      process.once("SIGINT", resolve)
-      process.once("SIGTERM", resolve)
-    })
-    clearInterval(timer)
-  }
 } finally {
   process.chdir(original)
   await Promise.all([flags?.dispose(), ingest?.dispose()])

@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect"
+import { basinLayer } from "../src/worker/basinSql.ts"
 import assert from "node:assert/strict"
 import { Lake, lakes, type LakeRecord } from "../src/worker/lake.ts"
 
@@ -63,7 +65,9 @@ try {
   globalThis.fetch = async () => Response.json({ success: true, result: { rows: [{ received }] } })
   let status: string
   do {
-    status = await open().step("stage", config, "listens")
+    status = await Effect.runPromise(
+      open().step("stage", config, "listens").pipe(Effect.provide(basinLayer())),
+    )
     checkpoints++
     assert.ok(checkpoints < 200)
   } while (status === "staging")

@@ -62,30 +62,18 @@ export function resources(projects: Secret, catalogToken: Secret) {
       catalog,
       catalogToken,
     );
-    const worker = yield* Cloudflare.Worker("Ingest", {
-      main: "./src/worker.ts",
-      compatibility: { date: "2026-11-01" },
-      assets: { directory: "./public" },
-      workersDev: { enabled: true, previewsEnabled: false },
-      observability: {
-        enabled: true,
-        logs: { enabled: true, invocationLogs: false },
-      },
+    const worker = yield* ingestionWorker({
+      projects,
+      events: events.stream,
+      identities: identities.stream,
+      facts: facts.stream,
       // Make the first deploy wait for all three SQL routes.
       tags: [
         Output.interpolate`waymark:events:${events.pipeline.pipelineId}`,
         Output.interpolate`waymark:identities:${identities.pipeline.pipelineId}`,
         Output.interpolate`waymark:facts:${facts.pipeline.pipelineId}`,
       ],
-      env: {
-        PROJECTS: projects,
-        JOURNALS: Cloudflare.DurableObject("Journal", { storage: "sqlite" }),
-        EVENTS: events.stream,
-        IDENTITIES: identities.stream,
-        FACTS: facts.stream,
-      },
     });
-
     return {
       url: worker.url,
       bucket: bucket.bucketName,
@@ -97,3 +85,42 @@ export function resources(projects: Secret, catalogToken: Secret) {
     };
   }).pipe(RemovalPolicy.protect());
 }
+
+type StreamBinding =
+  Cloudflare.Basin.Stream | Cloudflare.WorkerEntrypointBinding;
+
+export const ingestionWorker = Effect.fn("IngestionWorker")(function* ({
+  projects,
+  events,
+  identities,
+  facts,
+  tags,
+  root = ".",
+}: {
+  projects: Secret;
+  events: StreamBinding;
+  identities: StreamBinding;
+  facts: StreamBinding;
+  tags?: Output.Output<string>[];
+  root?: string;
+}) {
+  return yield* Cloudflare.Worker("Ingest", {
+    main: `${root}/src/worker.ts`,
+    compatibility: { date: "2026-11-01" },
+    dev: { host: "127.0.0.1", port: 1338 },
+    assets: { directory: `${root}/public` },
+    workersDev: { enabled: true, previewsEnabled: false },
+    observability: {
+      enabled: true,
+      logs: { enabled: true, invocationLogs: false },
+    },
+    tags,
+    env: {
+      PROJECTS: projects,
+      JOURNALS: Cloudflare.DurableObject("Journal", { storage: "sqlite" }),
+      EVENTS: events,
+      IDENTITIES: identities,
+      FACTS: facts,
+    },
+  });
+});

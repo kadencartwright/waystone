@@ -1,4 +1,6 @@
 import { Context, Data, Effect, Layer, Redacted } from "effect"
+import type { Params, Row } from "./core/studio.ts"
+import { createQueryClient, type QueryInputs, type QueryResult } from "./queries.ts"
 import {
   createClient,
   FlagstoneError,
@@ -29,7 +31,15 @@ export class FlagstoneConfigError extends Data.TaggedError("FlagstoneConfigError
 
 export class FlagstoneRequestError extends Data.TaggedError("FlagstoneRequestError")<{
   operation:
-    "refresh" | "evaluate" | "expose" | "track" | "browserSession" | "setConsent" | "context" | "capture" | "identify"
+    | "refresh"
+    | "evaluate"
+    | "expose"
+    | "track"
+    | "browserSession"
+    | "setConsent"
+    | "context"
+    | "capture"
+    | "identify"
   status?: number
   message: string
 }> {}
@@ -136,3 +146,43 @@ export class Flagstone extends Context.Service<Flagstone, FlagstoneService>()("@
 }
 
 export { Flagstone as Waystone }
+
+export class QueryConfigError extends Data.TaggedError("QueryConfigError")<{
+  readonly message: string
+}> {}
+
+export class QueryRequestError extends Data.TaggedError("QueryRequestError")<{
+  readonly message: string
+}> {}
+
+export type QueryOptions<P extends Params, R = Row> = Omit<
+  Parameters<typeof createQueryClient<P, R>>[0],
+  "key"
+> & { key: Options["key"] }
+
+export type QueryClient<P extends Params, R = Row> = (
+  values: QueryInputs<P>,
+  options?: { readonly refresh?: boolean },
+) => Effect.Effect<QueryResult<R>, QueryRequestError>
+
+/** A query key grants access to a single revision, independently of the flag SDK key. */
+export const makeQueryClient = <const P extends Params, R = Row>(
+  options: QueryOptions<P, R>,
+): Effect.Effect<QueryClient<P, R>, QueryConfigError> =>
+  Effect.try({
+    try: () => {
+      const run = createQueryClient<P, R>({
+        ...options,
+        key: typeof options.key === "string" ? options.key : Redacted.value(options.key),
+      })
+      return Effect.fn("Waystone.query")(
+        (values: QueryInputs<P>, settings?: { readonly refresh?: boolean }) =>
+          Effect.tryPromise({
+            try: (signal) => run(values, signal, settings?.refresh),
+            // A decoder or custom fetch implementation may throw private row values.
+            catch: () => new QueryRequestError({ message: "Named query request or response failed" }),
+          }),
+      )
+    },
+    catch: () => new QueryConfigError({ message: "Invalid named query configuration" }),
+  })

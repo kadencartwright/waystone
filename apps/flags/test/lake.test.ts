@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect"
+import { basinLayer, type BasinSql } from "../src/worker/basinSql.ts"
 import { readFileSync } from "node:fs"
 import { local } from "../scripts/local.ts"
 import { scheduledDatasets } from "../src/worker/listenerRun.ts"
@@ -97,8 +99,19 @@ function fixture(pull: (url: URL) => Page, index?: DurableObjectNamespace) {
     const sql = JSON.parse(String(init.body)).query
     return Response.json({ success: true, result: { rows: db.prepare(sql).all() } })
   })
-  const open = () => new Lake(state as unknown as SyncKvStorage, { DATASETS: stream, LISTENER_INDEX: index })
-  const query = (lake: Lake) =>
+  const run = <A>(program: Effect.Effect<A, Error, BasinSql>) =>
+    Effect.runPromise(program.pipe(Effect.provide(basinLayer())))
+  const open = () => {
+    const lake = new Lake(state as unknown as SyncKvStorage, { DATASETS: stream, LISTENER_INDEX: index })
+    return {
+      step: (...args: Parameters<Lake["step"]>) => run(lake.step(...args)),
+      query: (...args: Parameters<Lake["query"]>) => run(lake.query(...args)),
+      info: lake.info.bind(lake),
+      pin: lake.pin.bind(lake),
+      invalidate: lake.invalidate.bind(lake),
+    }
+  }
+  const query = (lake: ReturnType<typeof open>) =>
     lake.query(env, config, spec, 1, { minimum: 1 }, lake.pin(config, spec), false)
   return {
     db,

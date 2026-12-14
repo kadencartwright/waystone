@@ -1,7 +1,12 @@
+import * as Effect from "effect/Effect"
+import { basinLayer } from "../src/worker/basinSql.ts"
 import { DatabaseSync } from "node:sqlite"
 import { afterEach, expect, it, vi } from "vitest"
-import { canIncrement, keyedPage, validateKeyedModel } from "../src/worker/keyedModels.ts"
+import { canIncrement, keyedPage as keyedPageEffect, validateKeyedModel } from "../src/worker/keyedModels.ts"
 import { lakes, type Head, type SourceRequest } from "../src/worker/lake.ts"
+
+const keyedPage = (request: SourceRequest) =>
+  Effect.runPromise(keyedPageEffect(request).pipe(Effect.provide(basinLayer())))
 
 const input = {
   kind: "cursor" as const,

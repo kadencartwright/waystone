@@ -1,3 +1,7 @@
+import * as Data from "effect/Data"
+import * as Effect from "effect/Effect"
+import { BasinSql } from "./basinSql.js"
+import { readWarehouseText, type WarehouseReadError } from "./warehouseRead.js"
 import type { Columns, Row } from "../core/studio.js"
 import { byteLength, identifier, object, snapshot, StudioError } from "./studioSql.js"
 
@@ -220,68 +224,35 @@ function query(lake: Lake, env: string) {
     WHERE e.event_rank = 1 ${limit}`
 }
 
-class SourceError extends Error {}
-const malformed = () => new SourceError("Source response does not match its schema")
-const oversized = () => new SourceError("Source snapshot exceeds the import limit")
+export class SourceError extends Data.TaggedError("SourceError")<{ readonly message: string }> {}
+const malformed = () => new SourceError({ message: "Source response does not match its schema" })
+const oversized = () => new SourceError({ message: "Source snapshot exceeds the import limit" })
+const unreadable = () => new SourceError({ message: "Could not read source snapshot" })
 
-// Bound decoded bytes as they arrive, including compressed responses without Content-Length.
-async function read(response: Response, budget: { bytes: number }) {
-  if (!response.body) throw malformed()
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder("utf-8", { fatal: true })
-  let text = ""
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) return text + decoder.decode()
-      budget.bytes -= value.length
-      if (budget.bytes < 0) throw oversized()
-      text += decoder.decode(value, { stream: true })
-    }
-  } catch (e) {
-    void reader.cancel().catch(() => {})
-    throw e
+function sourceFailure(error: WarehouseReadError) {
+  switch (error.reason) {
+    case "transport":
+    case "timeout":
+      return new SourceError({ message: "Source request failed" })
+    case "http":
+      return new SourceError({ message: `Source returned HTTP ${error.status}` })
+    case "oversized":
+      return oversized()
+    case "decode":
+      return unreadable()
+    case "empty":
+    case "incomplete":
+      return malformed()
   }
 }
 
-// GET snapshots and read-only Basin queries can both be retried before committing.
-async function fetchPage(source: Source, env: string, signal: AbortSignal, cursor?: string) {
-  const headers = new Headers()
-  if (source.token) headers.set("Authorization", "Bearer " + source.token)
-  let url: URL
-  let body: string | undefined
-  if ("url" in source) {
-    url = new URL(source.url)
-    if (cursor) url.searchParams.set("cursor", cursor)
-  } else {
-    const { warehouse } = source
-    const [account, ...bucket] = warehouse.split("_")
-    url = new URL(
-      `https://api.sql.cloudflarestorage.com/api/v1/accounts/${account}/basin-sql/query/${bucket.join("_")}`,
-    )
-    body = JSON.stringify({ warehouse, query: query(source, env) })
-    headers.set("Content-Type", "application/json")
-  }
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const response = await fetch(url, {
-      method: body ? "POST" : "GET",
-      body,
-      headers,
-      signal,
-      redirect: "manual",
-    }).catch(() => undefined)
-    if (response?.status === 200) return response
-    await response?.body?.cancel()
-    if (
-      attempt ||
-      signal.aborted ||
-      (response && (response.status < 500 || response.headers.has("Retry-After")))
-    ) {
-      throw new SourceError(response ? `Source returned HTTP ${response.status}` : "Source request failed")
-    }
-  }
-  throw new SourceError("Source request failed")
-}
+// Parse diagnostics can include private data. Retain only safe validation messages.
+const validateSource = <A>(parse: () => A) =>
+  Effect.try({
+    try: parse,
+    catch: (cause) =>
+      cause instanceof SourceError ? cause : cause instanceof StudioError ? malformed() : unreadable(),
+  })
 
 function csvValue(value: string, type: Columns[string]) {
   if (type === "TEXT") return value
@@ -318,72 +289,87 @@ function parseCsv(text: string, data: Snapshot) {
   } while (true)
 }
 
-export async function pullSource(raw: string | undefined, env: string, name: string): Promise<Snapshot> {
-  const source = registry(raw).get(env)?.get(name)
-  if (!source) throw Error("Unknown warehouse source")
-  const data: Snapshot = { rows: [], columns: { ...source.columns } }
+function appendPage(text: string, data: Snapshot, seen: Set<string>) {
+  const payload: unknown = JSON.parse(text)
+  let rows: unknown, next: unknown
+  if (Array.isArray(payload)) rows = payload
+  else {
+    if (!object(payload) || Object.keys(payload).some((k) => k !== "rows" && k !== "nextCursor"))
+      throw malformed()
+    rows = payload.rows
+    next = payload.nextCursor
+  }
+  if (!Array.isArray(rows)) throw malformed()
+  if (rows.length + data.rows.length > maxRows) throw oversized()
+  data.rows.push(...rows)
+  if (next == null) return
+  if (
+    typeof next !== "string" ||
+    !next.length ||
+    next.length > 1024 ||
+    seen.has(next) ||
+    seen.size >= maxPages - 1
+  )
+    throw new SourceError({ message: "Invalid or incomplete source pagination" })
+  seen.add(next)
+  return next
+}
+
+const readHttp = Effect.fn("Sources.readHttp")(function* (source: Http, data: Snapshot) {
   const budget = { bytes: 4 * 1024 * 1024 }
   const seen = new Set<string>()
-  const signal = AbortSignal.timeout(20_000)
   let cursor: string | undefined
-  try {
-    for (;;) {
-      const text = await read(await fetchPage(source, env, signal, cursor), budget)
-      if (source.kind === "csv") {
-        parseCsv(text, data)
-        break
-      }
-      const payload: unknown = JSON.parse(text)
-      let rows: unknown, next: unknown
-      if (source.kind === "json") {
-        if (Array.isArray(payload)) rows = payload
-        else {
-          if (!object(payload) || Object.keys(payload).some((k) => k !== "rows" && k !== "nextCursor"))
+  do {
+    const url = new URL(source.url)
+    if (cursor) url.searchParams.set("cursor", cursor)
+    const headers = source.token ? { Authorization: "Bearer " + source.token } : undefined
+    const text = yield* readWarehouseText(url, { method: "GET", headers }, budget, { retry: true }).pipe(
+      Effect.mapError(sourceFailure),
+    )
+    if (source.kind === "csv") return yield* validateSource(() => parseCsv(text, data))
+    cursor = yield* validateSource(() => appendPage(text, data, seen))
+  } while (cursor)
+})
+
+export const pullSourceEffect = Effect.fn("Sources.pull")(
+  function* (raw: string | undefined, env: string, name: string) {
+    const source = yield* Effect.try({
+      try: () => registry(raw).get(env)?.get(name),
+      catch: () => new SourceError({ message: "Invalid warehouse source configuration" }),
+    })
+    if (!source) return yield* Effect.fail(new SourceError({ message: "Unknown warehouse source" }))
+    const data: Snapshot = { rows: [], columns: { ...source.columns } }
+    if ("url" in source) {
+      yield* readHttp(source, data)
+    } else {
+      const sql = yield* BasinSql
+      data.rows = yield* sql
+        .query(source, query(source, env), { retry: true })
+        .pipe(Effect.mapError(sourceFailure))
+    }
+    return yield* validateSource(() => {
+      if (data.rows.length > maxRows) throw oversized()
+      snapshot(data.columns, data.rows)
+      if (source.kind === "lake-events") {
+        for (const event of data.rows) {
+          if (
+            !event.uuid ||
+            !event.source ||
+            !event.user_id ||
+            !event.event ||
+            event.timestamp === null ||
+            typeof event.properties !== "string" ||
+            !object(JSON.parse(event.properties))
+          )
             throw malformed()
-          rows = payload.rows
-          next = payload.nextCursor
         }
-      } else {
-        if (!object(payload) || payload.success !== true || !object(payload.result)) throw malformed()
-        rows = payload.result.rows
       }
-      if (!Array.isArray(rows)) throw malformed()
-      if (rows.length + data.rows.length > maxRows) throw oversized()
-      data.rows.push(...rows)
-      if (next == null) break
-      if (
-        typeof next !== "string" ||
-        !next.length ||
-        next.length > 1024 ||
-        seen.has(next) ||
-        seen.size >= maxPages - 1
-      ) {
-        throw new SourceError("Invalid or incomplete source pagination")
-      }
-      seen.add(next)
-      cursor = next
-    }
-    snapshot(data.columns, data.rows)
-    if (source.kind === "lake-events") {
-      for (const event of data.rows) {
-        if (
-          !event.uuid ||
-          !event.source ||
-          !event.user_id ||
-          !event.event ||
-          event.timestamp === null ||
-          typeof event.properties !== "string" ||
-          !object(JSON.parse(event.properties))
-        )
-          throw malformed()
-      }
-    }
-    if (byteLength(JSON.stringify(data)) > maxBytes) throw oversized()
-    return data
-  } catch (e) {
-    if (e instanceof SourceError) throw e
-    if (e instanceof StudioError) throw malformed()
-    // Network exceptions and JSON parse diagnostics may contain signed URLs or customer data.
-    throw new SourceError("Could not read source snapshot")
-  }
-}
+      if (byteLength(JSON.stringify(data)) > maxBytes) throw oversized()
+      return data
+    })
+  },
+  Effect.timeoutOrElse({
+    duration: "20 seconds",
+    orElse: () => Effect.fail(new SourceError({ message: "Source request failed" })),
+  }),
+)

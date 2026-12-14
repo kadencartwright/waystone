@@ -4,7 +4,7 @@ The [MCP server](../scripts/mcp.mjs) runs as a local [stdio process](https://mod
 
 ## Connect a client
 
-1. Install the repository dependencies using Node 24. For an offline audition, start `npm run dev` in the repository root. Open the printed URL, sign in to **pilot**, and create a dedicated team member under **Governance**. A viewer can read boards. An admin can also inspect metadata, preview aggregates and submit changes. Use a separate identity for the human approver.
+1. Install the repository dependencies using Node 24. For an offline audition, start the [local Alchemy stack](../README.md#run-locally) with `npm run dev`. Open the console URL, sign in to **pilot**, and create a dedicated team member under **Governance**. A viewer can read boards. An admin can also inspect metadata, preview aggregates and submit changes. Use a separate identity for the human approver.
 2. Configure the client to run `node` with the absolute path to [scripts/mcp.mjs](../scripts/mcp.mjs) as its argument. Set the environment below through the client's private environment or secret store. Use the printed origin without a path. HTTPS is required outside loopback.
 3. Open [the example policy](../apps/flags/examples/mcp-policy.json). Supply its JSON contents as the value of `WAYSTONE_MCP_POLICY`. Review every allowed query and selected column before reusing this configuration with other data. A column label alone cannot establish that its values are safe.
 

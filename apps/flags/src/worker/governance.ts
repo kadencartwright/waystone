@@ -70,13 +70,12 @@ export function auditStatement(db: D1Database, name: string, actor: Actor, actio
 }
 
 const policy = (db: D1Database, name: string) =>
-  dbCall(
-    async () =>
-      (await db
-        .prepare("SELECT require_approval FROM release_policy WHERE env=?")
-        .bind(name)
-        .first<number>("require_approval")) === 1,
-  )
+  dbCall(() =>
+    db
+      .prepare("SELECT require_approval FROM release_policy WHERE env=?")
+      .bind(name)
+      .first<number>("require_approval"),
+  ).pipe(Effect.map((value) => value === 1))
 
 const members = (request: Request, db: D1Database, name: string, actor: Actor, param?: string) =>
   Effect.gen(function* () {
@@ -158,18 +157,15 @@ const reviewFields = `
     THEN 'superseded' ELSE status END AS state`
 
 const listReviews = (db: D1Database, name: string) =>
-  dbCall(
-    async () =>
-      (
-        await db
-          .prepare(
-            `SELECT ${reviewFields} FROM reviews WHERE env=?
+  dbCall(() =>
+    db
+      .prepare(
+        `SELECT ${reviewFields} FROM reviews WHERE env=?
      ORDER BY (state='pending') DESC,created_at DESC,id DESC LIMIT 100`,
-          )
-          .bind(name)
-          .all()
-      ).results,
-  )
+      )
+      .bind(name)
+      .all(),
+  ).pipe(Effect.map(({ results }) => results))
 
 type Study = Effect.Success<ReturnType<typeof results>>
 export type RolloutEvidence = Study & {

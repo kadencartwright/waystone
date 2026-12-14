@@ -1,3 +1,4 @@
+import * as Data from "effect/Data"
 import * as Effect from "effect/Effect"
 import {
   comparisons,
@@ -12,7 +13,7 @@ import {
 import type { Result, StudioCatalog } from "../core/studio.js"
 import { dbCall, fault, json, mac, readBody, validated, type Env } from "./common.js"
 import { auditStatement, requireAdmin, type Actor } from "./governance.js"
-import { signature } from "./hooks.js"
+import { sendNotification, signature } from "./hooks.js"
 import { send } from "./studio.js"
 
 type Destination = { kind: "slack" | "email" | "webhook"; url: string; secret?: string }
@@ -86,13 +87,19 @@ const fingerprint = (env: Env, project: string, destination: Destination) =>
     destination.secret ?? "",
   ])
 
-async function currentBoard(env: Env, project: string, spec: Subscription) {
-  const catalog = await send<StudioCatalog>(env, project, { op: "catalog", admin: true, sources: [] })
+const currentBoard = Effect.fn("Delivery.currentBoard")(function* (
+  env: Env,
+  project: string,
+  spec: Subscription,
+) {
+  const catalog = yield* send<StudioCatalog>(env, project, { op: "catalog", admin: true, sources: [] }).pipe(
+    Effect.mapError(() => fault(503, "Storage unavailable")),
+  )
   const board = catalog.dashboards.find((d) => d.name === spec.dashboard && d.version === spec.version)
   if (!board || board.archived || spec.tiles.some((i) => !board.tiles[i] || !subscribable(board.tiles[i])))
     return
   return board
-}
+})
 
 export const dashboardDelivery = (request: Request, env: Env, name: string, actor: Actor) =>
   Effect.gen(function* () {
@@ -137,7 +144,7 @@ export const dashboardDelivery = (request: Request, env: Env, name: string, acto
       const spec = yield* validated(() => parseSubscription(body, now()))
       const target = aliases.get(spec.destination)
       if (!target) return yield* fault(400, "Choose a configured destination")
-      if (!(yield* dbCall(() => currentBoard(env, name, spec))))
+      if (!(yield* currentBoard(env, name, spec)))
         return yield* fault(409, "Choose local query tiles on the current active dashboard revision")
       const id = crypto.randomUUID()
       const [result] = yield* dbCall(() =>
@@ -183,7 +190,7 @@ export const dashboardDelivery = (request: Request, env: Env, name: string, acto
       if (
         !target ||
         fingerprint(env, name, target) !== row.fingerprint ||
-        !(yield* dbCall(() => currentBoard(env, name, spec)))
+        !(yield* currentBoard(env, name, spec))
       )
         return yield* fault(409, "Destination or dashboard changed. Create a new subscription.")
     }
@@ -219,34 +226,35 @@ function summary(result: Result) {
 }
 const singleLine = (title: string) => title.replace(/[\x00-\x1f]/g, " ").slice(0, 80)
 
-class IncompatibleFilters extends Error {}
+class IncompatibleFilters extends Data.TaggedError("IncompatibleFilters")<{}> {}
 
 type Snapshot = { status: string; state: AlertState; payload?: string; checked: number }
-async function sample(
+const sample = Effect.fn("Delivery.sample")(function* (
   env: Env,
   job: Job,
   spec: Subscription,
   board: Board,
   target: Destination,
-): Promise<Snapshot> {
+) {
   const lines = [singleLine(board.title) + " · " + job.env + " · v" + spec.version]
-  let state = JSON.parse(job.state) as AlertState
+  let state = yield* Effect.try(() => JSON.parse(job.state) as AlertState)
   let value, baseline
   const checked = now()
   for (const index of spec.tiles) {
     const tile = board.tiles[index]
     const title = singleLine(tile.title || tile.name)
-    const result = await send<Result>(env, job.env, {
+    const result = yield* send<Result>(env, job.env, {
       op: "tile",
       dashboard: spec.dashboard,
       version: spec.version,
       index,
       refresh: true,
     })
-    if (result.stale || result.truncated) throw new Error("Incomplete report")
-    if (result.ignored?.length) throw new IncompatibleFilters()
-    if (spec.alert) {
-      const evaluation = evaluateAlert(spec.alert, result, state)
+    if (result.stale || result.truncated) return yield* fault(503, "Incomplete report")
+    if (result.ignored?.length) return yield* new IncompatibleFilters()
+    const alert = spec.alert
+    if (alert) {
+      const evaluation = yield* Effect.try(() => evaluateAlert(alert, result, state))
       state = evaluation.state
       if (!evaluation.notify)
         return {
@@ -257,10 +265,10 @@ async function sample(
       value = evaluation.value
       baseline = evaluation.baseline
       lines.push(
-        `${title} · ${spec.alert.reduction}(${spec.alert.column}) = ${value}`,
-        comparisons[spec.alert.comparison] +
+        `${title} · ${alert.reduction}(${alert.column}) = ${value}`,
+        comparisons[alert.comparison] +
           " " +
-          spec.alert.threshold +
+          alert.threshold +
           (baseline === undefined ? "" : " · baseline " + baseline),
       )
     } else lines.push(title + " · " + summary(result))
@@ -291,113 +299,125 @@ async function sample(
           baseline,
         }
   return { state, checked, status: "Delivered", payload: JSON.stringify(payload) }
-}
+})
 
-async function post(target: Destination, job: Job, body: string) {
+const post = Effect.fn("Delivery.post")(function* (target: Destination, job: Job, body: string) {
   const timestamp = String(now())
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
     "Waystone-Id": deliveryId(job),
     "Waystone-Timestamp": timestamp,
   }
   if (target.secret)
-    headers["Waystone-Signature"] = "v1=" + (await signature(target.secret, timestamp + "." + body))
-  const response = await fetch(target.url, {
-    method: "POST",
-    redirect: "manual",
-    signal: AbortSignal.timeout(4000),
-    headers,
-    body,
-  })
-  await response.body?.cancel()
-  if (!response.ok) throw new Error("Delivery failed")
-}
+    headers["Waystone-Signature"] = "v1=" + (yield* signature(target.secret, timestamp + "." + body))
+  const status = yield* sendNotification(target.url, body, headers)
+  if (status < 200 || status >= 300) return yield* fault(503, "Delivery failed")
+})
 
-async function runJob(env: Env, job: Job) {
+const runJob = Effect.fn("Delivery.run")(function* (env: Env, job: Job) {
   const db = env.DB
   const lease = crypto.randomUUID()
-  const claimed = await db
-    .prepare(
-      `UPDATE dashboard_subscriptions SET lease=?,due=unixepoch()+180,attempt=attempt+1
-    WHERE id=? AND due<=unixepoch() AND attempt=? AND occurrence=?`,
-    )
-    .bind(lease, job.id, job.attempt, job.occurrence)
-    .run()
-  if (!claimed.meta.changes) return
-  const stop = async (status: string) => {
-    await db
+  const claimed = yield* dbCall(() =>
+    db
       .prepare(
-        "UPDATE dashboard_subscriptions SET lease=NULL,due=NULL,pending=NULL,status=? WHERE id=? AND lease=?",
+        `UPDATE dashboard_subscriptions SET lease=?,due=unixepoch()+180,attempt=attempt+1
+    WHERE id=? AND due<=unixepoch() AND attempt=? AND occurrence=?`,
       )
-      .bind(status, job.id, lease)
-      .run()
-  }
-  const authorized = async () =>
-    job.owner === "owner" ||
-    !!(await db
-      .prepare("SELECT 1 FROM team_members WHERE env=? AND id=? AND role='admin' AND revoked_at IS NULL")
-      .bind(job.env, job.owner)
-      .first())
+      .bind(lease, job.id, job.attempt, job.occurrence)
+      .run(),
+  )
+  if (!claimed.meta.changes) return
+  const stop = (status: string) =>
+    dbCall(() =>
+      db
+        .prepare(
+          "UPDATE dashboard_subscriptions SET lease=NULL,due=NULL,pending=NULL,status=? WHERE id=? AND lease=?",
+        )
+        .bind(status, job.id, lease)
+        .run(),
+    ).pipe(Effect.asVoid)
+  const authorized =
+    job.owner === "owner"
+      ? Effect.succeed(true)
+      : dbCall(() =>
+          db
+            .prepare(
+              "SELECT 1 FROM team_members WHERE env=? AND id=? AND role='admin' AND revoked_at IS NULL",
+            )
+            .bind(job.env, job.owner)
+            .first(),
+        ).pipe(Effect.map(Boolean))
   let reason = "Incomplete or unavailable data"
-  try {
-    const spec = JSON.parse(job.spec) as Subscription
+  yield* Effect.gen(function* () {
+    const spec = yield* Effect.try(() => JSON.parse(job.spec) as Subscription)
     const target = destinations(env, job.env).get(spec.destination)
-    if (!target || fingerprint(env, job.env, target) !== job.fingerprint) return stop("Destination changed")
-    if (!(await authorized())) return stop("Creator access revoked")
-    const board = await currentBoard(env, job.env, spec)
-    if (!board) return stop("Dashboard changed")
-    const snapshot: Snapshot = job.pending
-      ? JSON.parse(job.pending)
-      : await sample(env, job, spec, board, target)
+    if (!target || fingerprint(env, job.env, target) !== job.fingerprint)
+      return yield* stop("Destination changed")
+    if (!(yield* authorized)) return yield* stop("Creator access revoked")
+    const board = yield* currentBoard(env, job.env, spec)
+    if (!board) return yield* stop("Dashboard changed")
+    const pending = job.pending
+    const snapshot: Snapshot = pending
+      ? yield* Effect.try(() => JSON.parse(pending) as Snapshot)
+      : yield* sample(env, job, spec, board, target)
     if (snapshot.payload) {
       // Persist the exact outbound body before crossing the network. On a
       // lost response, retries use the same id and payload. Consumers dedupe by id.
-      if (!job.pending && !(await currentBoard(env, job.env, spec))) return stop("Dashboard changed")
-      if (!(await authorized())) return stop("Creator access revoked")
-      const live = await db
-        .prepare(
-          `UPDATE dashboard_subscriptions SET pending=?,checked=?,due=unixepoch()+180
+      if (!job.pending && !(yield* currentBoard(env, job.env, spec))) return yield* stop("Dashboard changed")
+      if (!(yield* authorized)) return yield* stop("Creator access revoked")
+      const live = yield* dbCall(() =>
+        db
+          .prepare(
+            `UPDATE dashboard_subscriptions SET pending=?,checked=?,due=unixepoch()+180
         WHERE id=? AND lease=?`,
-        )
-        .bind(JSON.stringify(snapshot), snapshot.checked, job.id, lease)
-        .run()
+          )
+          .bind(JSON.stringify(snapshot), snapshot.checked, job.id, lease)
+          .run(),
+      )
       if (!live.meta.changes) return
       reason = "Delivery failed"
-      await post(target, job, snapshot.payload)
+      yield* post(target, job, snapshot.payload)
     }
-    const next = nextOccurrence(spec, now())
-    await db
-      .prepare(
-        `UPDATE dashboard_subscriptions SET slot=?,due=?,occurrence=occurrence+1,attempt=0,state=?,pending=NULL,lease=NULL,
+    const next = yield* Effect.try(() => nextOccurrence(spec, now()))
+    yield* dbCall(() =>
+      db
+        .prepare(
+          `UPDATE dashboard_subscriptions SET slot=?,due=?,occurrence=occurrence+1,attempt=0,state=?,pending=NULL,lease=NULL,
       checked=?,sent=coalesce(?,sent),status=? WHERE id=? AND lease=?`,
-      )
-      .bind(
-        next,
-        next,
-        JSON.stringify(snapshot.state),
-        snapshot.checked,
-        snapshot.payload ? now() : null,
-        snapshot.status,
-        job.id,
-        lease,
-      )
-      .run()
-  } catch (error) {
-    if (error instanceof IncompatibleFilters) return stop("Unsupported dashboard filters")
-    if (job.attempt >= 5) return stop(reason + " · retries exhausted")
-    await db
-      .prepare(
-        "UPDATE dashboard_subscriptions SET lease=NULL,due=unixepoch()+?,status=? WHERE id=? AND lease=?",
-      )
-      .bind(60 * 2 ** job.attempt, reason + " · retrying", job.id, lease)
-      .run()
-  }
-}
+        )
+        .bind(
+          next,
+          next,
+          JSON.stringify(snapshot.state),
+          snapshot.checked,
+          snapshot.payload ? now() : null,
+          snapshot.status,
+          job.id,
+          lease,
+        )
+        .run(),
+    )
+  }).pipe(
+    Effect.catch((error) => {
+      if (error._tag === "IncompatibleFilters") return stop("Unsupported dashboard filters")
+      if (job.attempt >= 5) return stop(reason + " · retries exhausted")
+      return dbCall(() =>
+        db
+          .prepare(
+            "UPDATE dashboard_subscriptions SET lease=NULL,due=unixepoch()+?,status=? WHERE id=? AND lease=?",
+          )
+          .bind(60 * 2 ** job.attempt, reason + " · retrying", job.id, lease)
+          .run(),
+      ).pipe(Effect.asVoid)
+    }),
+  )
+})
 
-export async function scheduledDashboardDelivery(env: Env) {
+export const scheduledDashboardDelivery = Effect.fn("Delivery.scheduled")(function* (env: Env) {
   if (!env.STUDIO) return
-  const jobs = await env.DB.prepare(
-    "SELECT * FROM dashboard_subscriptions WHERE due<=unixepoch() ORDER BY due LIMIT 4",
-  ).all<Job>()
-  for (const job of jobs.results) await runJob(env, job)
-}
+  const jobs = yield* dbCall(() =>
+    env.DB.prepare(
+      "SELECT * FROM dashboard_subscriptions WHERE due<=unixepoch() ORDER BY due LIMIT 4",
+    ).all<Job>(),
+  )
+  for (const job of jobs.results) yield* runJob(env, job)
+})

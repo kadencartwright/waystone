@@ -1,6 +1,6 @@
 # Migrate a report with Studio
 
-Run `npm run dev` from the repository root. Open the printed URL, sign in to **pilot** with the temporary token and choose **Studio → Dashboards**. The [demo definitions](../apps/flags/examples/studio.ts) use synthetic events, imported rows and the same versioned queries served through the API. Stopping the demo discards its data.
+Follow the [local setup](../README.md#run-locally) and run `npm run dev`. Open the console URL, sign in to **pilot** with your local admin token and choose **Studio → Dashboards**. The [demo definitions](../apps/flags/examples/studio.ts) use synthetic events, imported rows and the same versioned queries served through the API. The pilot persists across restarts. The counts below describe the initial seed.
 
 ## Series Analytics
 

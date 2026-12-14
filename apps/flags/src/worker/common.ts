@@ -1,3 +1,4 @@
+import { readText } from "./body.js"
 import type { LakeEnv } from "./lake.js"
 import type { SubtleCrypto as WorkerCrypto } from "@cloudflare/workers-types"
 import * as Data from "effect/Data"
@@ -15,6 +16,7 @@ export interface Env extends LakeEnv {
   WAYSTONE_DELIVERY?: string
   WEBHOOK_HOSTS?: string
   BRIDGES?: string
+  INGEST?: Fetcher
 }
 
 export class Fault extends Data.TaggedError("Fault")<{
@@ -61,27 +63,12 @@ export const readBody = (request: Request, max = 64 * 1024) =>
       return yield* fault(415, "Expected application/json")
     const tooLarge = fault(413, "Request too large")
     if (Number(request.headers.get("Content-Length")) > max) return yield* tooLarge
-    const reader = request.body?.getReader()
-    if (!reader) return yield* fault(400, "Expected a JSON object")
-    return yield* Effect.tryPromise({
-      try: async () => {
-        const decoder = new TextDecoder("utf-8", { fatal: true })
-        let received = 0
-        let text = ""
-        while (true) {
-          const { value, done } = await reader.read()
-          if (done) break
-          received += value.length
-          if (received > max) {
-            void reader.cancel()
-            throw tooLarge
-          }
-          text += decoder.decode(value, { stream: true })
-        }
-        const data: unknown = JSON.parse(text + decoder.decode())
-        if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error()
-        return data as Record<string, unknown>
-      },
-      catch: (e) => (e instanceof Fault ? e : fault(400, "Expected a valid JSON object")),
-    })
+    if (!request.body) return yield* fault(400, "Expected a JSON object")
+    const invalid = fault(400, "Expected a valid JSON object")
+    const text = yield* readText(request.body, { bytes: max }).pipe(
+      Effect.mapError((reason) => (reason === "oversized" ? tooLarge : invalid)),
+    )
+    const data: unknown = yield* Effect.try({ try: () => JSON.parse(text), catch: () => invalid })
+    if (!data || typeof data !== "object" || Array.isArray(data)) return yield* invalid
+    return data as Record<string, unknown>
   })

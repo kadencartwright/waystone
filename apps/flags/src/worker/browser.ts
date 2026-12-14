@@ -81,34 +81,39 @@ export const mintSession = (env: Env, name: string, body: Record<string, unknown
       JSON.stringify({ context, origin, keys, expiresAt, allowEvents, developmentOverrides } satisfies Scope),
     )
     if (message.length > 8192) return yield* fault(413, "Reduce browser session context to 8 KiB")
-    const token = yield* Effect.promise(async () => {
-      const iv = crypto.getRandomValues(new Uint8Array(12))
-      const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await secret(env, name), message)
-      return "fb1." + encode(iv) + "." + encode(new Uint8Array(cipher))
-    })
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const key = yield* Effect.promise(() => secret(env, name))
+    const cipher = yield* Effect.promise(() => crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, message))
+    const token = "fb1." + encode(iv) + "." + encode(new Uint8Array(cipher))
     return json({ token, expiresAt, development: developmentOverrides ? true : undefined })
   })
 
-function openSession(env: Env, name: string, request: Request) {
-  return Effect.tryPromise({
-    try: async () => {
-      const match = /^Bearer fb1\.([\w-]{16})\.([\w-]{20,11000})$/.exec(
-        request.headers.get("Authorization") ?? "",
-      )
-      if (!match) throw new Error()
-      const bytes = (s: string) =>
-        Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0))
-      const iv = bytes(match[1]),
-        cipher = bytes(match[2])
-      if (encode(cipher) !== match[2]) throw new Error()
-      const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, await secret(env, name), cipher)
-      const scope = JSON.parse(new TextDecoder().decode(plain)) as Scope
-      if (scope.origin !== request.headers.get("Origin") || scope.expiresAt <= Date.now()) throw new Error()
-      return scope
-    },
-    catch: () => fault(401, "Invalid or expired browser session"),
+const openSession = Effect.fn("Browser.openSession")(function* (env: Env, name: string, request: Request) {
+  const invalid = () => fault(401, "Invalid or expired browser session")
+  const match = /^Bearer fb1\.([\w-]{16})\.([\w-]{20,11000})$/.exec(
+    request.headers.get("Authorization") ?? "",
+  )
+  if (!match) return yield* invalid()
+  const bytes = (s: string) =>
+    Effect.try({
+      try: () => Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0)),
+      catch: invalid,
+    })
+  const iv = yield* bytes(match[1])
+  const cipher = yield* bytes(match[2])
+  if (encode(cipher) !== match[2]) return yield* invalid()
+  const key = yield* Effect.tryPromise({ try: () => secret(env, name), catch: invalid })
+  const plain = yield* Effect.tryPromise({
+    try: () => crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, cipher),
+    catch: invalid,
   })
-}
+  const scope = yield* Effect.try({
+    try: () => JSON.parse(new TextDecoder().decode(plain)) as Scope,
+    catch: invalid,
+  })
+  if (scope.origin !== request.headers.get("Origin") || scope.expiresAt <= Date.now()) return yield* invalid()
+  return scope
+})
 
 export function cors(request: Request, response: Response) {
   const origin = request.headers.get("Origin")

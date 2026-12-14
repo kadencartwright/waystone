@@ -2,7 +2,7 @@ import { ErrorCode, OpenFeature } from "@openfeature/server-sdk"
 import { Effect, Fiber, Redacted } from "effect"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { sampleConfig, sampleContext } from "../src/core/sample.ts"
-import { Flagstone, make, variablesFor } from "../src/effect.ts"
+import { Flagstone, make, makeQueryClient, variablesFor } from "../src/effect.ts"
 import { FlagstoneProvider } from "../src/openfeature.ts"
 import type { ClientOptions } from "../src/sdk.ts"
 import { local } from "../scripts/local.ts"
@@ -133,6 +133,90 @@ describe("Effect server SDK", () => {
     const signal = await started
     await Effect.runPromise(Fiber.interrupt(fiber))
     expect(signal.aborted).toBe(true)
+  })
+})
+
+describe("Effect named queries", () => {
+  const settings = {
+    origin: "https://analytics.example",
+    environment: "pilot",
+    key: Redacted.make("wq_" + "a".repeat(64)),
+    name: "play_count",
+    params: { event: "text", days: "number" },
+    version: 4,
+  } as const
+  const values = { event: "Play", days: 14 }
+  const result = {
+    columns: ["count"],
+    rows: [{ count: 18 }],
+    version: 4,
+    dataAt: 100,
+    executedAt: 110,
+    cached: false,
+    truncated: false,
+  }
+
+  it("preserves the pinned revision, typed parameters and decoded rows", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json(result))
+    const query = await Effect.runPromise(
+      makeQueryClient({
+        ...settings,
+        fetch: fetcher,
+        decode: (row) => Number(row.count),
+      }),
+    )
+    const program = query(values, { refresh: true })
+    expect(fetcher).not.toHaveBeenCalled()
+    const output = await Effect.runPromise(program)
+    const counts: number[] = output.rows
+    expect(counts).toEqual([18])
+    expect(output.version).toBe(4)
+    const [url, init] = fetcher.mock.calls[0]
+    expect(url).toBe("https://analytics.example/v1/pilot/queries/play_count")
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + Redacted.value(settings.key))
+    expect(JSON.parse(String(init?.body))).toEqual({ version: 4, values, refresh: true })
+  })
+
+  it("interrupts an active query through its AbortSignal", async () => {
+    const fetcher = vi.fn<typeof fetch>(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("cancelled")))
+        }),
+    )
+    const query = await Effect.runPromise(makeQueryClient({ ...settings, fetch: fetcher }))
+    const fiber = Effect.runFork(query(values))
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce())
+    const signal = fetcher.mock.calls[0][1]?.signal
+    await Effect.runPromise(Fiber.interrupt(fiber))
+    expect(signal?.aborted).toBe(true)
+  })
+
+  it("uses the SDK validators and masks configuration, transport and decoder diagnostics", async () => {
+    const badConfig = await Effect.runPromise(
+      makeQueryClient({ ...settings, key: "private" }).pipe(Effect.flip),
+    )
+    expect(badConfig._tag).toBe("QueryConfigError")
+    expect(badConfig.message).not.toContain("private")
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new Error("private transport"))
+      .mockResolvedValueOnce(Response.json(result))
+    const query = await Effect.runPromise(
+      makeQueryClient({
+        ...settings,
+        fetch: fetcher,
+        decode: () => {
+          throw new Error("private row")
+        },
+      }),
+    )
+    for (const input of [{ ...values, days: Number.NaN }, values, values]) {
+      const error = await Effect.runPromise(query(input).pipe(Effect.flip))
+      expect(error._tag).toBe("QueryRequestError")
+      expect(error.message).not.toContain("private")
+    }
+    expect(fetcher).toHaveBeenCalledTimes(2)
   })
 })
 

@@ -9,6 +9,7 @@ import {
   extract,
   headKey,
   last,
+  lakeOperation,
   nextGeneration,
   quote,
   scope,
@@ -18,7 +19,6 @@ import {
   type Job,
   type LakeConfig,
   type LakeEnv,
-  type Page,
   type Pending,
   type State,
 } from "./lake.js"
@@ -26,6 +26,8 @@ import {
 const runKey = "lake/listeners/run"
 const pageKey = "lake/listeners/page"
 const sessionKey = "lake/listeners/session"
+const listenerFailure = () =>
+  new StudioError("Listener refresh paused. Last verified generation retained.", 502)
 const buckets = 16
 const bucketName = (n: number) => String(n).padStart(2, "0")
 const bucket = (key: string) => bucketName(listenerPartition(key, buckets))
@@ -101,34 +103,44 @@ export class ListenerRun {
     private config: LakeConfig,
     private env: string,
     private group: Group,
-    private current: () => void,
+    private current: () => boolean,
   ) {
     this.names = [...group.inputs, ...group.outputs]
   }
+  private readonly verifyEpoch = lakeOperation(() =>
+    check(this.current(), "Iceberg state invalidated by erasure", 409),
+  )
   private head(name: string) {
     return this.state.get<Head>(headKey(name))
   }
-  private async send<T = boolean>(run: Run, command: Command): Promise<T> {
-    const ns = this.bindings.LISTENER_INDEX
-    check(ns, "Listener index not configured", 503)
-    const res = await ns.get(ns.idFromName(this.env)).fetch("https://index.internal/", {
-      method: "POST",
-      body: JSON.stringify({
-        session: run.session,
-        now: run.started,
-        cold: run.full,
-        models: this.group.outputs.map((n) => {
-          const s = this.config.datasets[n]
-          check(s.kind === "listener", "Missing listener output")
-          return s.model
-        }),
-        command,
-      }),
+  private send<T = boolean>(run: Run, command: Command) {
+    return Effect.gen({ self: this }, function* () {
+      const ns = this.bindings.LISTENER_INDEX
+      if (!ns) return yield* Effect.fail(new StudioError("Listener index not configured", 503))
+      const res = yield* Effect.tryPromise({
+        try: (signal) =>
+          ns.get(ns.idFromName(this.env)).fetch("https://index.internal/", {
+            method: "POST",
+            signal,
+            body: JSON.stringify({
+              session: run.session,
+              now: run.started,
+              cold: run.full,
+              models: this.group.outputs.map((n) => {
+                const s = this.config.datasets[n]
+                check(s.kind === "listener", "Missing listener output")
+                return s.model
+              }),
+              command,
+            }),
+          }),
+        catch: listenerFailure,
+      })
+      if (!res.ok) return yield* Effect.fail(new StudioError("Listener index update unavailable", 503))
+      const result = yield* Effect.tryPromise({ try: () => res.json<T>(), catch: listenerFailure })
+      yield* this.verifyEpoch
+      return result
     })
-    check(res.ok, "Listener index update unavailable", 503)
-    const result = await res.json<T>()
-    this.current()
-    return result
   }
   private begin(manual: boolean, reset: boolean): Run | undefined {
     const started = Date.now()
@@ -170,14 +182,14 @@ export class ListenerRun {
     this.state.put(runKey, run)
     return run
   }
-  private async plan(run: Run, name: string) {
+  private readonly plan = Effect.fn("ListenerRun.plan")({ self: this }, function* (run: Run, name: string) {
     const source = this.config.datasets[name]
-    check(source.kind === "listener", "Missing listener output")
+    if (source.kind !== "listener") return yield* Effect.fail(new StudioError("Missing listener output"))
     const parts: Partitions = run.full ? {} : structuredClone(this.head(name)?.partitions ?? {})
     run.parts[name] = parts
     const dirty = run.full
       ? []
-      : await this.send<number[]>(run, { op: "partitions", model: source.model, count: buckets })
+      : yield* this.send<number[]>(run, { op: "partitions", model: source.model, count: buckets })
     // Amortize rewrites against changed rows, not the number of refreshes.
     const compact = dirty
       .filter((i) => {
@@ -190,43 +202,45 @@ export class ListenerRun {
     run.compact[name] = compact
     run.segment = -1
     run.phase = "output"
-  }
-  private async output(run: Run, name: string): Promise<Page> {
-    const source = this.config.datasets[name],
-      job = run.jobs[name]
-    check(source.kind === "listener", "Missing listener output")
-    const partition = run.segment < 0 ? undefined : { index: run.compact[name][run.segment], count: buckets }
-    const batch = await this.send<Batch>(run, {
-      op: "read",
-      model: source.model,
-      after: job.cursor ?? "",
-      full: run.full || !!partition,
-      partition,
-    })
-    const include = (k: string) =>
-      partition !== undefined || !run.compact[name].includes(listenerPartition(k, buckets))
-    return {
-      snapshot: job.generation,
-      delta: !run.full,
-      base: job.since,
-      rows: batch.rows.filter((r) => include(String(r[source.key]))),
-      deleted: batch.deleted.filter(include),
-      next: batch.next,
-    }
-  }
-  private async page(run: Run, name: string) {
+  })
+  private readonly output = Effect.fn("ListenerRun.output")(
+    { self: this },
+    function* (run: Run, name: string) {
+      const source = this.config.datasets[name],
+        job = run.jobs[name]
+      if (source.kind !== "listener") return yield* Effect.fail(new StudioError("Missing listener output"))
+      const partition =
+        run.segment < 0 ? undefined : { index: run.compact[name][run.segment], count: buckets }
+      const batch = yield* this.send<Batch>(run, {
+        op: "read",
+        model: source.model,
+        after: job.cursor ?? "",
+        full: run.full || !!partition,
+        partition,
+      })
+      const include = (k: string) =>
+        partition !== undefined || !run.compact[name].includes(listenerPartition(k, buckets))
+      return {
+        snapshot: job.generation,
+        delta: !run.full,
+        base: job.since,
+        rows: batch.rows.filter((r) => include(String(r[source.key]))),
+        deleted: batch.deleted.filter(include),
+        next: batch.next,
+      }
+    },
+  )
+  private readonly page = Effect.fn("ListenerRun.page")({ self: this }, function* (run: Run, name: string) {
     const source = this.config.datasets[name],
       job = run.jobs[name]
     let pending = this.state.get<Pending>(pageKey)
     if (!pending) {
       const data =
         source.kind === "listener"
-          ? await this.output(run, name)
-          : await Effect.runPromise(
-              extract({ env: this.env, config: this.config, source, bindings: this.bindings, job }),
-            )
-      this.current()
-      pending = stage(this.env, name, source, job, data)
+          ? yield* this.output(run, name)
+          : yield* extract({ env: this.env, config: this.config, source, bindings: this.bindings, job })
+      yield* this.verifyEpoch
+      pending = yield* lakeOperation(() => stage(this.env, name, source, job, data))
       if (source.kind === "listener")
         for (const r of pending.records) r.row_key = bucket(r.row_key) + "/" + r.row_key
       this.state.put(pageKey, pending)
@@ -238,10 +252,11 @@ export class ListenerRun {
         for (const r of pending.records)
           if (r.deleted) deleted.push(r.row_key)
           else rows.push(JSON.parse(r.payload_json))
-        await this.send(run, { op: "ingest", profile: source.profile!, generation: run.id, rows, deleted })
+        yield* this.send(run, { op: "ingest", profile: source.profile!, generation: run.id, rows, deleted })
       }
-      await this.bindings.DATASETS!.send(pending.records)
-      this.current()
+      const records = pending.records
+      yield* Effect.tryPromise({ try: () => this.bindings.DATASETS!.send(records), catch: listenerFailure })
+      yield* this.verifyEpoch
       if (source.kind === "listener") {
         for (const r of pending.records) {
           const p = (run.parts[name][r.row_key.slice(0, 2)] ??= { size: 0, writes: 0 })
@@ -266,7 +281,7 @@ export class ListenerRun {
     }
     this.state.put(runKey, run)
     this.state.delete(pageKey)
-  }
+  })
   private publish(run: Run) {
     const published = Date.now()
     const heads: Record<string, Head> = {}
@@ -295,96 +310,104 @@ export class ListenerRun {
       ? "stale"
       : "ready"
   }
-  async step(manual: boolean, reset: boolean) {
-    check(this.bindings.DATASETS, "Missing dataset stream", 503)
-    const run = (!reset && this.state.get<Run>(runKey)) || this.begin(manual, reset)
+  readonly step = Effect.fn("ListenerRun.step")({ self: this }, function* (manual: boolean, reset: boolean) {
+    const run = yield* lakeOperation(() => {
+      check(this.bindings.DATASETS, "Missing dataset stream", 503)
+      const run = (!reset && this.state.get<Run>(runKey)) || this.begin(manual, reset)
+      if (!run) return
+      check(
+        this.names.length === Object.keys(run.jobs).length &&
+          this.names.every((n) => run.jobs[n]?.hash === signature(this.config, n)),
+        "Restart the listener backfill after changing a definition",
+        409,
+      )
+      run.error = false
+      return run
+    })
     if (!run) return "ready"
-    check(
-      this.names.length === Object.keys(run.jobs).length &&
-        this.names.every((n) => run.jobs[n]?.hash === signature(this.config, n)),
-      "Restart the listener backfill after changing a definition",
-      409,
+    return yield* this.advance(run).pipe(
+      Effect.onError(() =>
+        Effect.sync(() => {
+          if (!this.current()) return
+          run.error = true
+          this.state.put(runKey, run)
+        }),
+      ),
     )
-    run.error = false
+  })
+  private readonly advance = Effect.fn("ListenerRun.advance")({ self: this }, function* (run: Run) {
     const { inputs, outputs } = this.group
-    try {
-      for (let i = 0; i < 16; i++) {
-        const input = inputs[run.i],
-          output = outputs[run.i]
-        switch (run.phase) {
-          case "start":
-            await this.send(run, { op: "start", reset: run.full })
-            run.phase = "source"
-            break
-          case "source":
-            await this.page(run, input)
-            continue
-          case "finish": {
-            const job = run.jobs[input]
-            if (
-              await this.send(run, {
-                op: "finish",
-                profile: this.config.datasets[input].profile!,
-                generation: run.id,
-                full: !job.delta,
-              })
-            ) {
-              if (++run.i === inputs.length) {
-                run.i = 0
-                run.phase = "refresh"
-              } else run.phase = "source"
-            }
-            break
+    for (let i = 0; i < 16; i++) {
+      const input = inputs[run.i],
+        output = outputs[run.i]
+      switch (run.phase) {
+        case "start":
+          yield* this.send(run, { op: "start", reset: run.full })
+          run.phase = "source"
+          break
+        case "source":
+          yield* this.page(run, input)
+          continue
+        case "finish": {
+          const job = run.jobs[input]
+          if (
+            yield* this.send(run, {
+              op: "finish",
+              profile: this.config.datasets[input].profile!,
+              generation: run.id,
+              full: !job.delta,
+            })
+          ) {
+            if (++run.i === inputs.length) {
+              run.i = 0
+              run.phase = "refresh"
+            } else run.phase = "source"
           }
-          case "refresh":
-            if (await this.send(run, { op: "refresh" })) run.phase = "plan"
-            break
-          case "plan":
-            await this.plan(run, output)
-            break
-          case "output":
-            await this.page(run, output)
-            continue
-          case "verify": {
-            const name = this.names[run.i],
-              job = run.jobs[name]
-            if (job.offset) {
-              const [proof] = await basin(
-                this.config,
-                `SELECT COUNT(DISTINCT ordinal) AS received FROM waymark.datasets
+          break
+        }
+        case "refresh":
+          if (yield* this.send(run, { op: "refresh" })) run.phase = "plan"
+          break
+        case "plan":
+          yield* this.plan(run, output)
+          break
+        case "output":
+          yield* this.page(run, output)
+          continue
+        case "verify": {
+          const name = this.names[run.i],
+            job = run.jobs[name]
+          if (job.offset) {
+            const [proof] = yield* basin(
+              this.config,
+              `SELECT COUNT(DISTINCT ordinal) AS received FROM waymark.datasets
                 WHERE ${scope(this.env, name)} AND generation=${quote(job.generation)}
                 AND ordinal>=0 AND ordinal<${job.offset}`,
-              )
-              this.current()
-              if (Number(proof?.received) !== job.offset) {
-                this.state.put(runKey, run)
-                return "verifying"
-              }
+            )
+            yield* this.verifyEpoch
+            if (Number(proof?.received) !== job.offset) {
+              this.state.put(runKey, run)
+              return "verifying"
             }
-            if (++run.i === this.names.length) {
-              run.phase = "ack"
-              run.i = 0
-            }
-            break
           }
-          case "ack": {
-            const source = this.config.datasets[output]
-            check(source.kind === "listener", "Missing listener output")
-            if ((await this.send(run, { op: "ack", model: source.model })) && ++run.i === outputs.length)
-              return this.publish(run)
-            break
+          if (++run.i === this.names.length) {
+            run.phase = "ack"
+            run.i = 0
           }
+          break
         }
-        this.current()
-        this.state.put(runKey, run)
+        case "ack": {
+          const source = this.config.datasets[output]
+          if (source.kind !== "listener")
+            return yield* Effect.fail(new StudioError("Missing listener output"))
+          if ((yield* this.send(run, { op: "ack", model: source.model })) && ++run.i === outputs.length)
+            return this.publish(run)
+          break
+        }
       }
-      return run.phase === "verify" ? "verifying" : "staging"
-    } catch (e) {
-      this.current()
-      run.error = true
+      yield* this.verifyEpoch
       this.state.put(runKey, run)
-      if (e instanceof StudioError) throw e
-      throw new StudioError("Listener refresh paused. Last verified generation retained.", 502)
     }
-  }
+    return run.phase === "verify" ? "verifying" : "staging"
+  })
 }

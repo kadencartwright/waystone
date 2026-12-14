@@ -1,6 +1,11 @@
+import * as Effect from "effect/Effect"
+import { basinLayer } from "../src/worker/basinSql.ts"
 import { DatabaseSync } from "node:sqlite"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { configuredEnvironments, listSources, pullSource } from "../src/worker/sources.ts"
+import { configuredEnvironments, listSources, pullSourceEffect } from "../src/worker/sources.ts"
+
+const pullSource = (...args: Parameters<typeof pullSourceEffect>) =>
+  Effect.runPromise(pullSourceEffect(...args).pipe(Effect.provide(basinLayer())))
 
 const columns = { user_id: "TEXT", n: "INTEGER", weight: "REAL" }
 const json = { kind: "json", url: "https://data.invalid/snapshot?day=7", token: "secret", columns }

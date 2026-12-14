@@ -17,40 +17,93 @@ const maxEvent = 128 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 
-// Bound both the input and expanded bytes, even without Content-Length.
-export async function read(stream: ReadableStream<Uint8Array>) {
-  // Keep memory bounded even for a stream made up of many tiny chunks.
-  let bytes: Uint8Array = new Uint8Array();
-  let size = 0;
-  for await (const chunk of stream) {
-    const end = size + chunk.length;
-    if (end > maxBody) fail("Request exceeds 1 MiB", 413);
-    if (size === 0) bytes = chunk;
-    else {
-      if (end > bytes.length) {
-        const next = new Uint8Array(Math.min(maxBody, Math.max(end, size * 2)));
-        next.set(bytes);
-        bytes = next;
-      }
-      bytes.set(chunk, size);
-    }
-    size += chunk.length;
-  }
-  if (!size) fail("Empty request");
-  return bytes.subarray(0, size);
+// Never publish parser or stream errors, which can quote sensitive input.
+const malformed = (cause: unknown) =>
+  cause instanceof DecodeError
+    ? cause
+    : new DecodeError({ status: 400, message: "Invalid capture payload" });
+
+const oversized = () =>
+  new DecodeError({ status: 413, message: "Request exceeds 1 MiB" });
+
+// Acquire each input or decompressor reader for the lifetime of this read.
+// Early rejection and fiber interruption both cancel pending upstream work.
+export function read(
+  stream: ReadableStream<Uint8Array>,
+  {
+    declaredLength = 0,
+    onError = malformed,
+  }: {
+    declaredLength?: number;
+    onError?: (cause: unknown) => DecodeError;
+  } = {},
+) {
+  return Effect.acquireUseRelease(
+    Effect.try({ try: () => stream.getReader(), catch: onError }),
+    (reader) =>
+      Effect.gen(function* () {
+        if (declaredLength > maxBody) return yield* oversized();
+        // Grow geometrically so tiny chunks cannot force an unbounded allocation.
+        let bytes: Uint8Array = new Uint8Array();
+        let size = 0;
+        while (true) {
+          const part = yield* Effect.tryPromise({
+            try: () => reader.read(),
+            catch: onError,
+          });
+          if (part.done) break;
+          const chunk = part.value;
+          const end = size + chunk.length;
+          if (end > maxBody) return yield* oversized();
+          if (size === 0) bytes = chunk;
+          else {
+            if (end > bytes.length) {
+              const next = new Uint8Array(
+                Math.min(maxBody, Math.max(end, size * 2)),
+              );
+              next.set(bytes);
+              bytes = next;
+            }
+            bytes.set(chunk, size);
+          }
+          size = end;
+        }
+        if (!size)
+          return yield* new DecodeError({
+            status: 400,
+            message: "Empty request",
+          });
+        return bytes.subarray(0, size);
+      }),
+    (reader, exit) => {
+      const release = Effect.sync(() => reader.releaseLock());
+      if (exit._tag === "Success") return release;
+      // Cancellation of an already errored reader rejects with the original
+      // stream failure. Preserve the primary error and always release the lock.
+      return Effect.tryPromise(() => reader.cancel()).pipe(
+        Effect.ignore,
+        Effect.ensuring(release),
+      );
+    },
+  );
 }
 
-async function expand(bytes: Uint8Array, method: "gzip" | "deflate") {
-  // Feed small chunks, so one write cannot inflate the entire compressed body.
-  let offset = 0;
-  const stream = new ReadableStream<Uint8Array>({
-    pull(controller) {
-      if (offset >= bytes.length) return controller.close();
-      controller.enqueue(bytes.slice(offset, offset + 4096));
-      offset += 4096;
+function expand(bytes: Uint8Array, method: "gzip" | "deflate") {
+  return Effect.try({
+    try: () => {
+      // Feed small chunks, so one write cannot inflate the entire compressed body.
+      let offset = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (offset >= bytes.length) return controller.close();
+          controller.enqueue(bytes.slice(offset, offset + 4096));
+          offset += 4096;
+        },
+      });
+      return stream.pipeThrough(new DecompressionStream(method));
     },
-  });
-  return read(stream.pipeThrough(new DecompressionStream(method)));
+    catch: malformed,
+  }).pipe(Effect.flatMap((stream) => read(stream)));
 }
 
 function parameters(params: URLSearchParams) {
@@ -183,36 +236,37 @@ function parse(request: Request, wire: string, url: URL, now: number) {
 }
 
 export function decode(request: Request, now: number) {
-  return Effect.tryPromise({
-    try: async () => {
-      if (!request.body) fail("Empty request");
-      if (Number(request.headers.get("content-length")) > maxBody)
-        fail("Request exceeds 1 MiB", 413);
-      const url = new URL(request.url);
-      const encoding = (
-        request.headers.get("content-encoding") ??
-        url.searchParams.get("compression") ??
-        ""
-      ).toLowerCase();
-      const rawBody = await read(request.body);
-      let bytes = rawBody;
-      if (
-        encoding === "gzip-js" ||
-        encoding === "gzip" ||
-        (!encoding && rawBody[0] === 31 && rawBody[1] === 139)
-      ) {
-        bytes = await expand(rawBody, "gzip");
-      } else if (encoding === "deflate") {
-        bytes = await expand(rawBody, "deflate");
-      } else if (encoding && encoding !== "identity" && encoding !== "base64") {
-        fail("Unsupported compression", 415);
-      }
-      return { ...parse(request, decoder.decode(bytes), url, now), rawBody };
-    },
-    // Never expose parser errors, which may quote sensitive fragments from the request.
-    catch: (e) =>
-      e instanceof DecodeError
-        ? e
-        : new DecodeError({ status: 400, message: "Invalid capture payload" }),
+  return Effect.gen(function* () {
+    if (!request.body)
+      return yield* new DecodeError({ status: 400, message: "Empty request" });
+    const url = new URL(request.url);
+    const encoding = (
+      request.headers.get("content-encoding") ??
+      url.searchParams.get("compression") ??
+      ""
+    ).toLowerCase();
+    const rawBody = yield* read(request.body, {
+      declaredLength: Number(request.headers.get("content-length")),
+    });
+    let bytes = rawBody;
+    if (
+      encoding === "gzip-js" ||
+      encoding === "gzip" ||
+      (!encoding && rawBody[0] === 31 && rawBody[1] === 139)
+    ) {
+      bytes = yield* expand(rawBody, "gzip");
+    } else if (encoding === "deflate") {
+      bytes = yield* expand(rawBody, "deflate");
+    } else if (encoding && encoding !== "identity" && encoding !== "base64") {
+      return yield* new DecodeError({
+        message: "Unsupported compression",
+        status: 415,
+      });
+    }
+    const parsed = yield* Effect.try({
+      try: () => parse(request, decoder.decode(bytes), url, now),
+      catch: malformed,
+    });
+    return { ...parsed, rawBody };
   });
 }

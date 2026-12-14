@@ -8,7 +8,7 @@ npm install effect@^4.2.1
 npm install @openfeature/server-sdk@^1.23.0
 ```
 
-The Promise entry point needs neither peer. All network calls require HTTPS except on loopback. The TypeScript SDK uses a three-second timeout by default and rejects redirects. A server credential grants access to the environment's targeting rules and measurement endpoints. Leave that credential, raw identifiers and full decisions out of browser responses. Browser sessions are described below.
+The Promise entry point needs neither peer. All network calls require HTTPS except on loopback. Flag requests default to a three-second timeout and named queries to fifteen seconds. Both reject redirects. A server credential grants access to the environment's targeting rules and measurement endpoints. Leave that credential, raw identifiers and full decisions out of browser responses. Browser sessions are described below.
 
 ## Effect first
 
@@ -63,6 +63,31 @@ const resilient = checkout({ id: "visitor-42" }).pipe(
   }),
 )
 ```
+
+### Named queries
+
+Use a dedicated query key for each published query revision. Keep that key on the server and authorize access to the requested data before accepting parameters from a caller.
+
+```ts
+import { Effect, Redacted } from "effect"
+import { makeQueryClient } from "@waystone/server/effect"
+
+const playCount = Effect.gen(function* () {
+  const query = yield* makeQueryClient({
+    origin: "https://analytics.example.com",
+    environment: "production",
+    name: "play_count",
+    version: 4,
+    key: Redacted.make(process.env.PLAY_COUNT_QUERY_KEY!),
+    params: { event: "text", days: "number" },
+    decode: (row) => Number(row.count),
+  })
+  const result = yield* query({ event: "Play", days: 14 })
+  return result.rows[0] ?? 0
+})
+```
+
+The client infers input types from `params` and the row type from `decode`. Pass `{ refresh: true }` as a second argument to request fresh results. Interrupting the fiber aborts the request. Handle configuration errors with `Effect.catchTag("QueryConfigError", ...)`. Parameter validation, HTTP and decoding failures produce a `QueryRequestError` that omits request data and response contents. The Promise entry point exports `createQueryClient` for the same query contract.
 
 ### Snapshots and local reads
 

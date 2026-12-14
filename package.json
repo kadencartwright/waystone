@@ -11,7 +11,7 @@
     "node": ">=24.11.1 <25"
   },
   "scripts": {
-    "dev": "npm run build:console -w flagstone && node scripts/demo.mjs --serve",
+    "dev": "npm run dev -w flagstone",
     "build": "npm run build -w flagstone",
     "typecheck": "npm run typecheck --workspaces",
     "test": "npm test --workspaces && node --test scripts/*.test.mjs",

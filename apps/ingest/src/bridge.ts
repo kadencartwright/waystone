@@ -37,56 +37,61 @@ export function authenticated(request: Request, key: string | undefined) {
 }
 
 const factKeys = Object.keys(factFields);
+const malformed = (cause?: unknown) =>
+  cause instanceof DecodeError
+    ? cause
+    : new DecodeError({ status: 400, message: "Invalid internal payload" });
 export function decodeBridge(
   request: Request,
   project: string,
   kind: "batch" | "facts",
   now: number,
 ) {
-  return Effect.tryPromise({
-    try: async () => {
-      if (
-        !request.body ||
-        request.headers
-          .get("content-type")
-          ?.split(";")[0]
-          .trim()
-          .toLowerCase() !== "application/json"
-      )
-        invalid();
-      const data: unknown = JSON.parse(
-        new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
-          await read(request.body),
-        ),
-      );
-      if (!exact(data, [kind])) invalid();
-      const rows = data[kind];
-      if (!Array.isArray(rows) || !rows.length || rows.length > 250) invalid();
-      if (kind === "batch")
-        return { events: rows.map((row) => validateCaptureRow(row, now)) };
-      for (const row of rows) {
-        if (
-          !exact(row, factKeys) ||
-          row.project_id !== project ||
-          typeof row.fact_id !== "string" ||
-          !row.fact_id.trim() ||
-          (row.kind !== "release" &&
-            row.kind !== "exposure" &&
-            row.kind !== "outcome") ||
-          ![row.subject, row.unit].every(
-            (id) => id === "" || (typeof id === "string" && hmacHex.test(id)),
-          )
-        )
+  return Effect.gen(function* () {
+    if (
+      !request.body ||
+      request.headers
+        .get("content-type")
+        ?.split(";")[0]
+        .trim()
+        .toLowerCase() !== "application/json"
+    )
+      return yield* malformed();
+    const body = yield* read(request.body, { onError: malformed });
+    return yield* Effect.try({
+      try: () => {
+        const data: unknown = JSON.parse(
+          new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
+            body,
+          ),
+        );
+        if (!exact(data, [kind])) invalid();
+        const rows = data[kind];
+        if (!Array.isArray(rows) || !rows.length || rows.length > 250)
           invalid();
-      }
-      const facts = rows as Fact[];
-      validateFacts(facts);
-      if (facts.some((f) => f.occurred_at_ms < 0 || f.version < 0)) invalid();
-      return { facts };
-    },
-    catch: (e) =>
-      e instanceof DecodeError
-        ? e
-        : new DecodeError({ status: 400, message: "Invalid internal payload" }),
+        if (kind === "batch")
+          return { events: rows.map((row) => validateCaptureRow(row, now)) };
+        for (const row of rows) {
+          if (
+            !exact(row, factKeys) ||
+            row.project_id !== project ||
+            typeof row.fact_id !== "string" ||
+            !row.fact_id.trim() ||
+            (row.kind !== "release" &&
+              row.kind !== "exposure" &&
+              row.kind !== "outcome") ||
+            ![row.subject, row.unit].every(
+              (id) => id === "" || (typeof id === "string" && hmacHex.test(id)),
+            )
+          )
+            invalid();
+        }
+        const facts = rows as Fact[];
+        validateFacts(facts);
+        if (facts.some((f) => f.occurred_at_ms < 0 || f.version < 0)) invalid();
+        return { facts };
+      },
+      catch: malformed,
+    });
   });
 }

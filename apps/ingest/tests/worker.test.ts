@@ -274,8 +274,15 @@ test("an accepted batch survives restart and partial sink failure with stable re
   try {
     first.sink.offline = true;
     assert.equal((await first.send(input)).status, 200);
-    await eventually(() => first.sink.attempts >= 2);
-    assert.equal((await first.admin("status")).batches, 1);
+    await eventually(
+      async () => (await first.admin("status")).consecutive_failures === 1,
+    );
+    const stalled = await first.admin("status");
+    assert.equal(first.sink.attempts, 2);
+    assert.equal(stalled.batches, 1);
+    assert.equal(stalled.checkpoint, null);
+    assert.ok(typeof stalled.next_alarm === "number");
+    assert.ok(stalled.next_alarm <= Date.now() + 2_000);
   } finally {
     await first.dispose();
   }
@@ -297,6 +304,9 @@ test("an accepted batch survives restart and partial sink failure with stable re
       second.sink.events.length === 1 &&
       (await second.admin("status")).batches === 0,
   );
+  const recovered = await second.admin("status");
+  assert.equal(recovered.consecutive_failures, 0);
+  assert.equal((recovered.checkpoint as { version: number }).version, 1);
   assert.deepEqual(second.sink.identities, first.sink.identities);
   assert.equal(second.sink.events[0].uuid, "retry");
   assert.equal(second.sink.events[0].ingest_version, 1);

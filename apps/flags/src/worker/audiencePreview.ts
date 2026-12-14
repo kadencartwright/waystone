@@ -35,14 +35,14 @@ function projectedRule(env: Env, name: string, rule: EventRule): EventRule {
   return { ...rule, where }
 }
 
-async function historical(
+const historical = Effect.fn("Audience.historical")(function* (
   env: Env,
   name: string,
   config: Config,
   experiment: Experiment,
   subjects: string[],
   now: number,
-): Promise<Baseline | null> {
+) {
   const rules = bindings(experiment, config.events ?? {})
   const window = experiment.windowHours * HOUR
   const until = now - window - (experiment.measurement?.latenessMinutes ?? 0) * 60_000
@@ -58,14 +58,16 @@ async function historical(
   const exposure = projectedRule(env, name, rules.exposure)
   const outcomes = rules.outcomes.map((r) => projectedRule(env, name, r))
   const events = JSON.stringify([exposure.event, ...outcomes.map((r) => r.event)])
-  const rows = await env.DB.prepare(
-    `SELECT subject,event,details,occurred_at AS at,event_id AS id
+  const rows = yield* dbCall(() =>
+    env.DB.prepare(
+      `SELECT subject,event,details,occurred_at AS at,event_id AS id
     FROM audience_observations WHERE env=? AND expires_at>?
       AND subject IN (SELECT value FROM json_each(?)) AND event IN (SELECT value FROM json_each(?))
     ORDER BY rowid LIMIT 5001`,
+    )
+      .bind(name, now, JSON.stringify(subjects), events)
+      .all<Observation>(),
   )
-    .bind(name, now, JSON.stringify(subjects), events)
-    .all<Observation>()
   // An incomplete sample would bias rates. The raw Iceberg reader is the
   // appropriate place for a larger historical query.
   if (rows.results.length > 5000) return null
@@ -111,8 +113,8 @@ async function historical(
     observationDays,
     dailyEligible: starts.size / observationDays,
     means,
-  }
-}
+  } satisfies Baseline
+})
 
 export const preview = (
   env: Env,
@@ -128,7 +130,7 @@ export const preview = (
     const now = Date.now()
     const keys = new Set([...before.config.flags, ...config.flags].map((f) => f.key))
     const max = Math.min(limit, Math.floor(100_000 / Math.max(1, keys.size)))
-    const sample = yield* dbCall(() => readSample(env, name, now, max, audience))
+    const sample = yield* readSample(env, name, now, max, audience)
     const result = sample.length
       ? yield* validated(() =>
           compareReleases(
@@ -166,15 +168,13 @@ export const preview = (
     )
     const baselines = flag.group
       ? null
-      : yield* dbCall(() =>
-          historical(
-            env,
-            name,
-            config,
-            study,
-            eligible.map((row) => row.subject),
-            now,
-          ),
+      : yield* historical(
+          env,
+          name,
+          config,
+          study,
+          eligible.map((row) => row.subject),
+          now,
         )
     if (body.rates === undefined) return json({ ...response, eligible: eligible.length, baselines })
     const target = yield* validated(() => {

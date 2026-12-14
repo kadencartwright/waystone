@@ -55,20 +55,17 @@ export const snapshot = (db: D1Database, name: string, previous: string | null) 
   })
 
 export const history = (db: D1Database, name: string) =>
-  dbCall(
-    async () =>
-      (
-        await db
-          .prepare(
-            `SELECT r.version, r.created_at AS createdAt, r.message, r.publisher,
+  dbCall(() =>
+    db
+      .prepare(
+        `SELECT r.version, r.created_at AS createdAt, r.message, r.publisher,
                 r.review_id AS reviewId, q.author_name AS author
              FROM releases r LEFT JOIN reviews q ON r.env=q.env AND r.review_id=q.id
              WHERE r.env=? ORDER BY r.version DESC LIMIT 100`,
-          )
-          .bind(name)
-          .all()
-      ).results,
-  )
+      )
+      .bind(name)
+      .all(),
+  ).pipe(Effect.map(({ results }) => results))
 
 export const historical = (db: D1Database, name: string, version: number) =>
   Effect.gen(function* () {

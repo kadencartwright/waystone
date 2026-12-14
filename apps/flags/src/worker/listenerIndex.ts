@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect"
 import { ListenerIncremental, type ListenerModel } from "./listenerIncremental.js"
 import type { ListenerProfile } from "./listenerSources.js"
 import type { Row } from "../core/studio.js"
@@ -17,20 +18,24 @@ export type Command =
     }
   | { op: "ack"; model: ListenerModel }
 
+type IndexRequest = { session: string; now: number; cold: boolean; models: ListenerModel[]; command: Command }
+
 // Internal binding only. Separate the working index from the 90-day Studio
 // store. No serving reads depend on this database, only publication does.
 export class ListenerIndex {
   private engine?: ListenerIncremental
   private mode?: string
   constructor(private state: DurableObjectState) {}
-  async fetch(request: Request) {
-    const { session, now, cold, models, command } = await request.json<{
-      session: string
-      now: number
-      cold: boolean
-      models: ListenerModel[]
-      command: Command
-    }>()
+  fetch(request: Request) {
+    return Effect.runPromise(
+      Effect.tryPromise(() => request.json<IndexRequest>()).pipe(
+        Effect.map((input) => this.execute(input)),
+        Effect.catch(() => Effect.succeed(new Response(null, { status: 400 }))),
+      ),
+      { signal: request.signal },
+    )
+  }
+  private execute({ session, now, cold, models, command }: IndexRequest) {
     const mode = JSON.stringify([cold, models])
     if (!this.engine || this.mode !== mode) {
       this.engine = new ListenerIncremental(this.state.storage.sql, "main", cold, models)

@@ -1,6 +1,6 @@
 import { Resource } from "alchemy"
 import * as Provider from "alchemy/Provider"
-import { Config, Data, Effect, Redacted } from "effect"
+import { Config, ConfigProvider, Context, Data, Effect, FileSystem, Layer, Redacted } from "effect"
 import { createHash } from "node:crypto"
 import { validateConfig } from "./core/validation.ts"
 import type { Config as Flags } from "./core/types.ts"
@@ -76,74 +76,170 @@ export function properties(origin: string, spec: ReleaseSpec): Properties {
     configJson: encode(validateConfig(spec.config)),
   }
 }
-export const release = (id: string, origin: string, spec: ReleaseSpec) =>
-  FlagstoneRelease(id, properties(origin, spec))
 
-function requester(p: { origin: string; environment: string }, token: string, method: "PUT" | "POST") {
-  checkTarget(p.origin, p.environment)
-  const base = p.origin + "/v1/" + p.environment + "/"
-  return async <T>(path: string, body?: unknown): Promise<T> => {
-    const r = await fetch(base + path, {
-      method: body ? method : "GET",
-      redirect: "error",
-      signal: AbortSignal.timeout(15000),
-      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined,
-    })
-    const value = (await r.json()) as { error?: string }
-    if (!r.ok) throw new Error(`Flagstone ${r.status} ${value.error ?? "request failed"}`)
-    return value as T
+// Stack programs report declaration errors through Alchemy's ConfigError channel.
+export const declarationError = (message: string) =>
+  new Config.ConfigError(new ConfigProvider.SourceError({ message }))
+
+const declaration = <T>(validate: () => T) =>
+  Effect.try({
+    try: validate,
+    catch: (error) => declarationError(error instanceof Error ? error.message : "Invalid declaration"),
+  })
+
+export const readDeclaration = Effect.fn("Waystone.readDeclaration")(function* (
+  local: boolean,
+  key: "FLAGSTONE_RELEASE" | "WAYSTONE_METRICS",
+) {
+  const origin = yield* Config.String("FLAGSTONE_ORIGIN")
+  const url = URL.parse(origin)
+  if (!url || (local && !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))
+    return yield* Effect.fail(
+      declarationError(local ? "Local tests require loopback" : "Invalid FLAGSTONE_ORIGIN"),
+    )
+  const path = yield* Config.String(key)
+  const fs = yield* FileSystem.FileSystem
+  const contents = yield* fs
+    .readFileString(path)
+    .pipe(Effect.mapError(() => declarationError("Could not read the file configured by " + key)))
+  const input = yield* Effect.try({
+    try: (): unknown => JSON.parse(contents),
+    catch: () => declarationError("Invalid JSON in the file configured by " + key),
+  })
+  return { origin, input }
+})
+
+export const release = Effect.fn("Flagstone.release")(function* (
+  id: string,
+  origin: string,
+  spec: ReleaseSpec,
+) {
+  const props = yield* declaration(() => properties(origin, spec))
+  return yield* FlagstoneRelease(id, props)
+})
+
+type Target = Pick<Properties, "origin" | "environment">
+type Write = { method: "PUT" | "POST"; body: unknown }
+class RequestError extends Data.TaggedError("WaystoneRequestError")<{ message: string; status?: number }> {}
+
+export class Management extends Context.Service<
+  Management,
+  {
+    readonly request: <T>(target: Target, path: string, write?: Write) => Effect.Effect<T, RequestError>
   }
-}
+>()("@waystone/alchemy/Management") {}
 
-export async function syncRelease(
+const management = (origin: string, token: Redacted.Redacted<string>) =>
+  Management.of({
+    request: <T>(target: Target, path: string, write?: Write) =>
+      Effect.gen(function* () {
+        if (target.origin !== origin)
+          return yield* new RequestError({ message: "The target must match FLAGSTONE_ORIGIN" })
+        yield* Effect.try({
+          try: () => checkTarget(origin, target.environment),
+          catch: () => new RequestError({ message: "Invalid management target" }),
+        })
+        const url = origin + "/v1/" + target.environment + "/" + path
+        return yield* Effect.tryPromise({
+          try: async (signal) => {
+            const response = await fetch(url, {
+              method: write?.method ?? "GET",
+              redirect: "error",
+              signal,
+              headers: {
+                Authorization: "Bearer " + Redacted.value(token),
+                "Content-Type": "application/json",
+              },
+              body: write ? JSON.stringify(write.body) : undefined,
+            })
+            if (!response.ok) {
+              await response.body?.cancel()
+              throw new RequestError({
+                status: response.status,
+                message: "Flagstone " + response.status + " request failed",
+              })
+            }
+            const result: unknown = await response.json()
+            if (!result || typeof result !== "object" || Array.isArray(result))
+              throw new RequestError({ message: "Invalid management response" })
+            return result as T
+          },
+          catch: (error) =>
+            error instanceof RequestError ? error : new RequestError({ message: "Flagstone request failed" }),
+        }).pipe(
+          Effect.timeoutOrElse({
+            duration: "15 seconds",
+            orElse: () => Effect.fail(new RequestError({ message: "Flagstone request timed out" })),
+          }),
+        )
+      }),
+  })
+
+// Resolve the token only during provider operations. It never enters resource state.
+export const managementLayer = Layer.effect(
+  Management,
+  Effect.gen(function* () {
+    return management(yield* Config.String("FLAGSTONE_ORIGIN"), yield* Config.Redacted("FLAGSTONE_TOKEN"))
+  }),
+)
+
+export const syncReleaseEffect = Effect.fn("Flagstone.syncRelease")(function* (
   p: Properties,
-  token: string,
   previous?: Output,
   reading = false,
-): Promise<Output | undefined> {
-  const request = requester(p, token, "PUT")
-  const config = validateConfig(JSON.parse(p.configJson))
-  const current = await request<{ config: Flags; version: number }>("config")
+): Effect.fn.Return<Output | undefined, ReleaseError | RequestError, Management> {
+  const { request } = yield* Management
+  const config = yield* Effect.try({
+    try: () => validateConfig(JSON.parse(p.configJson)),
+    catch: () => new ReleaseError({ message: "Invalid stored release configuration" }),
+  })
+  const current = yield* request<{ config: Flags; version: number }>(p, "config")
+  if (!current.config || !Number.isSafeInteger(current.version))
+    return yield* new RequestError({ message: "Invalid release response" })
   const wanted = digest(config)
   if (digest(current.config) === wanted && current.version > 0)
     return { version: current.version, digest: wanted, state: "published" }
   if (p.review && previous?.reviewId && previous.digest === wanted && current.version === p.version) {
-    const saved = await request<{ state: string; config: Flags; version: number }>(
+    const saved = yield* request<{ state: string; config: Flags; version: number }>(
+      p,
       "reviews/" + previous.reviewId,
     )
+    if (!saved.config) return yield* new RequestError({ message: "Invalid review response" })
     if (saved.state === "pending" && saved.version === p.version && digest(saved.config) === wanted)
       return previous
   }
   if (reading) return undefined
   if (current.version !== p.version)
-    throw new Error(`Expected v${p.version}, found v${current.version}. Rebase the release before applying.`)
+    return yield* new ReleaseError({
+      message: `Expected v${p.version}, found v${current.version}. Rebase the release before applying.`,
+    })
   const payload = { version: p.version, config, message: p.message }
   if (p.review) {
-    const { id } = await request<{ id: string }>("reviews", payload)
+    const { id } = yield* request<{ id: string }>(p, "reviews", { method: "PUT", body: payload })
+    if (!id) return yield* new RequestError({ message: "Invalid review identifier" })
     return { version: p.version, digest: wanted, state: "pending", reviewId: id }
   }
-  const { version } = await request<{ version: number }>("config", payload)
+  const { version } = yield* request<{ version: number }>(p, "config", { method: "PUT", body: payload })
+  if (!Number.isSafeInteger(version)) return yield* new RequestError({ message: "Invalid release version" })
   return { version, digest: wanted, state: "published" }
-}
+})
 
-const apply = (props: Properties, output?: Output, reading = false) =>
-  Effect.gen(function* () {
-    const origin = yield* Config.String("FLAGSTONE_ORIGIN")
-    const token = yield* Config.Redacted("FLAGSTONE_TOKEN")
-    if (origin !== props.origin)
-      return yield* new ReleaseError({ message: "The target must match FLAGSTONE_ORIGIN" })
-    return yield* Effect.tryPromise({
-      try: () => syncRelease(props, Redacted.value(token), output, reading),
-      catch: (e) =>
-        new ReleaseError({ message: e instanceof Error ? e.message : "Could not apply the release" }),
-    })
-  })
+// Promise adapter for callers outside Alchemy.
+export const syncRelease = (p: Properties, token: string, previous?: Output, reading = false) =>
+  Effect.runPromise(
+    syncReleaseEffect(p, previous, reading).pipe(
+      Effect.provideService(Management, management(p.origin, Redacted.make(token))),
+    ),
+  )
 
 export const releaseProvider = () =>
   Provider.succeed(FlagstoneRelease, {
-    read: ({ olds, output }) => apply(olds, output, true),
-    reconcile: ({ news, output }) => apply(news, output).pipe(Effect.map((result) => result!)),
+    read: ({ olds, output }) => syncReleaseEffect(olds, output, true).pipe(Effect.provide(managementLayer)),
+    reconcile: ({ news, output }) =>
+      syncReleaseEffect(news, output).pipe(
+        Effect.provide(managementLayer),
+        Effect.map((result) => result!),
+      ),
     // Releases and measurement history are immutable. Destruction forgets management only.
     delete: () => Effect.void,
   })
@@ -170,56 +266,72 @@ export function metricProperties(origin: string, spec: MetricDeclaration): Metri
   return { origin, environment: spec.environment, revision: spec.revision, metricJson: encode(spec.metric) }
 }
 
-export const metric = (id: string, origin: string, spec: MetricDeclaration) =>
-  WaystoneMetric(id, metricProperties(origin, spec))
+export const metric = Effect.fn("Waystone.metric")(function* (
+  id: string,
+  origin: string,
+  spec: MetricDeclaration,
+) {
+  const props = yield* declaration(() => metricProperties(origin, spec))
+  return yield* WaystoneMetric(id, props)
+})
 
-export async function syncMetric(
+export const syncMetricEffect = Effect.fn("Waystone.syncMetric")(function* (
   p: MetricProperties,
-  token: string,
   reading = false,
-): Promise<MetricOutput | undefined> {
-  const request = requester(p, token, "POST")
-  const definition = JSON.parse(p.metricJson) as MetricSpec
+): Effect.fn.Return<MetricOutput | undefined, MetricError | RequestError, Management> {
+  const { request } = yield* Management
+  const definition = yield* Effect.try({
+    try: () => JSON.parse(p.metricJson) as MetricSpec,
+    catch: () => new MetricError({ message: "Invalid stored metric definition" }),
+  })
+  if (!definition?.key) return yield* new MetricError({ message: "Invalid stored metric definition" })
   const wanted = digest(definition)
-  const { admin, metrics } = await request<{ admin: boolean; metrics: PublishedMetric[] }>("studio")
-  if (!admin || !Array.isArray(metrics)) throw new Error("Metric management requires Studio admin access")
-  const versions = metrics.filter((m) => m.key === definition.key)
+  const { admin, metrics } = yield* request<{ admin: boolean; metrics: PublishedMetric[] }>(p, "studio")
+  if (!admin || !Array.isArray(metrics))
+    return yield* new MetricError({ message: "Metric management requires Studio admin access" })
+  const versions = metrics.filter((m) => m?.key === definition.key)
   let saved = versions.find((m) => m.revision === p.revision)
   if (!saved) {
     if (reading) return undefined
     const current = versions.reduce((max, item) => Math.max(max, item.revision), 0)
     if (current + 1 !== p.revision)
-      throw new Error(`Expected metric revision ${current + 1}, received ${p.revision}`)
-    saved = await request<PublishedMetric>("studio", {
-      op: "defineMetric",
-      metric: definition,
-      expected: current,
+      return yield* new MetricError({
+        message: `Expected metric revision ${current + 1}, received ${p.revision}`,
+      })
+    saved = yield* request<PublishedMetric>(p, "studio", {
+      method: "POST",
+      body: {
+        op: "defineMetric",
+        metric: definition,
+        expected: current,
+      },
     })
   }
   // Historical revisions remain valid even when another release has published a newer definition.
   const { revision, models, createdAt: _, ...actual } = saved
   if (revision !== p.revision || digest(actual) !== wanted)
-    throw new Error("Metric revision conflict. Publish changes under the next revision.")
-  return { key: saved.key, revision, models, digest: wanted, queries: metricQueries(saved) }
-}
-
-const applyMetric = (props: MetricProperties, reading = false) =>
-  Effect.gen(function* () {
-    const origin = yield* Config.String("FLAGSTONE_ORIGIN")
-    const token = yield* Config.Redacted("FLAGSTONE_TOKEN")
-    if (origin !== props.origin)
-      return yield* new MetricError({ message: "The target must match FLAGSTONE_ORIGIN" })
-    return yield* Effect.tryPromise({
-      try: () => syncMetric(props, Redacted.value(token), reading),
-      catch: (e) =>
-        new MetricError({ message: e instanceof Error ? e.message : "Could not apply the metric" }),
+    return yield* new MetricError({
+      message: "Metric revision conflict. Publish changes under the next revision.",
     })
-  })
+  return { key: saved.key, revision, models, digest: wanted, queries: metricQueries(saved) }
+})
+
+// Promise adapter for callers outside Alchemy.
+export const syncMetric = (p: MetricProperties, token: string, reading = false) =>
+  Effect.runPromise(
+    syncMetricEffect(p, reading).pipe(
+      Effect.provideService(Management, management(p.origin, Redacted.make(token))),
+    ),
+  )
 
 export const metricProvider = () =>
   Provider.succeed(WaystoneMetric, {
-    read: ({ olds }) => applyMetric(olds, true),
-    reconcile: ({ news }) => applyMetric(news).pipe(Effect.map((result) => result!)),
+    read: ({ olds }) => syncMetricEffect(olds, true).pipe(Effect.provide(managementLayer)),
+    reconcile: ({ news }) =>
+      syncMetricEffect(news).pipe(
+        Effect.provide(managementLayer),
+        Effect.map((result) => result!),
+      ),
     // Historical queries, dashboards and experiments may still point to this exact revision.
     delete: () => Effect.void,
   })

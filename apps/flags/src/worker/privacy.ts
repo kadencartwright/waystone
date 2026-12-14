@@ -1,5 +1,7 @@
 import * as Effect from "effect/Effect"
-import { parseBridges, type Bridge } from "../../../../packages/protocol/bridges.ts"
+import { bridges, Ingestion } from "./ingestion.js"
+import { send } from "./studio.js"
+import type { Bridge } from "../../../../packages/protocol/bridges.ts"
 import { dbCall, fault, json, readBody, unitHash, type Env } from "./common.js"
 import { subjectId } from "./facts.js"
 import { audienceSubject } from "./audienceProjection.js"
@@ -22,10 +24,7 @@ export const consent = (env: Env, name: string, body: Record<string, unknown>) =
     if (!validId(id) || typeof allowEvents !== "boolean")
       return yield* fault(400, "Expected a distinct ID and boolean allowEvents")
     const subject = subjectId(env, name, id)
-    const bridge = yield* Effect.try({
-      try: () => parseBridges(env.BRIDGES ?? "{}", [env.ADMIN_TOKEN, env.UNIT_SECRET]).get(name),
-      catch: () => fault(503, "Invalid bridge configuration"),
-    })
+    const bridge = (yield* bridges(env)).get(name)
     if (bridge && !bridge.erasureKey)
       return yield* fault(503, "Configure the independent erasure key on both Workers")
     const db = env.DB
@@ -54,46 +53,47 @@ export const consent = (env: Env, name: string, body: Record<string, unknown>) =
     return json({ allowEvents })
   })
 
-function journal(
+const journal = Effect.fn("Privacy.journal")(function* (
   bridge: Bridge,
   name: string,
   id: string,
   op: "prepare" | "purge" | { allowEvents: boolean; revision: number },
 ) {
-  return Effect.tryPromise({
-    try: async () => {
-      const path = typeof op === "object" ? "/consent" : "/erasure"
-      const res = await fetch(bridge.origin + "/internal/" + name + path, {
-        method: "POST",
-        redirect: "manual",
-        signal: AbortSignal.timeout(10000),
-        headers: { Authorization: "Bearer " + bridge.erasureKey, "Content-Type": "application/json" },
-        body: JSON.stringify(typeof op === "object" ? { id, ...op } : { id, op }),
-      })
-      if (!res.ok) throw res.status
-      const { ids } = await res.json<{ ids: string[] }>()
-      if (!Array.isArray(ids) || ids[0] !== id || ids.length > 513 || !ids.every(validId)) throw Error()
-      return ids
-    },
-    catch: (e) =>
-      typeof op === "object"
-        ? e === 409
-          ? fault(409, "Consent change superseded")
-          : fault(503, "Collector consent pending. Retry the current consent decision.")
-        : e === 409
-          ? fault(409, "Use the canonical account ID")
-          : fault(503, "Journal erasure pending. Retry with the same ID."),
-  })
-}
+  const ingestion = yield* Ingestion
+  const consent = typeof op === "object"
+  const pending = consent
+    ? fault(503, "Collector consent pending. Retry the current consent decision.")
+    : fault(503, "Journal erasure pending. Retry with the same ID.")
+  const {
+    body: { ids },
+  } = yield* ingestion
+    .post(bridge, name, consent ? { id, ...op } : { id, op })
+    .pipe(
+      Effect.mapError((e) =>
+        e.status === 409
+          ? fault(409, consent ? "Consent change superseded" : "Use the canonical account ID")
+          : pending,
+      ),
+    )
+  if (!Array.isArray(ids) || ids[0] !== id || ids.length > 513 || !ids.every(validId)) return yield* pending
+  return ids
+})
 
 // Only person-level experiments use distinct IDs as units. A group assignment
 // belongs to all of its members and must never be deleted by a name collision.
-async function purge(env: Env, name: string, ids: string[], scope: Erase["scope"]) {
+const purge = Effect.fn("Privacy.purge")(function* (
+  env: Env,
+  name: string,
+  ids: string[],
+  scope: Erase["scope"],
+) {
   const db = env.DB
-  const { results: experiments } = await db
-    .prepare("SELECT id FROM experiments WHERE env=? AND json_extract(flag,'$.group') IS NULL")
-    .bind(name)
-    .all<{ id: string }>()
+  const { results: experiments } = yield* dbCall(() =>
+    db
+      .prepare("SELECT id FROM experiments WHERE env=? AND json_extract(flag,'$.group') IS NULL")
+      .bind(name)
+      .all<{ id: string }>(),
+  )
   for (let start = 0; start < ids.length; start += 24) {
     const members = ids.slice(start, start + 24)
     const subjects = members.map((id) => subjectId(env, name, id))
@@ -107,52 +107,54 @@ async function purge(env: Env, name: string, ids: string[], scope: Erase["scope"
       OR (json_extract(payload,'$.event') IN ('$identify','$create_alias') AND
            CAST(coalesce(json_extract(payload,'$.properties.$anon_distinct_id'),json_extract(payload,'$.properties.anon_distinct_id'),
                   json_extract(payload,'$.properties.$alias'), json_extract(payload,'$.properties.alias')) AS TEXT) IN (SELECT value FROM json_each(?3))))`
-    await db.batch([
-      db
-        .prepare(
-          `INSERT INTO measurement_blocks(env,subject,audience_subject,erased)
+    yield* dbCall(() =>
+      db.batch([
+        db
+          .prepare(
+            `INSERT INTO measurement_blocks(env,subject,audience_subject,erased)
         SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),1 FROM json_each(?) WHERE true
         ON CONFLICT(env,subject) DO UPDATE SET erased=1`,
-        )
-        .bind(name, rows),
-      ...[
-        "audience_members",
-        "audience_hits",
-        "audience_samples",
-        "audience_observations",
-        "audience_traits",
-      ].map((t) => db.prepare("DELETE FROM " + t + " " + selector).bind(name, JSON.stringify(audiences))),
-      ...["capture_receipts", "evaluations"].map((t) =>
-        db.prepare("DELETE FROM " + t + " " + selector).bind(name, subjectList),
-      ),
-      ...["exports", "studio_queue"].map((t) =>
-        db.prepare("DELETE FROM " + t + " " + queueFilter).bind(name, subjectList, rawIds),
-      ),
-    ])
+          )
+          .bind(name, rows),
+        ...[
+          "audience_members",
+          "audience_hits",
+          "audience_samples",
+          "audience_observations",
+          "audience_traits",
+        ].map((t) => db.prepare("DELETE FROM " + t + " " + selector).bind(name, JSON.stringify(audiences))),
+        ...["capture_receipts", "evaluations"].map((t) =>
+          db.prepare("DELETE FROM " + t + " " + selector).bind(name, subjectList),
+        ),
+        ...["exports", "studio_queue"].map((t) =>
+          db.prepare("DELETE FROM " + t + " " + queueFilter).bind(name, subjectList, rawIds),
+        ),
+      ]),
+    )
     for (let i = 0; i < units.length; i += 500) {
-      await db
-        .prepare("DELETE FROM enrollments WHERE env=? AND unit IN (SELECT value FROM json_each(?))")
-        .bind(name, JSON.stringify(units.slice(i, i + 500)))
-        .run()
+      yield* dbCall(() =>
+        db
+          .prepare("DELETE FROM enrollments WHERE env=? AND unit IN (SELECT value FROM json_each(?))")
+          .bind(name, JSON.stringify(units.slice(i, i + 500)))
+          .run(),
+      )
     }
     if (env.STUDIO) {
-      const warehouse = env.STUDIO.get(env.STUDIO.idFromName(name))
-      const res = await warehouse.fetch("https://warehouse.internal/", {
-        method: "POST",
-        headers: { "x-waystone-project": name },
-        body: JSON.stringify({
-          op: "erase",
-          scope,
-          ids: members,
-          subjects,
-          units,
-          sources: listSources(env.WAYSTONE_SOURCES, name),
-        }),
+      const sources = yield* Effect.try({
+        try: () => listSources(env.WAYSTONE_SOURCES, name),
+        catch: () => fault(503, "Storage unavailable"),
       })
-      if (!res.ok) throw Error()
+      yield* send(env, name, {
+        op: "erase",
+        scope,
+        ids: members,
+        subjects,
+        units,
+        sources,
+      }).pipe(Effect.mapError(() => fault(503, "Storage unavailable")))
     }
   }
-}
+})
 
 export const privacy = (request: Request, env: Env, name: string, actor: Actor) =>
   Effect.gen(function* () {
@@ -200,10 +202,7 @@ export const privacy = (request: Request, env: Env, name: string, actor: Actor) 
       return json({ erasure: yield* status() })
     }
     if (!before?.operational) {
-      const bridge = yield* Effect.try({
-        try: () => parseBridges(env.BRIDGES ?? "{}", [env.ADMIN_TOKEN, env.UNIT_SECRET]).get(name),
-        catch: () => fault(503, "Invalid bridge configuration"),
-      })
+      const bridge = (yield* bridges(env)).get(name)
       if (bridge && !bridge.erasureKey)
         return yield* fault(503, "Configure the independent erasure key on both Workers")
       yield* dbCall(() =>
@@ -230,7 +229,7 @@ export const privacy = (request: Request, env: Env, name: string, actor: Actor) 
             ),
           )
         : [id]
-      yield* dbCall(() => purge(env, name, ids, before?.scope ?? "operational"))
+      yield* purge(env, name, ids, before?.scope ?? "operational")
       if (bridge) yield* journal(bridge, name, id, "purge")
       yield* dbCall(() =>
         db

@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect"
+import { basinLayer, type BasinSql } from "./basinSql.js"
 import { review } from "./studioReviews.js"
 import { DashboardStore, admin, controls, type RemoteSpecs } from "./dashboards.js"
 import { compileInsight, compileDrill, isEventMetric } from "../core/insights.js"
@@ -28,7 +30,6 @@ import {
   check,
   definition,
   identifier,
-  object,
   physical,
   revision,
   select,
@@ -114,6 +115,18 @@ function next(version: number | undefined, expected: number) {
   check((version ?? 0) === expected, "Definition changed. Reload and retry.", 409)
   return expected + 1
 }
+
+// Keep the same allowlist for SQLite diagnostics across sync transactions,
+// request decoding and asynchronous reads. SQL and private bindings stay local.
+function warehouseError(error: unknown) {
+  if (error instanceof StudioError) return error
+  const message = error instanceof Error ? error.message : ""
+  const reason = /no such (?:column|table|function): [\w.]+|near "[\w.]+": syntax error/i.exec(message)
+  return new StudioError(reason?.[0] ?? "Invalid SQL or warehouse operation. Check names, types and limits.")
+}
+
+const operation = <A>(run: () => A) => Effect.try({ try: run, catch: warehouseError })
+const alarmCall = <A>(run: () => Promise<A>) => Effect.tryPromise({ try: run, catch: warehouseError })
 
 // One SQLite Durable Object per environment. All mutations below are synchronous
 // transactions. Control-plane state, credentials and source URLs never enter SQL.
@@ -563,13 +576,17 @@ export class Warehouse {
     values: Values,
     refresh = false,
     cacheVariant?: unknown,
-  ): Result | Promise<Result> {
+  ): Effect.Effect<Result, StudioError, BasinSql> {
     const spec = q.spec
     if (spec.engine === "basin" || spec.engine === "iceberg") {
       const config = this.lakeConfig
       check(config, "Iceberg is not configured", 503)
       return this.lake.query(this.environment, config, spec, q.version, values, q.lakePin, refresh)
     }
+    return operation(() => this.runLocal(q, values, refresh, cacheVariant))
+  }
+  private runLocal(q: StoredQuery, values: Values, refresh: boolean, cacheVariant?: unknown): Result {
+    const spec = q.spec
     validateValues(spec.params, values)
     const key = JSON.stringify([
       spec.name,
@@ -687,13 +704,13 @@ export class Warehouse {
     this.kv.put(queryKey(query.name, version), { spec: query, pins, lakePin, version, createdAt: now })
     return { ok: true, version }
   }
-  private async report({ name, version, values, effective, refresh, point }: Report) {
+  private report({ name, version, values, effective, refresh, point }: Report) {
     const q = this.query(name, version)
     const insight = q.spec.insight
     if (!insight) {
       check(!point, "Point inspection requires a visual report")
       const ignored = Object.keys(effective)
-      return { ...(await this.run(q, values, refresh)), ignored }
+      return this.run(q, values, refresh).pipe(Effect.map((result) => ({ ...result, ignored })))
     }
     const { cohort, filters, ...overrides } = effective
     const visual = {
@@ -738,7 +755,7 @@ export class Warehouse {
       point,
     ])
   }
-  private async tile(t: TileRequest, actor?: Actor, point?: Point) {
+  private tile(t: TileRequest, actor?: Actor, point?: Point) {
     revision(t.version)
     const board = this.boards.read(t.dashboard, actor, t.version)
     check(!board.archived, "Dashboard archived", 409)
@@ -763,10 +780,9 @@ export class Warehouse {
         sql,
         ttlSeconds: 0,
       }
-      return {
-        ...(await this.run({ spec, version: 0, pins: {}, createdAt: 0 }, { start, end }, true)),
-        ignored: Object.keys(other),
-      }
+      return this.run({ spec, version: 0, pins: {}, createdAt: 0 }, { start, end }, true).pipe(
+        Effect.map((result) => ({ ...result, ignored: Object.keys(other) })),
+      )
     }
     const report = {
       name: tile.name,
@@ -776,7 +792,7 @@ export class Warehouse {
       refresh: t.refresh === true && admin(actor),
       point,
     }
-    if (tile.environment) return { remoteEnvironment: tile.environment, report }
+    if (tile.environment) return Effect.succeed({ remoteEnvironment: tile.environment, report })
     return this.report(report)
   }
   private erase(t: Erase, now: number) {
@@ -837,7 +853,7 @@ export class Warehouse {
     check(!before?.engine, "Choose a local report")
     return { before, change: { op: "save" as const, query, expected }, dependencies: pins }
   }
-  private dispatch(t: Task, now: number) {
+  private dispatchSync(t: Task, now: number) {
     switch (t.op) {
       case "erase":
         return this.erase(t, now)
@@ -928,28 +944,8 @@ export class Warehouse {
         })
       case "dashboardUnshare":
         return this.boards.share(t.name, t.expected, t.actor)
-      case "shared": {
-        const board = this.boards.shared(t.key, t.password)
-        return t.index === undefined
-          ? this.boards.publicView(board)
-          : this.tile({ dashboard: board.name, version: board.version, index: t.index })
-      }
       case "remoteSpec":
         return this.query(t.name, t.version).spec
-      case "remoteReport":
-        return this.report(t.report)
-      case "preview": {
-        const plan = definition(t.query)
-        const pins = t.query.engine ? {} : this.pins(plan)
-        return this.run({ spec: t.query, pins, createdAt: now, version: 0 }, t.values, true)
-      }
-      case "tile":
-        return this.tile(t, t.actor)
-      case "drill":
-        return this.tile(t, t.actor, { label: t.label, series: t.series })
-      case "freeze":
-      case "run":
-        return this.run(this.query(t.name, t.version), t.values, t.op === "freeze" || t.refresh === true)
       case "key":
         this.query(t.name, t.version)
         return { ok: true }
@@ -965,63 +961,115 @@ export class Warehouse {
         throw new StudioError("Unknown operation")
     }
   }
-  // Continue large jobs independently of the one-minute discovery cron. A
-  // verification pass stays on cron to avoid busy-polling an Iceberg commit.
-  async alarm() {
-    const env = this.kv.get<string>("lake/environment")
-    if (!env) return
-    const config = lakes(this.bindings.WAYSTONE_LAKE).get(env)
-    if (!config) return
-    const scheduled = new Set(scheduledDatasets(config))
-    for (const info of this.lake.info(config)) {
-      if (!scheduled.has(info.name) || info.status !== "staging") continue
-      try {
-        const status = await this.lake.step(env, config, info.name)
-        if (status === "staging") await this.store.setAlarm(Date.now() + 1000)
-      } catch {
-        // On failure the job remains checkpointed. The next cron retries.
+  // Resolve all checks and pins together before starting any external read.
+  // The synchronous dispatcher can never return a pending Effect to transactionSync.
+  private dispatch(t: Task, now: number): Effect.Effect<unknown, StudioError, BasinSql> {
+    switch (t.op) {
+      case "shared": {
+        const board = this.boards.shared(t.key, t.password)
+        return t.index === undefined
+          ? Effect.succeed(this.boards.publicView(board))
+          : this.tile({ dashboard: board.name, version: board.version, index: t.index })
       }
+      case "remoteReport":
+        return this.report(t.report)
+      case "preview": {
+        const plan = definition(t.query)
+        const pins = t.query.engine ? {} : this.pins(plan)
+        return this.run({ spec: t.query, pins, createdAt: now, version: 0 }, t.values, true)
+      }
+      case "tile":
+        return this.tile(t, t.actor)
+      case "drill":
+        return this.tile(t, t.actor, { label: t.label, series: t.series })
+      case "freeze":
+      case "run":
+        return this.run(this.query(t.name, t.version), t.values, t.op === "freeze" || t.refresh === true)
+      case "syncLake":
+      case "lakeTick": {
+        const config = this.lakeConfig
+        check(config, "Iceberg is not configured", 503)
+        return this.lake
+          .step(
+            this.environment,
+            config,
+            t.name,
+            t.op === "syncLake",
+            t.op === "syncLake" && t.reset === true,
+          )
+          .pipe(
+            Effect.tap((status) => (status === "staging" ? this.wake() : Effect.void)),
+            Effect.map((status) => ({ status })),
+          )
+      }
+      case "tick":
+      case "refresh":
+        return operation(() => {
+          if (t.op === "tick") this.reconcileCounts(now)
+          return this.refresh(now, t.op === "refresh" ? t.name : undefined)
+        })
+      default:
+        return operation(() => this.store.transactionSync(() => this.dispatchSync(t, now)))
     }
   }
-  async fetch(request: Request) {
-    try {
-      const task = await request.json<Task>()
-      const now = Date.now()
-      const env = request.headers.get("x-waystone-project") ?? ""
-      if (env && !this.environment) {
-        this.lakeConfig = lakes(this.bindings.WAYSTONE_LAKE).get(env)
-        this.environment = env
-      }
-      if (env) check(this.environment === env, "Invalid warehouse route", 403)
-      if (task.op === "syncLake" || task.op === "lakeTick") {
-        check(this.lakeConfig, "Iceberg is not configured", 503)
-        const status = await this.lake.step(
-          this.environment,
-          this.lakeConfig,
-          task.name,
-          task.op === "syncLake",
-          task.op === "syncLake" && task.reset === true,
-        )
-        if (status === "staging") {
-          this.kv.put("lake/environment", this.environment)
-          if ((await this.store.getAlarm()) === null) await this.store.setAlarm(Date.now() + 1000)
+
+  private readonly wake = Effect.fn("Warehouse.wake")({ self: this }, function* () {
+    yield* operation(() => this.kv.put("lake/environment", this.environment))
+    if ((yield* alarmCall(() => this.store.getAlarm())) === null)
+      yield* alarmCall(() => this.store.setAlarm(Date.now() + 1000))
+  })
+
+  // Provide the request's service binding at the two Durable Object boundaries.
+  private execute<A, E>(program: Effect.Effect<A, E, BasinSql>) {
+    return Effect.runPromise(program.pipe(Effect.provide(basinLayer(this.bindings.BASIN_SQL))))
+  }
+
+  // Continue large jobs independently of the one-minute discovery cron. A
+  // verification pass stays on cron to avoid busy-polling an Iceberg commit.
+  alarm() {
+    return this.execute(
+      Effect.gen({ self: this }, function* () {
+        const env = this.kv.get<string>("lake/environment")
+        if (!env) return
+        const config = yield* operation(() => lakes(this.bindings.WAYSTONE_LAKE).get(env))
+        if (!config) return
+        const scheduled = new Set(scheduledDatasets(config))
+        for (const info of this.lake.info(config)) {
+          if (!scheduled.has(info.name) || info.status !== "staging") continue
+          yield* this.lake.step(env, config, info.name).pipe(
+            Effect.flatMap((status) =>
+              status === "staging" ? alarmCall(() => this.store.setAlarm(Date.now() + 1000)) : Effect.void,
+            ),
+            // On failure the job remains checkpointed. The next cron retries.
+            Effect.ignore,
+          )
         }
-        return Response.json({ status })
-      }
-      if (["preview", "run", "tile", "drill", "shared", "remoteReport", "freeze"].includes(task.op))
-        return Response.json(await this.dispatch(task, now))
-      if (task.op === "tick") this.reconcileCounts(now)
-      if (task.op === "tick" || task.op === "refresh")
-        return Response.json(this.refresh(now, task.op === "refresh" ? task.name : undefined))
-      return Response.json(this.store.transactionSync(() => this.dispatch(task, now)))
-    } catch (e) {
-      if (e instanceof StudioError) return Response.json({ error: e.message }, { status: e.status })
-      const message = e instanceof Error ? e.message : ""
-      const reason = /no such (?:column|table|function): [\w.]+|near "[\w.]+": syntax error/i.exec(message)
-      return Response.json(
-        { error: reason?.[0] ?? "Invalid SQL or warehouse operation. Check names, types and limits." },
-        { status: 400 },
-      )
-    }
+      }),
+    )
+  }
+
+  fetch(request: Request) {
+    return this.execute(
+      Effect.gen({ self: this }, function* () {
+        const task = yield* Effect.tryPromise({ try: () => request.json<Task>(), catch: warehouseError })
+        const action = yield* operation(() => {
+          const now = Date.now()
+          const env = request.headers.get("x-waystone-project") ?? ""
+          if (env && !this.environment) {
+            this.lakeConfig = lakes(this.bindings.WAYSTONE_LAKE).get(env)
+            this.environment = env
+          }
+          if (env) check(this.environment === env, "Invalid warehouse route", 403)
+          return this.dispatch(task, now)
+        })
+        const result = yield* action
+        return yield* operation(() => Response.json(result))
+      }).pipe(
+        Effect.catchDefect((defect) => Effect.fail(warehouseError(defect))),
+        Effect.catch((error) =>
+          Effect.succeed(Response.json({ error: error.message }, { status: error.status })),
+        ),
+      ),
+    )
   }
 }

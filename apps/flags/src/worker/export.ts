@@ -3,11 +3,11 @@ import { dbCall, fault, json, readBody, type Env } from "./common.js"
 import { confirmedProfiles } from "./audienceProjection.js"
 import { requireAdmin, type Actor } from "./governance.js"
 
-import { parseBridges, type Bridge } from "../../../../packages/protocol/bridges.ts"
+import { bridges, Ingestion } from "./ingestion.js"
+import type { Bridge } from "../../../../packages/protocol/bridges.ts"
 type Lane = "batch" | "facts"
 type Row = { id: number; payload: string; attempts: number }
 const lanes: Lane[] = ["batch", "facts"]
-const bridges = (env: Env) => parseBridges(env.BRIDGES ?? "{}", [env.ADMIN_TOKEN, env.UNIT_SECRET])
 
 // Acknowledged sign-ins advance analytical identity independently of flag
 // bucketing. The extra queue item is private to this worker and never captured
@@ -27,14 +27,52 @@ const confirmedLinks = (db: D1Database, ids: string) =>
     )
     .bind(ids)
 
-async function drain(db: D1Database, name: string, target: Bridge, lane: Lane, limit: number) {
+const deliver = Effect.fn("Exports.deliver")(function* (
+  name: string,
+  target: Bridge,
+  lane: Lane,
+  batch: Row[],
+) {
+  const ingestion = yield* Ingestion
+  const rows = yield* Effect.try({
+    try: () => batch.map((row) => JSON.parse(row.payload) as unknown),
+    catch: () => fault(0, "Invalid export payload"),
+  })
+  const { status, body } = yield* ingestion.post(
+    target,
+    name,
+    lane === "batch" ? { batch: rows } : { facts: rows },
+  )
+  const { accepted, duplicates = 0 } = body
+  if (
+    typeof accepted !== "number" ||
+    typeof duplicates !== "number" ||
+    accepted + duplicates !== batch.length
+  )
+    return 502
+  if (
+    ("conflicts" in body && body.conflicts !== 0) ||
+    ("warnings" in body && (!Array.isArray(body.warnings) || body.warnings.length))
+  )
+    return 409
+  return status
+})
+
+const drain = Effect.fn("Exports.drain")(function* (
+  db: D1Database,
+  name: string,
+  target: Bridge,
+  lane: Lane,
+  limit: number,
+) {
   let delivered = 0
   for (let i = 0; i < limit; i++) {
     // One statement leases at most 100 rows. Avoid the R2 sink dependency on
     // the request path. The transport can retry even after losing a response.
-    const rows = await db
-      .prepare(
-        `UPDATE exports SET due=unixepoch()+60,attempts=attempts+1 WHERE id IN (
+    const rows = yield* dbCall(() =>
+      db
+        .prepare(
+          `UPDATE exports SET due=unixepoch()+60,attempts=attempts+1 WHERE id IN (
       SELECT id FROM (
         SELECT id, SUM(length(CAST(payload AS BLOB))+1) OVER (ORDER BY due,id) AS bytes,
           ROW_NUMBER() OVER (ORDER BY due,id) AS position,
@@ -43,84 +81,73 @@ async function drain(db: D1Database, name: string, target: Bridge, lane: Lane, l
            ORDER BY due,id LIMIT 100)
       ) WHERE bytes<786432 AND (position=1 OR isolate=0)
     ) RETURNING id,payload,attempts`,
-      )
-      .bind(name, lane)
-      .all<Row>()
+        )
+        .bind(name, lane)
+        .all<Row>(),
+    )
     const batch = rows.results.sort((a, b) => a.id - b.id)
     if (!batch.length) break
     const ids = JSON.stringify(batch.map((r) => r.id))
-    let status = 0
-    try {
-      const res = await fetch(target.origin + "/internal/" + name + "/" + lane, {
-        method: "POST",
-        redirect: "manual",
-        signal: AbortSignal.timeout(10000),
-        headers: { Authorization: "Bearer " + target.key, "Content-Type": "application/json" },
-        body: JSON.stringify({ [lane]: batch.map((r) => JSON.parse(r.payload)) }),
-      })
-      status = res.status
-      if (res.ok) {
-        const receipt = (await res.json()) as { accepted: number; duplicates?: number }
-        if (receipt.accepted + (receipt.duplicates ?? 0) !== batch.length) status = 502
-        else if (
-          ("conflicts" in receipt && receipt.conflicts !== 0) ||
-          ("warnings" in receipt && (!Array.isArray(receipt.warnings) || receipt.warnings.length))
-        )
-          status = 409
-      } else await res.body?.cancel()
-    } catch {
-      status = 0
-    }
+    const status = yield* deliver(name, target, lane, batch).pipe(
+      Effect.catch((error) => Effect.succeed(error.status)),
+    )
     if (status >= 200 && status < 300) {
       const remove = db.prepare("DELETE FROM exports WHERE id IN (SELECT value FROM json_each(?))").bind(ids)
       if (lane === "batch" && batch.some((r) => JSON.parse(r.payload).event === "$identify"))
-        await db.batch([confirmedProfiles(db, ids), confirmedLinks(db, ids), remove])
-      else await remove.run()
+        yield* dbCall(() => db.batch([confirmedProfiles(db, ids), confirmedLinks(db, ids), remove]))
+      else yield* dbCall(() => remove.run())
       delivered += batch.length
       continue
     }
     // A malformed payload or disputed identity must not strand its healthy
     // neighbors. Retry the rejected batch as individual rows on the next lease.
     if (batch.length > 1 && [400, 409, 413, 422].includes(status)) {
-      await db
-        .prepare("UPDATE exports SET status=?,due=unixepoch() WHERE id IN (SELECT value FROM json_each(?))")
-        .bind(status, ids)
-        .run()
+      yield* dbCall(() =>
+        db
+          .prepare("UPDATE exports SET status=?,due=unixepoch() WHERE id IN (SELECT value FROM json_each(?))")
+          .bind(status, ids)
+          .run(),
+      )
       continue
     }
-    await db
-      .prepare(
-        `UPDATE exports SET status=?,due=CASE
+    yield* dbCall(() =>
+      db
+        .prepare(
+          `UPDATE exports SET status=?,due=CASE
         WHEN attempts>=12 OR ? IN (400,409,413,422) THEN 0
         ELSE unixepoch()+MIN(1800,(1<<attempts)*5) END
       WHERE id IN (SELECT value FROM json_each(?))`,
-      )
-      .bind(status, status, ids)
-      .run()
+        )
+        .bind(status, status, ids)
+        .run(),
+    )
     if (![400, 409, 413, 422].includes(status)) break
   }
   return delivered
-}
+})
 
-export async function scheduledExports(env: Env) {
+const drainLanes = (db: D1Database, name: string, target: Bridge, limit: number) =>
+  Effect.validate(lanes, (lane) => drain(db, name, target, lane, limit), { concurrency: "unbounded" }).pipe(
+    Effect.mapError(([error]) => error),
+  )
+
+export const scheduledExports = Effect.fn("Exports.scheduled")(function* (env: Env) {
   const db = env.DB
-  await db
-    .prepare(
-      `DELETE FROM capture_receipts WHERE (env,source,uuid) IN
+  yield* dbCall(() =>
+    db
+      .prepare(
+        `DELETE FROM capture_receipts WHERE (env,source,uuid) IN
       (SELECT env,source,uuid FROM capture_receipts WHERE received<unixepoch()-259200 LIMIT 5000)`,
-    )
-    .run()
-  for (const [name, target] of bridges(env))
-    await Promise.all(lanes.map((lane) => drain(db, name, target, lane, 32)))
-}
+      )
+      .run(),
+  )
+  for (const [name, target] of yield* bridges(env)) yield* drainLanes(db, name, target, 32)
+})
 
 export const exportsRoute = (request: Request, env: Env, name: string, actor: Actor) =>
   Effect.gen(function* () {
     yield* requireAdmin(actor)
-    const target = yield* Effect.try({
-      try: () => bridges(env).get(name),
-      catch: () => fault(503, "Invalid bridge configuration"),
-    })
+    const target = (yield* bridges(env)).get(name)
     let delivered = 0
     if (request.method === "POST") {
       const body = yield* readBody(request)
@@ -132,7 +159,7 @@ export const exportsRoute = (request: Request, env: Env, name: string, actor: Ac
             .run(),
         )
       else if (body.op !== "flush") return yield* fault(400, "Choose flush or retry")
-      const counts = yield* dbCall(() => Promise.all(lanes.map((l) => drain(env.DB, name, target, l, 8))))
+      const counts = yield* drainLanes(env.DB, name, target, 8)
       delivered = counts[0] + counts[1]
     } else if (request.method !== "GET") return yield* fault(405, "Expected GET or POST")
     const rows = yield* dbCall(() =>

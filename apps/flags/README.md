@@ -1,6 +1,6 @@
 # Waystone flags and console
 
-Self-host feature flags and controlled experiments on Cloudflare. A single Worker runs the Effect API and serves the Effect UI console and shared dashboards through Workers Static Assets. D1 stores releases, approvals, immutable experiment designs, deduplicated outcomes and optional evaluation history. Alchemy v2 provisions the stack, migrations, secret bindings and Cloudflare-hosted deployment state. Product events and release records are forwarded through a D1 outbox to the [ingestion Worker](../ingest/README.md). Start with the [integrated demo](../../README.md) and [paired deployment guide](../../docs/deploy.md).
+Self-host feature flags and controlled experiments on Cloudflare. A single Worker runs the Effect API and serves the Effect UI console and shared dashboards through Workers Static Assets. D1 stores releases, approvals, immutable experiment designs, deduplicated outcomes and optional evaluation history. Alchemy v2 provisions the stack, migrations, secret bindings and Cloudflare-hosted deployment state. Product events and release records are forwarded through a D1 outbox to the [ingestion Worker](../ingest/README.md). Start with the [local pilot](../../README.md#run-locally) and [paired deployment guide](../../docs/deploy.md).
 
 ## Guides
 
@@ -21,21 +21,24 @@ Self-host feature flags and controlled experiments on Cloudflare. A single Worke
 
 ## Run locally
 
-Run the following from the repository root with Node 24.11.1 or later in the Node 24 series. This starts the standalone flags Worker with local state and no connected ingestion project. The root `npm run dev` starts both Workers together.
+Install Node 24.11.1 or later in the Node 24 series, npm and `uv`. From the repository root, run
 
 ```sh
 npm ci
-cd apps/flags
 npm run dev
 ```
 
-Open the URL printed by Alchemy (normally `http://localhost:1337`). Sign in with the **local admin token** printed above the Alchemy output. It is stored in the ignored `.local/secrets.env` file. The development database lives in `.alchemy/local`. Worker code reloads automatically. Rebuild console changes with `npm run build:console`.
+The root and both workspaces start the same [local stack](alchemy.dev.ts). In `apps/flags`, the dev command builds the console and runs `alchemy dev alchemy.dev.ts --stage local --no-input`. Alchemy starts both Workers, their storage and the [Iceberg service](../../docs/iceberg.md#run-iceberg-locally). The first start can download Python 3.12 and dependencies through `uv`. Rebuild console asset changes with `npm run build:console` in this workspace.
 
-1. Open the empty `production` environment on your local machine. Choose **Load sample as draft**. Nothing is live until you publish.
-2. Open **Variables** to see how one checkout offer controls copy, a badge, a trial duration and styling together. Try **New multivariate flag** to create your own. See the [DevCycle comparison and migration guide](docs/devcycle.md) for the full workflow and remaining gaps.
-3. In **Simulator**, run the sample context. Inspect the prerequisite, group bucket and variant trace. Expand **Compare release impact** to test a JSON array of contexts against the draft and current release. This calculation stays in the browser.
-4. Choose **Review & publish**, enter a release message and publish. **History** can restore a previous configuration as a draft. Publishing a restore creates another revision.
-5. In **Experiments**, expand **Plan sample size** or view results. While the local process is running on its default port, run `npm run demo` in another terminal to publish into an empty `demo` environment, evaluate a private snapshot and record a real test exposure and conversion there. Switch to `demo` to inspect it. The sample window is 24 hours. The unit remains pending until the window closes. Repeating the command does not double-count it.
+The console and shared dashboards use native [Effect UI](https://ui.effect.website/) builders in TypeScript. The [screen helper](src/console/screen.ts) creates an `Html.component` with an Effect UI message loop for each form. Commands own mutations, and subscriptions interrupt stale reads. The [view helpers](src/console/view.ts) cover shared DOM mounts and styles. The `tsx` command in ingestion and scale tests runs TypeScript scripts.
+
+Open Alchemy's **console** URL and select **pilot**. Open `apps/flags/.local/secrets.env` privately and paste the value of `FLAGSTONE_LOCAL_ADMIN` into the sign-in form. Keep the ignored file private and preserve it alongside `apps/flags/.alchemy` and `apps/flags/.local/iceberg`. The keys and local data survive a restart.
+
+On a fresh pilot, [the seed](scripts/seed.ts) publishes a sharing experiment, records evaluations and events, flushes exports and saves two dashboards and an Iceberg query. Follow the [pilot walkthrough](../../README.md#run-locally) to inspect them. Use synthetic data only.
+
+To explore flags independently, switch to an empty local environment and choose **Load sample as draft**. Inspect the checkout offer in **Variables** and run the sample context in **Simulator**. **Compare release impact** compares the draft against the current release in the browser. **Review & publish** creates a revision. **History** can restore an older revision as a draft. Only `pilot` is connected to local ingestion and Iceberg.
+
+For a disposable replay that exercises outages and advances the experiment clock, run [`npm run demo` from the repository root](../../README.md#run-the-disposable-checks).
 
 ## Standalone serving cost
 

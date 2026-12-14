@@ -1,3 +1,4 @@
+import { cancel } from "./body.js"
 import * as Effect from "effect/Effect"
 import { dbCall, fault, json, mac, readBody, type Env } from "./common.js"
 import { auditStatement, requireAdmin, type Actor } from "./governance.js"
@@ -98,37 +99,67 @@ export const hooks = (request: Request, env: Env, name: string, actor: Actor, pa
 
 type Job = { env: string; version: number; hook: string; attempt: number; url: string; created_at: string }
 const utf8 = new TextEncoder()
-export async function signature(secret: string, input: string) {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    utf8.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
+export const signature = Effect.fn("Hooks.signature")(function* (secret: string, input: string) {
+  const failed = () => fault(503, "Unable to sign delivery")
+  const key = yield* Effect.tryPromise({
+    try: () =>
+      crypto.subtle.importKey("raw", utf8.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]),
+    catch: failed,
+  })
+  const bytes = yield* Effect.tryPromise({
+    try: () => crypto.subtle.sign("HMAC", key, utf8.encode(input)),
+    catch: failed,
+  })
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("")
+})
+
+// Redirects must never forward a signature or payload to another destination.
+export const sendNotification = (
+  url: string,
+  body: string,
+  headers: Record<string, string>,
+  send: typeof fetch = fetch,
+) =>
+  Effect.tryPromise({
+    try: (signal) =>
+      send(url, {
+        method: "POST",
+        redirect: "manual",
+        signal,
+        body,
+        headers: { "Content-Type": "application/json", ...headers },
+      }),
+    catch: () => fault(503, "Delivery failed"),
+  }).pipe(
+    Effect.tap((response) => (response.body ? cancel(response.body) : Effect.void)),
+    Effect.map((response) => response.status),
+    Effect.timeout("4 seconds"),
+    Effect.catch(() => Effect.succeed(0)),
   )
-  const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, utf8.encode(input)))
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
-}
 
 // Claim with an expiring lease so simultaneous cron invocations cannot double-send a job.
-export async function drainHooks(env: Env, send: typeof fetch = fetch) {
+export const drainHooks = Effect.fn("Hooks.drain")(function* (env: Env, send: typeof fetch = fetch) {
   const db = env.DB
-  const { results } = await db
-    .prepare(
-      `SELECT d.env,d.version,d.hook,d.attempt,h.url,r.created_at
+  const { results } = yield* dbCall(() =>
+    db
+      .prepare(
+        `SELECT d.env,d.version,d.hook,d.attempt,h.url,r.created_at
     FROM deliveries d JOIN hooks h ON h.env=d.env AND h.id=d.hook
     JOIN releases r ON r.env=d.env AND r.version=d.version
     WHERE d.due<=unixepoch() ORDER BY d.due LIMIT 12`,
-    )
-    .all<Job>()
+      )
+      .all<Job>(),
+  )
   for (const job of results) {
     const { env: name, version, hook, attempt, url } = job
-    const lease = await db
-      .prepare(
-        "UPDATE deliveries SET due=unixepoch()+120,attempt=attempt+1 WHERE env=? AND version=? AND hook=? AND attempt=? AND due<=unixepoch()",
-      )
-      .bind(name, version, hook, attempt)
-      .run()
+    const lease = yield* dbCall(() =>
+      db
+        .prepare(
+          "UPDATE deliveries SET due=unixepoch()+120,attempt=attempt+1 WHERE env=? AND version=? AND hook=? AND attempt=? AND due<=unixepoch()",
+        )
+        .bind(name, version, hook, attempt)
+        .run(),
+    )
     if (!lease.meta.changes) continue
     const id = name + "-" + version
     const body = JSON.stringify({
@@ -139,34 +170,27 @@ export async function drainHooks(env: Env, send: typeof fetch = fetch) {
       createdAt: job.created_at,
     })
     const time = String(Math.floor(Date.now() / 1000))
-    const mac = await signature(signingKey(env, name, hook), time + "." + body)
-    let status = 0
-    if (permitted(env, url)) {
-      try {
-        const response = await send(url, {
-          method: "POST",
-          redirect: "error",
-          signal: AbortSignal.timeout(4000),
+    const mac = yield* signature(signingKey(env, name, hook), time + "." + body)
+    const status = permitted(env, url)
+      ? yield* sendNotification(
+          url,
           body,
-          headers: {
-            "Content-Type": "application/json",
+          {
             "Flagstone-Id": id,
             "Flagstone-Timestamp": time,
             "Flagstone-Signature": "v1=" + mac,
           },
-        })
-        status = response.status
-        await response.body?.cancel()
-      } catch {
-        status = 0
-      }
-    }
+          send,
+        )
+      : 0
     const retry = !(status >= 200 && status < 300) && attempt < 5
-    await db
-      .prepare(
-        "UPDATE deliveries SET status=?, due=unixepoch()+? WHERE env=? AND version=? AND hook=? AND attempt=? AND due IS NOT NULL",
-      )
-      .bind(status, retry ? 60 * 2 ** attempt : null, name, version, hook, attempt + 1)
-      .run()
+    yield* dbCall(() =>
+      db
+        .prepare(
+          "UPDATE deliveries SET status=?, due=unixepoch()+? WHERE env=? AND version=? AND hook=? AND attempt=? AND due IS NOT NULL",
+        )
+        .bind(status, retry ? 60 * 2 ** attempt : null, name, version, hook, attempt + 1)
+        .run(),
+    )
   }
-}
+})

@@ -1,160 +1,177 @@
 import { scheduledDatasets } from "./listenerRun.js"
 import { lakes } from "./lake.js"
 import * as Effect from "effect/Effect"
+import * as Outcome from "effect/Result"
+import { basinLayer } from "./basinSql.js"
 import type { CaptureRow, Fact } from "../../../../packages/protocol/index.js"
 import type { QuerySpec, Result, StudioCatalog, StudioAction } from "../core/studio.js"
 import { createAudience } from "./audiences.js"
 import { authenticated, dbCall, fault, json, mac, readBody, validated, type Env } from "./common.js"
 import { auditStatement, requireAdmin, type Actor } from "./governance.js"
-import { configuredEnvironments, listSources, pullSource } from "./sources.js"
-import { identifier, revision, StudioError } from "./studioSql.js"
+import { configuredEnvironments, listSources, pullSourceEffect } from "./sources.js"
+import { identifier, revision } from "./studioSql.js"
 import type { RemoteSpecs } from "./dashboards.js"
 import type { Task, RemoteTile } from "./warehouse.js"
 
-const call = <T>(env: Env, name: string, task: Task) =>
-  Effect.tryPromise({
-    try: () => send<T>(env, name, task),
-    catch: (e) =>
-      e instanceof StudioError ? fault(e.status, e.message) : fault(503, "Warehouse unavailable"),
+export const send = <T>(env: Env, name: string, task: Task) =>
+  Effect.gen(function* () {
+    const warehouse = env.STUDIO
+    if (!warehouse) return yield* fault(503, "Studio is not configured")
+    const unavailable = () => fault(503, "Warehouse unavailable")
+    const res = yield* Effect.tryPromise({
+      try: (signal) =>
+        warehouse.get(warehouse.idFromName(name)).fetch("https://warehouse.internal/", {
+          method: "POST",
+          headers: { "x-waystone-project": name },
+          body: JSON.stringify(task),
+          signal,
+        }),
+      catch: unavailable,
+    })
+    if (!res.ok) {
+      const info = yield* Effect.tryPromise({ try: () => res.json<{ error: string }>(), catch: unavailable })
+      return yield* fault(res.status, info.error)
+    }
+    const data = yield* Effect.tryPromise({ try: () => res.json<T>(), catch: unavailable })
+    if (data && typeof data === "object" && "projected" in data && typeof data.projected === "number") {
+      // Read *after* the warehouse snapshot. An event can be acknowledged while
+      // the query is running, leaving no pending row but a newer D1 checkpoint.
+      const state = yield* projection(env, name)
+      if (state.pending || state.projected > data.projected) Object.assign(data, { stale: true })
+    }
+    return data
   })
 
-export async function send<T>(env: Env, name: string, task: Task): Promise<T> {
-  if (!env.STUDIO) throw new StudioError("Studio is not configured", 503)
-  const res = await env.STUDIO.get(env.STUDIO.idFromName(name)).fetch("https://warehouse.internal/", {
-    method: "POST",
-    headers: { "x-waystone-project": name },
-    body: JSON.stringify(task),
-  })
-  if (!res.ok) {
-    const info = await res.json<{ error: string }>()
-    throw new StudioError(info.error, res.status)
-  }
-  const data = await res.json<T>()
-  if (data && typeof data === "object" && "projected" in data && typeof data.projected === "number") {
-    // Read *after* the warehouse snapshot. An event can be acknowledged while
-    // the query is running, leaving no pending row but a newer D1 checkpoint.
-    const state = await projection(env, name)
-    if (state.pending || state.projected > data.projected) Object.assign(data, { stale: true })
-  }
-  return data
-}
-
-async function projection(env: Env, name: string) {
-  const state = await env.DB.prepare(
-    `SELECT EXISTS(SELECT 1 FROM studio_queue WHERE env=?) AS pending,
+const projection = Effect.fn("Studio.projection")(function* (env: Env, name: string) {
+  const state = yield* dbCall(() =>
+    env.DB.prepare(
+      `SELECT EXISTS(SELECT 1 FROM studio_queue WHERE env=?) AS pending,
             COALESCE((SELECT projected FROM studio_progress WHERE env=?),0) AS projected`,
+    )
+      .bind(name, name)
+      .first<{ pending: number; projected: number }>(),
   )
-    .bind(name, name)
-    .first<{ pending: number; projected: number }>()
-  if (!state) throw new StudioError("Unable to verify projection", 503)
+  if (!state) return yield* fault(503, "Unable to verify projection")
   return state
-}
+})
 
 // Re-delivery after a lost response is safe. The per-environment warehouse
 // deduplicates by source + UUID. Delete only the exact rows acknowledged.
-async function project(env: Env, name: string) {
+const project = Effect.fn("Studio.project")(function* (env: Env, name: string) {
   for (let page = 0; page < 12; page++) {
-    const { results } = await env.DB.prepare(
-      `SELECT id,payload FROM (
+    const { results } = yield* dbCall(() =>
+      env.DB.prepare(
+        `SELECT id,payload FROM (
       SELECT id,payload,sum(length(CAST(payload AS BLOB))) OVER (ORDER BY id) AS bytes
       FROM (SELECT id,payload FROM studio_queue WHERE env=? ORDER BY id LIMIT 200)
     ) WHERE bytes<=1048576 ORDER BY id`,
+      )
+        .bind(name)
+        .all<{ id: number; payload: string }>(),
     )
-      .bind(name)
-      .all<{ id: number; payload: string }>()
     if (!results.length) {
-      if (page === 0) await send(env, name, { op: "project", entries: [] })
-      return !(await projection(env, name)).pending
+      if (page === 0) yield* send(env, name, { op: "project", entries: [] })
+      return !(yield* projection(env, name)).pending
     }
     const through = results[results.length - 1].id
-    await send(env, name, {
+    yield* send(env, name, {
       op: "project",
       through,
-      entries: results.map((r) => JSON.parse(r.payload) as CaptureRow | Fact),
+      entries: yield* Effect.try({
+        try: () => results.map((r) => JSON.parse(r.payload) as CaptureRow | Fact),
+        catch: () => fault(503, "Refresh unavailable"),
+      }),
     })
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM studio_queue WHERE env=? AND id IN (SELECT value FROM json_each(?))").bind(
-        name,
-        JSON.stringify(results.map((r) => r.id)),
-      ),
-      env.DB.prepare(
-        `INSERT INTO studio_progress(env,projected) VALUES(?,?)
+    yield* dbCall(() =>
+      env.DB.batch([
+        env.DB.prepare(
+          "DELETE FROM studio_queue WHERE env=? AND id IN (SELECT value FROM json_each(?))",
+        ).bind(name, JSON.stringify(results.map((r) => r.id))),
+        env.DB.prepare(
+          `INSERT INTO studio_progress(env,projected) VALUES(?,?)
         ON CONFLICT(env) DO UPDATE SET projected=max(projected,excluded.projected)`,
-      ).bind(name, through),
-    ])
+        ).bind(name, through),
+      ]),
+    )
   }
-  return !(await projection(env, name)).pending
-}
+  return !(yield* projection(env, name)).pending
+})
 
-async function sync(env: Env, name: string, source: StudioCatalog["sources"][number], manual: boolean) {
-  const { token } = await send<{ token: string | null }>(env, name, { op: "begin", source, manual })
+const sync = Effect.fn("Studio.sync")(function* (
+  env: Env,
+  name: string,
+  source: StudioCatalog["sources"][number],
+  manual: boolean,
+) {
+  const { token } = yield* send<{ token: string | null }>(env, name, { op: "begin", source, manual })
   if (!token) {
-    if (manual) throw new StudioError("A sync is already running", 409)
+    if (manual) return yield* fault(409, "A sync is already running")
     return
   }
-  let message = "Could not read source snapshot"
-  try {
-    const data = await pullSource(env.WAYSTONE_SOURCES, name, source.name).catch((e: Error) => {
-      message = e.message
-      throw e
-    })
-    message = "Snapshot rejected. Check the table schema and row limits."
-    await send(env, name, { op: "replace", source, token, ...data })
-  } catch {
-    await send(env, name, { op: "failed", source, token, error: message })
-    throw new StudioError(message, 502)
-  }
-}
+  yield* pullSourceEffect(env.WAYSTONE_SOURCES, name, source.name).pipe(
+    Effect.provide(basinLayer(env.BASIN_SQL)),
+    Effect.mapError((error) => fault(502, error.message)),
+    Effect.flatMap((data) =>
+      send(env, name, { op: "replace", source, token, ...data }).pipe(
+        Effect.mapError(() => fault(502, "Snapshot rejected. Check the table schema and row limits.")),
+      ),
+    ),
+    Effect.tapError((error) => send(env, name, { op: "failed", source, token, error: error.message })),
+  )
+})
 
-export async function scheduledStudio(env: Env) {
-  if (!env.STUDIO) return
-  const registered = await env.DB.prepare("SELECT env FROM studio_environments").all<{ env: string }>()
-  const environments = new Set(registered.results.map((r) => r.env))
-  let sources = env.WAYSTONE_SOURCES
-  let failed = false
-  try {
-    for (const name of configuredEnvironments(sources)) environments.add(name)
-  } catch {
-    sources = ""
-    failed = true
-  }
-  for (const name of environments) {
-    try {
-      const caughtUp = await project(env, name)
-      let synced = caughtUp && sources === env.WAYSTONE_SOURCES
-      for (const source of listSources(sources, name)) {
-        try {
-          await sync(env, name, source, false)
-        } catch {
-          failed = true
-          synced = false
-        }
-      }
-      if (synced && !(await send<{ ok: boolean }>(env, name, { op: "tick" })).ok) failed = true
-    } catch {
-      failed = true
-    }
-  }
-  for (const [name, config] of lakes(env.WAYSTONE_LAKE)) {
-    for (const dataset of scheduledDatasets(config)) {
-      try {
-        await send(env, name, { op: "lakeTick", name: dataset })
-      } catch (e) {
-        if (!(e instanceof StudioError && e.status === 409)) failed = true
-      }
-    }
-  }
-  if (failed) throw new Error("One or more Studio refreshes failed")
-}
-
-function accessKey(env: Env, name: string, query: string, version: number) {
-  return dbCall(async () => {
-    const epoch = await env.DB.prepare("SELECT epoch FROM studio_keys WHERE env=? AND name=? AND version=?")
-      .bind(name, query, version)
-      .first<number>("epoch")
-    return "wq_" + mac(env.ADMIN_TOKEN, ["query-v1", name, query, String(version), String(epoch ?? 0)])
+const refresh = Effect.fn("Studio.refresh")(function* (env: Env, name: string, configured: boolean) {
+  const caughtUp = yield* project(env, name)
+  if (!configured) return
+  const sources = yield* Effect.try({
+    try: () => listSources(env.WAYSTONE_SOURCES, name),
+    catch: () => fault(503, "Check warehouse source configuration"),
   })
-}
+  // Attempt every source, but never tick models on a partial refresh.
+  yield* Effect.validate(sources, (source) => sync(env, name, source, false), { discard: true })
+  if (caughtUp && !(yield* send<{ ok: boolean }>(env, name, { op: "tick" })).ok)
+    return yield* fault(503, "Studio tick failed")
+})
+
+export const scheduledStudio = Effect.fn("Studio.scheduled")(function* (env: Env) {
+  if (!env.STUDIO) return
+  const registered = yield* dbCall(() =>
+    env.DB.prepare("SELECT env FROM studio_environments").all<{ env: string }>(),
+  )
+  const environments = new Set(registered.results.map((r) => r.env))
+  const configured = yield* Effect.result(Effect.try(() => configuredEnvironments(env.WAYSTONE_SOURCES)))
+  if (Outcome.isSuccess(configured)) for (const name of configured.success) environments.add(name)
+  let failed = Outcome.isFailure(configured)
+  for (const name of environments) {
+    if (yield* Effect.isFailure(refresh(env, name, Outcome.isSuccess(configured)))) failed = true
+  }
+  const registry = yield* Effect.try({
+    try: () => lakes(env.WAYSTONE_LAKE),
+    catch: () => fault(503, "Check lake configuration"),
+  })
+  for (const [name, config] of registry) {
+    for (const dataset of scheduledDatasets(config)) {
+      const result = yield* Effect.result(send(env, name, { op: "lakeTick", name: dataset }))
+      if (Outcome.isFailure(result) && result.failure.status !== 409) failed = true
+    }
+  }
+  if (failed) return yield* fault(503, "One or more Studio refreshes failed")
+})
+
+const accessKey = Effect.fn("Studio.accessKey")(function* (
+  env: Env,
+  name: string,
+  query: string,
+  version: number,
+) {
+  const epoch = yield* dbCall(() =>
+    env.DB.prepare("SELECT epoch FROM studio_keys WHERE env=? AND name=? AND version=?")
+      .bind(name, query, version)
+      .first<number>("epoch"),
+  )
+  return "wq_" + mac(env.ADMIN_TOKEN, ["query-v1", name, query, String(version), String(epoch ?? 0)])
+})
+
 export const queryEndpoint = (request: Request, env: Env, name: string, query: string) =>
   Effect.gen(function* () {
     if (request.method !== "POST") return yield* fault(405, "Use POST")
@@ -169,7 +186,7 @@ export const queryEndpoint = (request: Request, env: Env, name: string, query: s
     const values = (body.values ?? {}) as Extract<StudioAction, { op: "run" }>["values"]
     if (body.refresh !== undefined && typeof body.refresh !== "boolean")
       return yield* fault(400, "Use a boolean refresh option")
-    const result = yield* call<Result>(env, name, {
+    const result = yield* send<Result>(env, name, {
       op: "run",
       name: query,
       version,
@@ -222,7 +239,7 @@ export const sharedDashboard = (request: Request, env: Env, name: string) =>
       typeof body.password === "string" && body.password
         ? hashPassword(env, name, token, body.password)
         : undefined
-    const result = yield* call(env, name, {
+    const result = yield* send(env, name, {
       op: "shared",
       key: hashLink(env, name, token),
       password,
@@ -243,7 +260,7 @@ export const studio = (request: Request, env: Env, name: string, actor: Actor) =
     })
     if (request.method === "GET") {
       const admin = actor.role === "owner" || actor.role === "admin"
-      const catalog = yield* call<StudioCatalog>(env, name, { op: "catalog", admin, sources, actor })
+      const catalog = yield* send<StudioCatalog>(env, name, { op: "catalog", admin, sources, actor })
       if (admin)
         catalog.members = (yield* dbCall(() =>
           env.DB.prepare("SELECT id,name FROM team_members WHERE env=? AND revoked_at IS NULL ORDER BY name")
@@ -271,20 +288,14 @@ export const studio = (request: Request, env: Env, name: string, actor: Actor) =
     if (task.op === "refresh") {
       const source = sources.find((s) => s.name === task.name)
       if (source || task.name === "events" || task.name === "experiment_facts") {
-        yield* Effect.tryPromise({
-          try: async () => {
-            if ((task.name === "events" || task.name === "experiment_facts") && !(await project(env, name)))
-              throw new StudioError("Projection is still catching up. Retry refresh before publishing.", 409)
-            if (source) await sync(env, name, source, true)
-          },
-          catch: (e) =>
-            e instanceof StudioError ? fault(e.status, e.message) : fault(503, "Refresh unavailable"),
-        })
+        if ((task.name === "events" || task.name === "experiment_facts") && !(yield* project(env, name)))
+          return yield* fault(409, "Projection is still catching up. Retry refresh before publishing.")
+        if (source) yield* sync(env, name, source, true)
         return json({ ok: true })
       }
     }
     if (task.op === "freeze") {
-      const result = yield* call<Result>(env, name, task)
+      const result = yield* send<Result>(env, name, task)
       if (result.stale) return yield* fault(409, "Refresh stale inputs before freezing an audience")
       if (result.truncated || !result.columns.includes("user_id"))
         return yield* fault(400, "Return up to 1,000 rows with a user_id column")
@@ -298,7 +309,7 @@ export const studio = (request: Request, env: Env, name: string, actor: Actor) =
       )
     }
     if (task.op === "key" || task.op === "revoke") {
-      yield* call(env, name, { op: "key", name: task.name, version: task.version })
+      yield* send(env, name, { op: "key", name: task.name, version: task.version })
       const audit = auditStatement(env.DB, name, actor, "query." + task.op, task.name + "@" + task.version)
       if (task.op === "revoke") {
         yield* dbCall(() =>
@@ -323,12 +334,12 @@ export const studio = (request: Request, env: Env, name: string, actor: Actor) =
         return yield* fault(400, "Use a password of 8–256 characters")
       const token = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "")
       const password = task.password ? hashPassword(env, name, token, task.password) : undefined
-      yield* call(env, name, { ...task, password, actor, shareDigest: hashLink(env, name, token) })
+      yield* send(env, name, { ...task, password, actor, shareDigest: hashLink(env, name, token) })
       yield* dbCall(() => auditStatement(env.DB, name, actor, "dashboard.share", task.name).run())
       return json({ token })
     }
     if (task.op === "studioApply") {
-      const { reviewerId, state } = yield* call<{ reviewerId?: string; state: string }>(env, name, {
+      const { reviewerId, state } = yield* send<{ reviewerId?: string; state: string }>(env, name, {
         op: "studioProposal",
         actor,
         id: task.id,
@@ -354,7 +365,7 @@ export const studio = (request: Request, env: Env, name: string, actor: Actor) =
         const key = t.environment + "/" + t.name + "@" + t.version
         if (Object.keys(remote).length >= 20 && !remote[key])
           return yield* fault(400, "Use at most 20 remote reports")
-        remote[key] ??= yield* call<QuerySpec>(env, t.environment, {
+        remote[key] ??= yield* send<QuerySpec>(env, t.environment, {
           op: "remoteSpec",
           name: t.name,
           version: t.version,
@@ -362,7 +373,7 @@ export const studio = (request: Request, env: Env, name: string, actor: Actor) =
       }
     }
     // Trust only the authenticated actor and server-resolved external definitions.
-    const data = yield* call<object>(env, name, { ...task, actor, remote }).pipe(
+    const data = yield* send<object>(env, name, { ...task, actor, remote }).pipe(
       Effect.mapError((e) =>
         task.op === "tile" && actor.role !== "owner" && actor.role !== "admin" && e.status !== 409
           ? fault(e.status, "Report unavailable. Check your filters and access.")
@@ -372,7 +383,7 @@ export const studio = (request: Request, env: Env, name: string, actor: Actor) =
     if ((task.op === "tile" || task.op === "drill") && "remoteEnvironment" in data) {
       if (actor.role !== "owner") return yield* fault(403, "Only owners may use another environment")
       const { remoteEnvironment, report } = data as RemoteTile
-      return json(yield* call(env, remoteEnvironment, { op: "remoteReport", report }))
+      return json(yield* send(env, remoteEnvironment, { op: "remoteReport", report }))
     }
     if (
       (task.op === "studioApply" || task.op === "studioPropose" || task.op === "studioReview") &&

@@ -6,24 +6,27 @@ Waystone connects product analytics, a warehouse, feature flags and experiments 
 
 ## Run locally
 
-Use Node 24.11.1 or newer in the Node 24 series and npm. The integrated demo runs real Workers in Miniflare with local D1 and SQLite Durable Objects. An in-memory sink stands in for Basin. No accounts, API tokens or live traffic are needed.
+Install Node 24.11.1 or newer in the Node 24 series, npm and `uv`. From the repository root, run
 
 ```sh
 npm ci
-npm run demo
 npm run dev
 ```
 
-`npm run demo` runs the checks and exits. `npm run dev` runs the same scenario, prints a loopback URL and a temporary admin token, then keeps the console open. Use the **pilot** environment. Data is discarded on exit. Use synthetic data only.
+The same `npm run dev` works in either workspace. It builds the console and starts [one Alchemy stack](apps/flags/alchemy.dev.ts) for the flags Worker, ingestion Worker, D1, Durable Objects, R2 and [local Iceberg](docs/iceberg.md#run-iceberg-locally). Alchemy starts and stops the warehouse process. On first use, `uv` can download Python 3.12 and the pinned packages. The pilot needs no cloud account or deployment credentials. Use synthetic data only.
 
-1. **Studio → Dashboards** opens [two working examples](docs/examples.md). Inspect a Series Analytics listener count, change the series in **Queries** or follow the Year in Review funnel back to its source events.
-2. **Audiences** shows eight listeners and their frozen pilot membership. Preview `share-v1`. A historical sample has a 50% link creation rate.
-3. **Event catalog** shows the enabled view, successful link and failure rules. Look up `member-0` to see which variant the application rendered and which events got credit.
-4. **Analytics** summarizes recent product captures separately from optional flag evaluation logs. An evaluation alone never enrolls someone.
-5. **Experiments → View results** shows both arms and a failure guardrail. The demo advances the local enrollment clock by 25 hours to exercise maturity. Eight synthetic units are intentionally too few to recommend a rollout.
-6. To try authoring, switch to a new empty environment and choose **Event catalog → Load sharing pilot**. This loads the [example design](apps/flags/examples/share.json) as an unpublished draft. Only `pilot` has a connected local ingestion project.
+Open the **console** URL from Alchemy with the **pilot** environment selected. In a private editor, open `apps/flags/.local/secrets.env` and copy just the value of `FLAGSTONE_LOCAL_ADMIN` into the sign-in form. Keep the file out of commits, terminal logs and screenshots.
 
-The [demo](scripts/demo.mjs) checks a repeated exposure, a simulated sink outage, continued flag evaluation and successful retries. It compares the D1 report with counts from the accepted facts and a separate replay of product events using validated rendered variants. The release exercise checks 48 events, 16 identity rows and 17 release and experiment records. Studio then adds synthetic listening and recap data and checks the dashboards, exposure counts, an outcome rule and a frozen audience.
+On a fresh pilot, the Alchemy `Seed` command [loads sample data](apps/flags/scripts/seed.ts) through the SDK and Worker APIs. Restarting keeps your edits. Alchemy state and local bindings live under `apps/flags/.alchemy`, and Iceberg data lives under `apps/flags/.local/iceberg`. Keep both directories and the keys together across restarts.
+
+1. In **Studio → Queries**, select **Event counts · Iceberg** and choose **Run without cache** to read the events written by ingestion. If a batch is still queued, open **Event catalog → Lake delivery** and choose **Send ready rows**, then rerun the query after the commit.
+2. In **Studio → Dashboards**, explore [Series Analytics and Year in Review](docs/examples.md). The example dashboards use Studio's recent event projection and imported listening data. In the recap funnel, eight people opened the recap, six started it and four finished.
+3. In **Event catalog**, look up `member-0` to inspect a rendered variant and the events that received credit. **Audiences** shows the rolling `sharers` audience. **Experiments** shows the sharing experiment and its failure guardrail. The 24-hour observation window runs on the real clock.
+4. To try authoring, switch to an empty environment and choose **Event catalog → Load sharing pilot** for an unpublished [draft](apps/flags/examples/share.json). Only `pilot` has a connected local ingestion project and warehouse.
+
+### Run the disposable checks
+
+From the repository root, `npm run demo` runs the [scripted replay](scripts/demo.mjs) and exits. It creates disposable Miniflare Workers with an in-memory sink, simulates delivery failures and advances enrollment timestamps to check mature results. It compares accepted facts with D1 and an independent event replay, then verifies the dashboards and a frozen audience. It discards its fixtures on exit and leaves the persistent pilot untouched.
 
 ## Instrument a feature
 

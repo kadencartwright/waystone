@@ -2,6 +2,20 @@
 
 Studio can publish paged exports and model results to the same R2 catalog as the three ingestion tables. The [Alchemy resources](../apps/flags/infra-lake.ts) create a private stream, a landing bucket and a Parquet sink for `waymark.datasets`. Each record has a project, dataset, generation, ordinal, row key, JSON payload and deletion bit. This shared physical schema permits independent logical schemas. JSON extraction and ranking add query cost. Measure that cost before selecting a production layout.
 
+## Run Iceberg locally
+
+Follow the [local setup](../README.md#run-locally). With Node 24, npm and `uv` installed, `npm run dev` from the root or either workspace starts the [Alchemy development stack](../apps/flags/alchemy.dev.ts). Its [LocalBasin provider](../apps/flags/infra-local-basin.ts) starts a loopback process with `uv`, which supplies Python 3.12 and the pinned dependencies. Alchemy owns the process lifetime. No live Basin, R2 credentials or separate Python setup are required.
+
+Sign in to **pilot** using the local admin value from the ignored `apps/flags/.local/secrets.env` file. In **Studio → Queries**, open **Event counts · Iceberg** and choose **Run without cache**. The [seed](../apps/flags/scripts/seed.ts) bootstraps an empty project through the Worker APIs. Its sample dashboards separately exercise Studio's recent event projection and imported tables. The local registry starts with the three ingestion relations and no additional dataset definitions.
+
+| Operation | How it runs locally |
+| --- | --- |
+| Deliver events, identities, facts and datasets | The same Worker code calls `send(rows)`. [Local stream bindings](../apps/flags/scripts/local-basin.ts) forward batches to [PyIceberg](../scripts/local-basin.py), which commits Parquet files under `apps/flags/.local/iceberg`. SQLite stores Iceberg catalog pointers. |
+| Run an Iceberg query | Studio validates and scopes SQL as it does in production. A local Worker binding accepts the Basin request and returns the same response shape. DataFusion evaluates the query against the latest committed snapshots. |
+| Restart | Alchemy reuses Worker state in `apps/flags/.alchemy` and the local catalog and files. Preserve the local keys with that state. |
+
+Use small synthetic datasets. The local service serializes requests and loads the tables into memory for each query. It implements a subset of Basin functions. Validate SQL compatibility, asynchronous stream visibility, access policies, production quotas and scan costs against a staging deployment.
+
 ## Query existing Iceberg tables
 
 Deploy the [ingestion stack](deploy.md) and use its catalog bucket. For read-only use, the flags Worker needs just the `WAYSTONE_LAKE` secret below in addition to its usual deployment settings. You can leave `WAYSTONE_LAKE_BUCKET` unset when there are no additional datasets to publish. Use the actual environment name, matching the ingestion project ID. Replace the example warehouse and [Basin SQL credential](https://developers.cloudflare.com/basin-sql/query-data/) with values scoped to the intended bucket.
@@ -48,7 +62,7 @@ Use the [deployment guide](deploy.md) to create the isolated ingestion stack fir
 
 | Setting | Value |
 | --- | --- |
-| `WAYSTONE_LAKE_BUCKET` | Existing R2 catalog bucket name from the ingestion stack. Omit for the standalone local path. |
+| `WAYSTONE_LAKE_BUCKET` | Existing R2 catalog bucket name from the ingestion stack. The development stack supplies its own local bindings. |
 | `BASIN_CATALOG_TOKEN` | Secret used by Alchemy to set up the dataset sink. |
 | `WAYSTONE_LAKE` | Secret JSON registry. Supply a read token and the matching warehouse name per environment. |
 

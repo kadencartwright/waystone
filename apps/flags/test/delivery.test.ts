@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect"
 import { createHmac } from "node:crypto"
 import { expect, it, afterAll, beforeAll, vi } from "vitest"
 import { local } from "../scripts/local.ts"
@@ -187,7 +188,7 @@ it("signs a transactional webhook, rejects unapproved hosts and retries without 
   await setup("hook")
   let attempt = 0
   const send = vi.fn<typeof fetch>(async (_url, init) => {
-    expect(init?.redirect).toBe("error")
+    expect(init?.redirect).toBe("manual")
     const h = new Headers(init?.headers)
     const signature = createHmac("sha256", secret)
       .update(h.get("Flagstone-Timestamp") + "." + init?.body)
@@ -201,13 +202,15 @@ it("signs a transactional webhook, rejects unapproved hosts and retries without 
     })
     return new Response(null, { status: ++attempt === 1 ? 503 : 204 })
   })
-  await Promise.all([drainHooks(env, send), drainHooks(env, send)])
+  await Effect.runPromise(
+    Effect.all([drainHooks(env, send), drainHooks(env, send)], { concurrency: "unbounded" }),
+  )
   expect(send).toHaveBeenCalledTimes(1)
   const { deliveries } = await unpack(await call("hook/hooks"))
   expect(deliveries[0]).toMatchObject({ attempt: 1, status: 503 })
   await env.DB.prepare("UPDATE deliveries SET due=unixepoch()").run()
-  await drainHooks(env, send)
-  await drainHooks(env, send)
+  await Effect.runPromise(drainHooks(env, send))
+  await Effect.runPromise(drainHooks(env, send))
   expect(send).toHaveBeenCalledTimes(2)
   const settings = await unpack(await call("hook/hooks"))
   expect(settings.deliveries[0]).toMatchObject({ attempt: 2, status: 204, due: null })

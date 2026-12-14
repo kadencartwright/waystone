@@ -1,7 +1,7 @@
 import { Privacy } from "./privacy.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { Pipeline } from "cloudflare:pipelines";
-import { Effect } from "effect";
+import { Data, Effect } from "effect";
 import {
   validateDelivery,
   type Capture,
@@ -77,13 +77,28 @@ function prune(sql: SqlStorage, now: number) {
   return true;
 }
 
+// Journals carry customer data. Never include a payload or a transport
+// exception in RPC failures, traces, or the alarm retry log.
+class JournalFailure extends Data.TaggedError("JournalFailure")<{
+  readonly operation: "storage" | "alarm" | "identities" | "events";
+}> {}
+
+const storageFailure = () => new JournalFailure({ operation: "storage" });
+
+const alarmIO = <A>(run: () => Promise<A>) =>
+  Effect.tryPromise({
+    try: run,
+    catch: () => new JournalFailure({ operation: "alarm" }),
+  });
+
 function send<T extends Record<string, unknown>>(
+  operation: "identities" | "events",
   stream: Pipeline<T>,
   records: T[],
 ) {
   return Effect.tryPromise({
     try: () => stream.send(records),
-    catch: () => "Basin stream unavailable" as const,
+    catch: () => new JournalFailure({ operation }),
   });
 }
 
@@ -105,16 +120,42 @@ export class Journal extends DurableObject<Env> {
     initIdentity(this.sql);
   }
 
-  async ingest(
+  ingest(
     events: Capture[],
     project: string,
     now: number,
     trusted: boolean,
   ): Promise<Receipt | Rejection> {
-    // Schedule the wakeup first. A failed transaction can leave an empty wakeup,
-    // but an acknowledged batch can never be stranded without an alarm.
-    if ((await this.ctx.storage.getAlarm()) === null)
-      await this.ctx.storage.setAlarm(Date.now() + 1000);
+    return Effect.runPromise(
+      Effect.gen({ self: this }, function* () {
+        // A failed transaction can leave an empty wakeup. An acknowledged
+        // batch must never be stranded without an alarm.
+        if ((yield* alarmIO(() => this.ctx.storage.getAlarm())) === null)
+          yield* this.#schedule(1000);
+        return yield* Effect.try({
+          try: () => this.#append(events, project, now, trusted),
+          catch: (cause) =>
+            cause instanceof CapacityError ? cause : storageFailure(),
+        }).pipe(
+          Effect.catchIf(
+            (cause): cause is CapacityError => cause instanceof CapacityError,
+            (error) => Effect.succeed({ status: 413, message: error.message }),
+          ),
+        );
+      }),
+    );
+  }
+
+  #schedule(delayMs: number) {
+    return alarmIO(() => this.ctx.storage.setAlarm(Date.now() + delayMs));
+  }
+
+  #append(
+    events: Capture[],
+    project: string,
+    now: number,
+    trusted: boolean,
+  ): Receipt | Rejection {
     const day = Math.floor(Date.now() / DAY);
     if (this.day !== day) {
       this.receipts = openReceipts(this.sql, day);
@@ -125,78 +166,71 @@ export class Journal extends DurableObject<Env> {
     if (this.sql.databaseSize > 9_000_000_000) {
       return { status: 503, message: "Journal storage pressure" };
     }
-    try {
-      return this.ctx.storage.transactionSync(() => {
-        const delivery: Delivery = { events: [], identities: [] };
-        const latest = this.sql
-          .exec<{ version: number }>(
-            `
+    return this.ctx.storage.transactionSync(() => {
+      const delivery: Delivery = { events: [], identities: [] };
+      const latest = this.sql
+        .exec<{ version: number }>(
+          `
           SELECT max(coalesce((SELECT max(version) FROM outbox),0),
             coalesce((SELECT version FROM checkpoint WHERE id=1),0)) AS version`,
-          )
-          .one().version;
-        let version = latest;
-        const warnings: string[] = [];
-        let size = 0;
-        for (const event of events) {
-          // Public captures retain legacy receipts. An ASCII unit separator
-          // cannot appear in a validated UUID, even for non-UUID legacy IDs.
-          const key = event.provenance
-            ? event.provenance.source + "\u001f" + event.uuid
-            : event.uuid;
-          const prior = this.sql
-            .exec<{ conflict: number }>(this.receipts.lookup, key)
-            .toArray()[0];
-          if (prior) {
-            if (prior.conflict) warnings.push(event.uuid);
-            continue;
-          }
-          const prev = delivery.identities.length;
-          const conflict = materialize(
-            this.sql,
-            delivery,
-            event,
-            project,
-            now,
-            ++version,
-            trusted && event.provenance?.source !== "browser",
-          );
-          this.sql.exec(this.receipts.record, key, Number(conflict));
-          if (conflict) warnings.push(event.uuid);
-          // A small input may expand into many linked snapshots.
-          if (prev !== delivery.identities.length) {
-            size += bytes(JSON.stringify(delivery.identities.slice(prev)));
-            if (size > MAX_BYTES)
-              throw new CapacityError("Split this identity batch");
-          }
+        )
+        .one().version;
+      let version = latest;
+      const warnings: string[] = [];
+      let size = 0;
+      for (const event of events) {
+        // Public captures retain legacy receipts. An ASCII unit separator
+        // cannot appear in a validated UUID, even for non-UUID legacy IDs.
+        const key = event.provenance
+          ? event.provenance.source + "\u001f" + event.uuid
+          : event.uuid;
+        const prior = this.sql
+          .exec<{ conflict: number }>(this.receipts.lookup, key)
+          .toArray()[0];
+        if (prior) {
+          if (prior.conflict) warnings.push(event.uuid);
+          continue;
         }
-        const accepted = delivery.events.length;
-        if (accepted) {
-          validateDelivery(delivery);
-          const value = JSON.stringify(delivery);
-          size = bytes(value);
+        const prev = delivery.identities.length;
+        const conflict = materialize(
+          this.sql,
+          delivery,
+          event,
+          project,
+          now,
+          ++version,
+          trusted && event.provenance?.source !== "browser",
+        );
+        this.sql.exec(this.receipts.record, key, Number(conflict));
+        if (conflict) warnings.push(event.uuid);
+        // A small input may expand into many linked snapshots.
+        if (prev !== delivery.identities.length) {
+          size += bytes(JSON.stringify(delivery.identities.slice(prev)));
           if (size > MAX_BYTES)
-            throw new CapacityError("Split this event batch");
-          this.sql.exec(
-            "INSERT INTO outbox(version,received,payload,size) VALUES(?,?,?,?)",
-            version,
-            Date.now(),
-            value,
-            size,
-          );
+            throw new CapacityError("Split this identity batch");
         }
-        return {
-          accepted,
-          duplicates: events.length - accepted,
-          conflicts: warnings.length,
-          warnings,
-        };
-      });
-    } catch (error) {
-      if (error instanceof CapacityError)
-        return { status: 413, message: error.message };
-      throw error;
-    }
+      }
+      const accepted = delivery.events.length;
+      if (accepted) {
+        validateDelivery(delivery);
+        const value = JSON.stringify(delivery);
+        size = bytes(value);
+        if (size > MAX_BYTES) throw new CapacityError("Split this event batch");
+        this.sql.exec(
+          "INSERT INTO outbox(version,received,payload,size) VALUES(?,?,?,?)",
+          version,
+          Date.now(),
+          value,
+          size,
+        );
+      }
+      return {
+        accepted,
+        duplicates: events.length - accepted,
+        conflicts: warnings.length,
+        warnings,
+      };
+    });
   }
 
   consent(id: string, allowEvents: boolean, revision: number) {
@@ -213,30 +247,42 @@ export class Journal extends DurableObject<Env> {
     return resolve(this.sql, id);
   }
 
-  async status() {
-    const backlog = this.sql
-      .exec<{ batches: number; oldest_ms: number | null }>(
-        `
+  status() {
+    return Effect.runPromise(
+      Effect.gen({ self: this }, function* () {
+        const stats = yield* Effect.try({
+          try: () => {
+            const backlog = this.sql
+              .exec<{ batches: number; oldest_ms: number | null }>(
+                `
       SELECT (SELECT count(*) FROM outbox) AS batches, (SELECT received FROM outbox ORDER BY version LIMIT 1) AS oldest_ms`,
-      )
-      .one();
-    const checkpoint = this.sql
-      .exec("SELECT version, delivered_at FROM checkpoint WHERE id=1")
-      .toArray()[0];
-    return {
-      ...backlog,
-      checkpoint: checkpoint ?? null,
-      storage_bytes: this.sql.databaseSize,
-      next_alarm: await this.ctx.storage.getAlarm(),
-      consecutive_failures: this.failures,
-    };
+              )
+              .one();
+            const checkpoint = this.sql
+              .exec("SELECT version, delivered_at FROM checkpoint WHERE id=1")
+              .toArray()[0];
+            return {
+              ...backlog,
+              checkpoint: checkpoint ?? null,
+              storage_bytes: this.sql.databaseSize,
+            };
+          },
+          catch: storageFailure,
+        });
+        return {
+          ...stats,
+          next_alarm: yield* alarmIO(() => this.ctx.storage.getAlarm()),
+          consecutive_failures: this.failures,
+        };
+      }),
+    );
   }
 
-  async retry() {
-    await this.ctx.storage.setAlarm(Date.now() + 1);
+  retry() {
+    return Effect.runPromise(this.#schedule(1));
   }
 
-  private next() {
+  #next() {
     const delivery: Delivery = { events: [], identities: [] };
     let through = 0,
       used = 0;
@@ -253,45 +299,65 @@ export class Journal extends DurableObject<Env> {
     return { delivery, through };
   }
 
-  async alarm() {
-    // Leave a watchdog even if the isolate is interrupted mid-send.
-    await this.ctx.storage.setAlarm(Date.now() + 120_000);
-    try {
-      const { delivery, through } = this.next();
-      if (through) {
-        // Send immutable snapshots first. A failed acknowledgement can replay
-        // a batch. Consumers key on UUID and ingest_version (see sql/).
-        const { EVENTS, IDENTITIES } = this.env;
-        await Effect.runPromise(
-          Effect.gen(function* () {
-            if (delivery.identities.length)
-              yield* send(IDENTITIES, delivery.identities);
-            if (delivery.events.length) yield* send(EVENTS, delivery.events);
+  readonly #flush = Effect.fn("Journal.flush")({ self: this }, function* () {
+    const { delivery, through } = yield* Effect.try({
+      try: () => this.#next(),
+      catch: storageFailure,
+    });
+    if (through) {
+      // Send immutable identity snapshots first. A failed acknowledgement
+      // can replay a batch, keyed by UUID and ingest_version.
+      if (delivery.identities.length)
+        yield* send("identities", this.env.IDENTITIES, delivery.identities);
+      if (delivery.events.length)
+        yield* send("events", this.env.EVENTS, delivery.events);
+      yield* Effect.try({
+        try: () =>
+          this.ctx.storage.transactionSync(() => {
+            this.sql.exec("DELETE FROM outbox WHERE version<=?", through);
+            this.sql.exec(
+              "INSERT OR REPLACE INTO checkpoint(id,version,delivered_at) VALUES(1,?,?)",
+              through,
+              Date.now(),
+            );
           }),
-        );
-        this.ctx.storage.transactionSync(() => {
-          this.sql.exec("DELETE FROM outbox WHERE version<=?", through);
-          this.sql.exec(
-            "INSERT OR REPLACE INTO checkpoint(id,version,delivered_at) VALUES(1,?,?)",
-            through,
-            Date.now(),
-          );
-        });
-      }
-      this.failures = 0;
+        catch: storageFailure,
+      });
+    }
+    yield* alarmIO(() => {
       const pruning = prune(this.sql, Date.now());
-      // No network awaits between checking for new rows and scheduling.
+      // No yields between checking for new rows and scheduling the wakeup.
       const pending = this.sql
         .exec("SELECT 1 FROM outbox LIMIT 1")
         .toArray().length;
-      if (pending || pruning)
-        await this.ctx.storage.setAlarm(Date.now() + (pending ? 25 : 1000));
-      else await this.ctx.storage.deleteAlarm();
-    } catch {
-      this.failures++;
-      const retryMs = Math.min(300_000, 1000 * 2 ** Math.min(this.failures, 9));
-      console.error("Waymark delivery failed", { retryMs });
-      await this.ctx.storage.setAlarm(Date.now() + retryMs);
-    }
+      return pending || pruning
+        ? this.ctx.storage.setAlarm(Date.now() + (pending ? 25 : 1000))
+        : this.ctx.storage.deleteAlarm();
+    });
+    this.failures = 0;
+  });
+
+  alarm() {
+    // Keep the retry durable. An isolate can disappear before an in-memory
+    // schedule runs, so the watchdog must precede every pipeline send.
+    return Effect.runPromise(
+      this.#schedule(120_000).pipe(
+        Effect.andThen(
+          this.#flush().pipe(
+            Effect.catchTag("JournalFailure", (error) => {
+              this.failures++;
+              const retryMs = Math.min(
+                300_000,
+                1000 * 2 ** Math.min(this.failures, 9),
+              );
+              return Effect.logError("Waymark delivery failed").pipe(
+                Effect.annotateLogs({ operation: error.operation, retryMs }),
+                Effect.andThen(this.#schedule(retryMs)),
+              );
+            }),
+          ),
+        ),
+      ),
+    );
   }
 }

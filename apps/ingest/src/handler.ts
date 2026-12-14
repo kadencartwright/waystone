@@ -1,4 +1,4 @@
-import { Data, Effect } from "effect";
+import { Cause, Clock, Data, Effect } from "effect";
 import { parseProjects, type Project } from "./config.ts";
 import type { ErasureResponse } from "./privacy.ts";
 import { read, decode } from "./decode.ts";
@@ -65,36 +65,49 @@ function cors(origin: string | null) {
 
 // The timestamp and project make signatures short-lived and project-specific.
 // The body is signed as transmitted, before decompression or normalization.
-async function verify(
+function verify(
   request: Request,
   project: Project,
   now: number,
   body: Uint8Array,
 ) {
-  const signature = request.headers.get("x-waymark-signature");
-  const timestamp = request.headers.get("x-waymark-timestamp");
-  if (
-    !project.adminKey ||
-    !timestamp ||
-    !/^\d{13}$/.test(timestamp) ||
-    Math.abs(Number(timestamp) - now) > 300_000 ||
-    !signature ||
-    !/^[0-9a-f]{64}$/.test(signature)
-  )
-    return false;
-  const prefix = utf8.encode(`waymark-v1\n${project.id}\n${timestamp}\n`);
-  const data = new Uint8Array(prefix.length + body.length);
-  data.set(prefix);
-  data.set(body, prefix.length);
-  const key = await crypto.subtle.importKey(
-    "raw",
-    utf8.encode(project.adminKey),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["verify"],
-  );
-  const mac = Uint8Array.from(signature.match(/../g)!, (x) => parseInt(x, 16));
-  return crypto.subtle.verify("HMAC", key, mac, data);
+  return Effect.gen(function* () {
+    const secret = project.adminKey;
+    const signature = request.headers.get("x-waymark-signature");
+    const timestamp = request.headers.get("x-waymark-timestamp");
+    if (
+      !secret ||
+      !timestamp ||
+      !/^\d{13}$/.test(timestamp) ||
+      Math.abs(Number(timestamp) - now) > 300_000 ||
+      !signature ||
+      !/^[0-9a-f]{64}$/.test(signature)
+    )
+      return yield* denied();
+    const prefix = utf8.encode(`waymark-v1\n${project.id}\n${timestamp}\n`);
+    const data = new Uint8Array(prefix.length + body.length);
+    data.set(prefix);
+    data.set(body, prefix.length);
+    const key = yield* Effect.tryPromise({
+      try: () =>
+        crypto.subtle.importKey(
+          "raw",
+          utf8.encode(secret),
+          { name: "HMAC", hash: "SHA-256" },
+          false,
+          ["verify"],
+        ),
+      catch: denied,
+    });
+    const mac = Uint8Array.from(signature.match(/../g)!, (x) =>
+      parseInt(x, 16),
+    );
+    const valid = yield* Effect.tryPromise({
+      try: () => crypto.subtle.verify("HMAC", key, mac, data),
+      catch: denied,
+    });
+    if (!valid) return yield* denied();
+  });
 }
 
 function admin(
@@ -140,6 +153,47 @@ function admin(
   });
 }
 
+function readErasure(request: Request, consent: boolean) {
+  const invalid = () =>
+    new HttpError({ status: 400, message: "Invalid erasure request" });
+  return Effect.gen(function* () {
+    if (
+      !request.body ||
+      request.headers.get("content-type") !== "application/json"
+    )
+      return yield* invalid();
+    const body = yield* read(request.body).pipe(Effect.mapError(invalid));
+    return yield* Effect.try({
+      try: () => {
+        const { id, op, allowEvents, revision } = JSON.parse(
+          new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
+            body,
+          ),
+        ) as {
+          id: string;
+          op: "prepare" | "purge";
+          allowEvents: boolean;
+          revision: number;
+        };
+        if (
+          typeof id !== "string" ||
+          !id ||
+          id !== id.trim() ||
+          id.length > 400 ||
+          (consent
+            ? typeof allowEvents !== "boolean" ||
+              !Number.isSafeInteger(revision) ||
+              revision < 1
+            : op !== "prepare" && op !== "purge")
+        )
+          throw Error();
+        return { id, op, allowEvents, revision };
+      },
+      catch: invalid,
+    });
+  });
+}
+
 function handle(request: Request, env: Collector) {
   return Effect.gen(function* () {
     const url = new URL(request.url);
@@ -155,40 +209,7 @@ function handle(request: Request, env: Collector) {
       const project = projects.find((p) => p.id === erasure[1]);
       if (!project || !authenticated(request, project.erasureKey))
         return yield* Effect.fail(denied());
-      const input = yield* Effect.tryPromise({
-        try: async () => {
-          if (
-            !request.body ||
-            request.headers.get("content-type") !== "application/json"
-          )
-            throw Error();
-          const { id, op, allowEvents, revision } = JSON.parse(
-            new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
-              await read(request.body),
-            ),
-          ) as {
-            id: string;
-            op: "prepare" | "purge";
-            allowEvents: boolean;
-            revision: number;
-          };
-          if (
-            typeof id !== "string" ||
-            !id ||
-            id !== id.trim() ||
-            id.length > 400 ||
-            (erasure[2] === "consent"
-              ? typeof allowEvents !== "boolean" ||
-                !Number.isSafeInteger(revision) ||
-                revision < 1
-              : op !== "prepare" && op !== "purge")
-          )
-            throw Error();
-          return { id, op, allowEvents, revision };
-        },
-        catch: () =>
-          new HttpError({ status: 400, message: "Invalid erasure request" }),
-      });
+      const input = yield* readErasure(request, erasure[2] === "consent");
       const result = yield* Effect.tryPromise({
         try: () =>
           erasure[2] === "consent"
@@ -212,7 +233,7 @@ function handle(request: Request, env: Collector) {
       const project = projects.find((p) => p.id === internal[1]);
       if (!project || !authenticated(request, project.bridgeKey))
         return yield* Effect.fail(denied());
-      const now = Date.now();
+      const now = yield* Clock.currentTimeMillis;
       const { facts, events } = yield* decodeBridge(
         request,
         project.id,
@@ -263,7 +284,7 @@ function handle(request: Request, env: Collector) {
         status: 405,
         headers: { Allow: "POST, OPTIONS" },
       });
-    const now = Date.now();
+    const now = yield* Clock.currentTimeMillis;
     const { key, events, rawBody, drops, duplicateCounts } = yield* decode(
       request,
       now,
@@ -281,11 +302,8 @@ function handle(request: Request, env: Collector) {
       (request.headers.has("x-waymark-signature") ||
         events.some(explicitMutation))
     ) {
-      trusted = yield* Effect.tryPromise({
-        try: () => verify(request, project, now, rawBody),
-        catch: denied,
-      });
-      if (!trusted) return yield* Effect.fail(denied());
+      yield* verify(request, project, now, rawBody);
+      trusted = true;
       for (const event of events)
         event.provenance = { source: "signed", subject: "" };
     }
@@ -347,19 +365,21 @@ function handle(request: Request, env: Collector) {
         ),
       );
     }),
-    Effect.catchCause(() =>
-      Effect.succeed(
-        Response.json(
-          { error: "Collector unavailable" },
-          { status: 503, headers: { "Retry-After": "5" } },
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterruptsOnly(cause),
+      () =>
+        Effect.succeed(
+          Response.json(
+            { error: "Collector unavailable" },
+            { status: 503, headers: { "Retry-After": "5" } },
+          ),
         ),
-      ),
     ),
   );
 }
 
 export default {
   fetch(request: Request, env: Collector) {
-    return Effect.runPromise(handle(request, env));
+    return Effect.runPromise(handle(request, env), { signal: request.signal });
   },
 };

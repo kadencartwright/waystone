@@ -1,10 +1,10 @@
 # Waystone Studio
 
-Run `npm run dev` in the repository root, open the URL it prints and sign in to **pilot** with the temporary admin token. Choose **Studio → Dashboards**. The [report walkthrough](examples.md) covers the four listener queries, a recap funnel and retention, and an offline comparison with PostHog responses.
+Start the [local Alchemy stack](../README.md#run-locally) with `npm run dev`, open the console URL and sign in to **pilot** using the saved local admin token. Choose **Studio → Dashboards**. The [report walkthrough](examples.md) covers the four listener queries, a recap funnel and retention, and an offline comparison with PostHog responses.
 
 ## From a question to a release
 
-1. Open **Queries** in a [connected environment](iceberg.md#query-existing-iceberg-tables). For the offline pilot, explicitly select **Warehouse → Local SQLite → events → Query local**. Run the SQL below. Declare `event_name` as text and set it to `Year in Review Completed`. The demo returns four synthetic people. Save the query with a short cache lifetime.
+1. Open **Queries** in the [local pilot](iceberg.md#run-iceberg-locally) or a [connected environment](iceberg.md#query-existing-iceberg-tables). Start a new **Iceberg** query. Run the SQL below. Declare `event_name` as text and set it to `Year in Review Completed`. The demo returns four synthetic people. Save the query with a short cache lifetime.
 2. Choose **Freeze audience**, give it an unused key and use the returned version in flag targeting. Waystone reruns the saved query with the current inputs. A complete result with a `user_id` column and up to 1,000 rows can become a static audience. Stale or truncated results cannot. Later data changes leave that membership intact.
 3. In **Insights**, create a people trend for the same event on `events`. Save it, then choose **Use in experiment**. In **Event catalog**, map the new versioned rule to an outcome in a draft experiment and review the design before publishing. Only unfiltered single-event people trends without a breakdown map to binary outcomes. The experiment defines its own exposure, attribution and maturity windows.
 4. Add the saved trend to a dashboard. Share its link with an authenticated teammate. The tile keeps its query revision, parameters and chart type. Saving a newer query leaves the existing dashboard and application endpoint on their prior revision.

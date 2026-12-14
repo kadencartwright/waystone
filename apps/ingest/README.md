@@ -14,9 +14,17 @@ The output is **three Iceberg tables**. No PostHog account, separate database, m
 
 Use [resolved_events.sql](sql/resolved_events.sql) in the downstream reader. For example, a visit by `device-a` today can count toward `member-42` after tomorrow's login. The visit keeps its initial distinct ID and attribution. The query also handles duplicate physical deliveries. See the [reader contract](docs/query.md) for scoping large queries and handling independent table commits.
 
-## Try it offline
+## Run locally
 
-Use Node 24.11.1 or later in the Node 24 series and npm. Install from the Waystone root and run these examples in `apps/ingest`.
+Install Node 24.11.1 or later in the Node 24 series, npm and `uv`. Run `npm ci` from the repository root. Then run `npm run dev` from the root or either workspace. The [local stack](../flags/alchemy.dev.ts) builds the console and starts the product and ingestion Workers together. Alchemy manages the [local Iceberg service](../../docs/iceberg.md#run-iceberg-locally), including automatic Python 3.12 and package setup through `uv`. No Cloudflare account is needed.
+
+Open the Alchemy **console** URL for **pilot**. Copy the value of `FLAGSTONE_LOCAL_ADMIN` from `apps/flags/.local/secrets.env` in a private editor. Keep this ignored file out of logs and commits. A fresh pilot gets synthetic events through the SDK and the authenticated Worker bridge. In **Studio → Queries**, run **Event counts · Iceberg** to see committed events. To send more, use the [product SDK](../../README.md#instrument-a-feature) with the local console origin and the **pilot** SDK key. Keep the admin credential separate. The collector requires signed identity operations.
+
+The journal persists under `apps/flags/.alchemy`. The local stream bindings commit Parquet data to `apps/flags/.local/iceberg`. The [pilot walkthrough](../../README.md#run-locally) covers delivery status and dashboards. Use synthetic data only.
+
+## Disposable checks
+
+Run the following in `apps/ingest` for collector-only checks.
 
 ```sh
 npm run check
@@ -25,15 +33,7 @@ npm run bench -- 12000 1 16
 npm run cost
 ```
 
-The demo submits four events, repeats the request, then prints the current profile and both streams. Expect four accepted events, four duplicates on replay and two devices resolving to the same account. It uses local workerd and SQLite with simulated Basin bindings. No credentials or cloud resources are needed.
-
-Run `npm run dev` to try your own **synthetic** batches. The collector listens on `http://127.0.0.1:8787` by default. Set `PORT` to change it. The public key is `demo-write-key`. Local SQLite state persists under `.local/dev`. Miniflare simulates stream acceptance without creating Iceberg files.
-
-```sh
-curl -fsS http://127.0.0.1:8787/batch/ \
-  -H 'X-Project-Key: demo-write-key' \
-  -d '{"batch":[{"event":"visit","distinct_id":"device-7","uuid":"test-1"},{"event":"$identify","distinct_id":"acct-5","uuid":"test-2","properties":{"$anon_distinct_id":"device-7"}}]}'
-```
+The workspace demo submits four events, repeats the request and prints the profile and both streams. Expect four accepted events, four duplicates and two devices resolving to the same account. It uses local workerd and SQLite with simulated Basin bindings. The [root demo](../../README.md#run-the-disposable-checks) checks both Workers together. Both demos discard their fixtures on exit.
 
 The benchmark arguments are event count, batch size and concurrent clients. It sends roughly 4 KB per event with a login every twenty events. It checks UUID uniqueness, account links and complete drainage. Local timing omits the public network, Cloudflare service quotas and Iceberg commit latency. It cannot establish production capacity.
 

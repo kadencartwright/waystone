@@ -1,6 +1,7 @@
 import { compileIceberg } from "./icebergSql.js"
 import { datasetAliases, icebergTables, ingestionRelations } from "./icebergRelations.js"
-import { logBasinUsage } from "./basinUsage.js"
+import { BasinSql } from "./basinSql.js"
+import { readWarehouseText } from "./warehouseRead.js"
 import { canIncrement, keyedPage, validateKeyedModel } from "./keyedModels.js"
 import { listenerModels, type ListenerModel } from "./listenerIncremental.js"
 import { groupFor, ListenerRun, validateListeners, listenerState } from "./listenerRun.js"
@@ -32,6 +33,7 @@ export type LakeRecord = {
   deleted: boolean
 }
 export type LakeEnv = {
+  BASIN_SQL?: Fetcher
   DB?: D1Database
   LISTENER_INDEX?: DurableObjectNamespace
   WAYSTONE_LAKE?: string
@@ -214,49 +216,34 @@ export function lakes(raw?: string) {
   return registry
 }
 
-async function decode(res: Response, max: number): Promise<unknown> {
-  check(res.ok && res.body, "Iceberg source request failed", 502)
-  const reader = res.body.getReader()
-  const decoder = new TextDecoder("utf-8", { fatal: true })
-  let text = ""
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    max -= value.byteLength
-    if (max < 0) {
-      await reader.cancel()
-      throw new StudioError("Use smaller Iceberg pages", 413)
-    }
-    text += decoder.decode(value, { stream: true })
-  }
-  return JSON.parse(text + decoder.decode())
-}
-
-export async function basin(config: LakeConfig, sql: string) {
-  const [account, ...bucket] = config.warehouse.split("_")
-  const url = `https://api.sql.cloudflarestorage.com/api/v1/accounts/${account}/basin-sql/query/${bucket.join("_")}`
-  const payload = await decode(
-    await fetch(url, {
-      method: "POST",
-      redirect: "manual",
-      signal: AbortSignal.timeout(25_000),
-      headers: { Authorization: "Bearer " + config.token, "Content-Type": "application/json" },
-      body: JSON.stringify({ warehouse: config.warehouse, query: sql }),
+export const basin = Effect.fn("Lake.queryBasin")(function* (config: LakeConfig, sql: string) {
+  const client = yield* BasinSql
+  return yield* client.query(config, sql).pipe(
+    Effect.mapError((error) => {
+      switch (error.reason) {
+        case "oversized":
+          return new StudioError("Use smaller Iceberg pages", 413)
+        case "incomplete":
+          return new StudioError("Incomplete Basin SQL response", 502)
+        case "http":
+        case "empty":
+          return new StudioError("Iceberg source request failed", 502)
+        default:
+          return new StudioError("Basin SQL request failed. Check the warehouse connection and retry.", 502)
+      }
     }),
-    4 * 1024 * 1024,
   )
-  if (config.logUsage) logBasinUsage(payload)
-  check(
-    object(payload) &&
-      payload.success === true &&
-      object(payload.result) &&
-      Array.isArray(payload.result.rows) &&
-      payload.result.truncated !== true,
-    "Incomplete Basin SQL response",
-    502,
-  )
-  return payload.result.rows as Row[]
-}
+})
+
+const unavailable = () => new StudioError("Iceberg refresh failed. Last verified generation retained.", 502)
+const invalidPage = () => new StudioError("Could not read an Iceberg source page", 502)
+
+// Convert synchronous validation failures only at the parser/storage boundary.
+export const lakeOperation = <A>(run: () => A) =>
+  Effect.try({
+    try: run,
+    catch: (cause) => (cause instanceof StudioError ? cause : unavailable()),
+  })
 
 // A new UUID starts each baseline. One writer advances its zero-padded
 // sequence only after verifying the whole generation. A reset MUST use
@@ -330,16 +317,17 @@ function withInputs(env: string, config: LakeConfig, heads: Record<string, Head>
 }
 
 export type SourceRequest = { env: string; config: LakeConfig; source: Reader; bindings: LakeEnv; job: Job }
-async function page(request: SourceRequest): Promise<Page> {
+// No writes occur until the full page has passed validation.
+export const extract = Effect.fn("Lake.extract")(function* (request: SourceRequest) {
   const { env, config, source, bindings, job } = request
-  check(source.kind !== "listener", "Use a grouped listener refresh")
+  if (source.kind === "listener") return yield* Effect.fail(invalidPage())
   if (source.kind === "model") {
-    if (source.incremental === "keyed" && job.since && job.previousInputs) return keyedPage(request)
+    if (source.incremental === "keyed" && job.since && job.previousInputs) return yield* keyedPage(request)
     // Inputs are pinned at the start of a run, even if an upstream refresh wins mid-page.
     const key = '"' + source.key + '"'
     const size = source.pageSize ?? 1000
     const cursor = job.cursor ? " WHERE " + key + ">" + quote(job.cursor) : ""
-    const rows = await basin(
+    const rows = yield* basin(
       config,
       withInputs(env, config, job.inputs) +
         `SELECT * FROM (${source.sql}) AS model${cursor} ORDER BY ${key} LIMIT ${size + 1}`,
@@ -349,7 +337,7 @@ async function page(request: SourceRequest): Promise<Page> {
     let previous = job.cursor
     for (const row of rows) {
       const value = row[source.key]
-      check(validKey(value) && (!previous || value > previous), "Model keys must be unique and ordered")
+      if (!validKey(value) || (previous && value <= previous)) return yield* Effect.fail(invalidPage())
       previous = value
     }
     return { snapshot: job.generation, rows: batch, next: more ? String(batch[size - 1][source.key]) : null }
@@ -357,37 +345,38 @@ async function page(request: SourceRequest): Promise<Page> {
   let data: unknown
   if (source.kind === "r2") {
     const path = job.cursor ?? "latest.json"
-    check(/^[a-zA-Z0-9_./-]+$/.test(path) && !path.includes(".."), "Invalid object cursor")
-    const file = await bindings.LANDING?.get(source.prefix + path)
-    check(file && file.size <= 2 * 1024 * 1024, "Missing or oversized source object", 502)
-    data = await file.json()
+    const landing = bindings.LANDING
+    if (!landing || !/^[a-zA-Z0-9_./-]+$/.test(path) || path.includes(".."))
+      return yield* Effect.fail(invalidPage())
+    const file = yield* Effect.tryPromise({
+      try: () => landing.get(source.prefix + path),
+      catch: invalidPage,
+    })
+    if (!file || file.size > 2 * 1024 * 1024) return yield* Effect.fail(invalidPage())
+    data = yield* Effect.tryPromise({ try: () => file.json(), catch: invalidPage })
   } else {
     const url = new URL(source.url)
     if (job.cursor) url.searchParams.set("cursor", job.cursor)
     if (job.since) url.searchParams.set("since", job.since)
     if (job.snapshot) url.searchParams.set("snapshot", job.snapshot)
-    data = await decode(
-      await fetch(url, {
-        signal: AbortSignal.timeout(15000),
-        redirect: "manual",
+    const text = yield* readWarehouseText(
+      url,
+      {
         headers: source.token ? { Authorization: "Bearer " + source.token } : {},
-      }),
-      2 * 1024 * 1024,
-    )
+      },
+      { bytes: 2 * 1024 * 1024 },
+    ).pipe(Effect.timeout("15 seconds"), Effect.mapError(invalidPage))
+    data = yield* Effect.try({ try: (): unknown => JSON.parse(text), catch: invalidPage })
   }
-  check(object(data) && Array.isArray(data.rows), "Invalid source page", 502)
-  if (source.profile) data.rows = data.rows.map((row) => listenerRow(source.profile!, row))
-  return data as Page
-}
-
-// Every adapter shares the same cursor and validation contract. No writes
-// occur until the full page has passed validation.
-export function extract(request: SourceRequest) {
-  return Effect.tryPromise({
-    try: () => page(request),
-    catch: () => new StudioError("Could not read an Iceberg source page", 502),
+  return yield* Effect.try({
+    try: () => {
+      check(object(data) && Array.isArray(data.rows), "Invalid source page", 502)
+      if (source.profile) data.rows = data.rows.map((row) => listenerRow(source.profile!, row))
+      return data as Page
+    },
+    catch: invalidPage,
   })
-}
+}, Effect.mapError(invalidPage))
 
 export function stage(env: string, name: string, source: Reader, job: Job, data: Page): Pending {
   const delta = data.delta ?? false
@@ -460,17 +449,30 @@ export class Lake {
       this.state.delete(pageKey(name))
     }
   }
-  private async available(env: string, epoch: number) {
-    if (this.bindings.DB) {
-      const blocked = await this.bindings.DB.prepare(
-        "SELECT 1 FROM erasures WHERE env=? AND scope='historical' AND reconciled IS NULL LIMIT 1",
-      )
-        .bind(env)
-        .first()
-      check(!blocked, "Complete external erasure before rebuilding Iceberg data", 409)
-    }
-    check(epoch === this.epoch, "Iceberg state invalidated by erasure", 409)
-  }
+  private readonly available = Effect.fn("Lake.available")(
+    { self: this },
+    function* (env: string, epoch: number) {
+      const db = this.bindings.DB
+      if (db) {
+        const blocked = yield* Effect.tryPromise({
+          try: () =>
+            db
+              .prepare(
+                "SELECT 1 FROM erasures WHERE env=? AND scope='historical' AND reconciled IS NULL LIMIT 1",
+              )
+              .bind(env)
+              .first(),
+          catch: () => new StudioError("Could not verify Iceberg availability", 503),
+        })
+        if (blocked)
+          return yield* Effect.fail(
+            new StudioError("Complete external erasure before rebuilding Iceberg data", 409),
+          )
+      }
+      if (epoch !== this.epoch)
+        return yield* Effect.fail(new StudioError("Iceberg state invalidated by erasure", 409))
+    },
+  )
   private running = new Set<string>()
   private cache = new Map<string, Result>()
   constructor(
@@ -533,118 +535,142 @@ export class Lake {
       }
     })
   }
-  async step(env: string, config: LakeConfig, name: string, manual = false, reset = false) {
-    check(Object.hasOwn(config.datasets, name), "Unknown Iceberg dataset", 404)
-    const group = groupFor(config, name)
-    const lock = group ? "listener/run" : name
-    check(!this.running.has(lock), "Iceberg sync already active", 409)
-    this.running.add(lock)
-    const epoch = this.epoch
-    const current = () => check(this.epoch === epoch, "Iceberg state invalidated by erasure", 409)
-    try {
-      await this.available(env, epoch)
-      if (group) {
-        for (const n of [...group.inputs, ...group.outputs]) {
-          if (reset) {
-            this.state.delete(jobKey(n))
-            this.state.delete(pageKey(n))
-          } else check(!this.job(n), "Restart the backfill before grouping an active source", 409)
-        }
-        const run = new ListenerRun(this.state, this.bindings, config, env, group, current)
-        const result = await run.step(manual, reset)
-        return result
-      }
-      const source = config.datasets[name],
-        old = this.read(name)
-      const stream = this.bindings.DATASETS
-      check(stream, "Missing dataset stream", 503)
-      let job = this.job(name)
-      if (reset) {
-        this.state.delete(pageKey(name))
-        this.state.delete(jobKey(name))
-        job = undefined
-      }
-      if (!job) {
-        if (
-          !manual &&
-          old &&
-          !this.stale(config, name, old) &&
-          Date.now() - old.published < source.everyMinutes * 60000
-        )
-          return "ready"
-        const heads = source.kind === "model" ? this.inputs(config, source.inputs) : {}
-        check(
-          !Object.entries(heads).some(([k, h]) => this.stale(config, k, h)),
-          "Refresh upstream datasets",
-          409,
-        )
-        const sig = signature(config, name)
-        const compatible = !reset && old?.hash === sig && (!!old.first || old.generations.length < 32)
-        const delta =
-          compatible &&
-          (source.kind !== "model" || (source.incremental === "keyed" && canIncrement(heads, old!.inputs)))
-        job = {
-          generation: nextGeneration(delta ? old : undefined),
-          previousInputs: delta && source.kind === "model" ? old!.inputs : undefined,
-          started: Date.now(),
-          hash: sig,
-          offset: 0,
-          pages: 0,
-          inputs: heads,
-          since: delta ? old!.watermark : undefined,
-        }
-        this.state.put(jobKey(name), job)
-      }
-      check(job.hash === signature(config, name), "Restart the backfill after changing a definition", 409)
-      for (let i = 0; i < 16 && !job.complete; i++) {
-        // Persist the exact payload before sending. Even a restart between
-        // send and checkpoint replays identical rows with identical ordinals.
-        let pending = this.state.get<Pending>(pageKey(name))
-        if (!pending) {
-          const data = await Effect.runPromise(extract({ env, config, source, bindings: this.bindings, job }))
-          current()
-          pending = stage(env, name, source, job, data)
-          this.state.put(pageKey(name), pending)
-        }
-        if (pending.records.length) await stream.send(pending.records)
-        current()
-        job = pending.after
-        this.state.put(jobKey(name), job)
-        this.state.delete(pageKey(name))
-      }
-      if (!job.complete) return "staging"
-      if (job.offset) {
-        const [proof] = await basin(
-          config,
-          `SELECT COUNT(DISTINCT ordinal) AS received FROM waymark.datasets
-          WHERE ${scope(env, name)} AND generation=${quote(job.generation)} AND ordinal>=0 AND ordinal<${job.offset}`,
-        )
-        current()
-        if (Number(proof?.received) !== job.offset) return "verifying"
-      }
-      const entries = Object.entries(job.inputs)
-      const published: Head = {
-        ...chain(old, job),
-        mode: job.delta ? "incremental" : "full",
-        rowsPublished: job.offset,
-        watermark: job.snapshot!,
-        at: Math.min(job.started, ...entries.map(([, h]) => h.at)),
-        published: Date.now(),
-        hash: job.hash,
-        inputs: Object.fromEntries(entries.map(([k, h]) => [k, last(h)])),
-      }
-      this.state.put(headKey(name), published)
+  private begin(config: LakeConfig, name: string, manual: boolean, reset: boolean) {
+    const source = config.datasets[name],
+      old = this.read(name)
+    const stream = this.bindings.DATASETS
+    check(stream, "Missing dataset stream", 503)
+    let job = this.job(name)
+    if (reset) {
+      this.state.delete(pageKey(name))
       this.state.delete(jobKey(name))
-      return this.stale(config, name, published) ? "stale" : "ready"
-    } catch (e) {
-      const j = this.job(name)
-      if (j) this.state.put(jobKey(name), { ...j, error: true })
-      if (e instanceof StudioError) throw e
-      throw new StudioError("Iceberg refresh failed. Last verified generation retained.", 502)
-    } finally {
-      this.running.delete(lock)
+      job = undefined
     }
+    if (!job) {
+      if (
+        !manual &&
+        old &&
+        !this.stale(config, name, old) &&
+        Date.now() - old.published < source.everyMinutes * 60000
+      )
+        return
+      const heads = source.kind === "model" ? this.inputs(config, source.inputs) : {}
+      check(
+        !Object.entries(heads).some(([k, h]) => this.stale(config, k, h)),
+        "Refresh upstream datasets",
+        409,
+      )
+      const sig = signature(config, name)
+      const compatible = !reset && old?.hash === sig && (!!old.first || old.generations.length < 32)
+      const delta =
+        compatible &&
+        (source.kind !== "model" || (source.incremental === "keyed" && canIncrement(heads, old!.inputs)))
+      job = {
+        generation: nextGeneration(delta ? old : undefined),
+        previousInputs: delta && source.kind === "model" ? old!.inputs : undefined,
+        started: Date.now(),
+        hash: sig,
+        offset: 0,
+        pages: 0,
+        inputs: heads,
+        since: delta ? old!.watermark : undefined,
+      }
+      this.state.put(jobKey(name), job)
+    }
+    check(job.hash === signature(config, name), "Restart the backfill after changing a definition", 409)
+    return { stream, source, old, job }
   }
+  readonly step = Effect.fn("Lake.step")(
+    { self: this },
+    function* (env: string, config: LakeConfig, name: string, manual = false, reset = false) {
+      if (!Object.hasOwn(config.datasets, name))
+        return yield* Effect.fail(new StudioError("Unknown Iceberg dataset", 404))
+      const group = groupFor(config, name)
+      const lock = group ? "listener/run" : name
+      return yield* Effect.acquireUseRelease(
+        lakeOperation(() => {
+          check(!this.running.has(lock), "Iceberg sync already active", 409)
+          this.running.add(lock)
+          return this.epoch
+        }),
+        (epoch) =>
+          Effect.gen({ self: this }, function* () {
+            const current = () => this.epoch === epoch
+            const verifyEpoch = lakeOperation(() =>
+              check(current(), "Iceberg state invalidated by erasure", 409),
+            )
+            yield* this.available(env, epoch)
+            if (group) {
+              for (const n of [...group.inputs, ...group.outputs]) {
+                if (reset) {
+                  this.state.delete(jobKey(n))
+                  this.state.delete(pageKey(n))
+                } else if (this.job(n))
+                  return yield* Effect.fail(
+                    new StudioError("Restart the backfill before grouping an active source", 409),
+                  )
+              }
+              const run = new ListenerRun(this.state, this.bindings, config, env, group, current)
+              return yield* run.step(manual, reset)
+            }
+            const active = yield* lakeOperation(() => this.begin(config, name, manual, reset))
+            if (!active) return "ready"
+            const { stream, source, old } = active
+            let job = active.job
+            for (let i = 0; i < 16 && !job.complete; i++) {
+              // Persist the exact payload before sending. Even a restart between
+              // send and checkpoint replays identical rows with identical ordinals.
+              let pending = this.state.get<Pending>(pageKey(name))
+              if (!pending) {
+                const data = yield* extract({ env, config, source, bindings: this.bindings, job })
+                yield* verifyEpoch
+                pending = yield* lakeOperation(() => stage(env, name, source, job, data))
+                this.state.put(pageKey(name), pending)
+              }
+              const records = pending.records
+              if (records.length)
+                yield* Effect.tryPromise({ try: () => stream.send(records), catch: unavailable })
+              yield* verifyEpoch
+              job = pending.after
+              this.state.put(jobKey(name), job)
+              this.state.delete(pageKey(name))
+            }
+            if (!job.complete) return "staging"
+            if (job.offset) {
+              const [proof] = yield* basin(
+                config,
+                `SELECT COUNT(DISTINCT ordinal) AS received FROM waymark.datasets
+          WHERE ${scope(env, name)} AND generation=${quote(job.generation)} AND ordinal>=0 AND ordinal<${job.offset}`,
+              )
+              yield* verifyEpoch
+              if (Number(proof?.received) !== job.offset) return "verifying"
+            }
+            const entries = Object.entries(job.inputs)
+            const published: Head = {
+              ...chain(old, job),
+              mode: job.delta ? "incremental" : "full",
+              rowsPublished: job.offset,
+              watermark: job.snapshot!,
+              at: Math.min(job.started, ...entries.map(([, h]) => h.at)),
+              published: Date.now(),
+              hash: job.hash,
+              inputs: Object.fromEntries(entries.map(([k, h]) => [k, last(h)])),
+            }
+            this.state.put(headKey(name), published)
+            this.state.delete(jobKey(name))
+            return this.stale(config, name, published) ? "stale" : "ready"
+          }).pipe(
+            Effect.onError(() =>
+              Effect.sync(() => {
+                const j = this.job(name)
+                if (j && this.epoch === epoch) this.state.put(jobKey(name), { ...j, error: true })
+              }),
+            ),
+          ),
+        () => Effect.sync(() => this.running.delete(lock)),
+      )
+    },
+  )
   pin(config: LakeConfig | undefined, spec: QuerySpec) {
     return this.prepare(config, spec).pin
   }
@@ -691,92 +717,101 @@ export class Lake {
       tables: new Set<string>(),
     }
   }
-  async query(
-    env: string,
-    config: LakeConfig,
-    spec: QuerySpec,
-    version: number,
-    values: Values,
-    savedPin: string | undefined,
-    refresh: boolean,
-  ): Promise<Result> {
-    const { pin, plan, datasets, tables } = this.prepare(config, spec)
-    check(!version || savedPin === pin, "Basin query definition changed. Publish a new version.", 409)
-    const epoch = this.epoch
-    await this.available(env, epoch)
-    validateValues(spec.params, values)
-    const heads = this.inputs(
-      config,
-      datasets.map(([name]) => name),
-    )
-    const streams = ingestionRelations(env, tables)
-    const status = () =>
-      Object.entries(heads).some(
-        ([n, h]) =>
-          !!this.job(n) ||
-          !!(groupFor(config, n) && listenerState.info(this.state, n)) ||
-          this.stale(config, n, h) ||
-          last(this.read(n)!) !== last(h),
+  readonly query = Effect.fn("Lake.query")(
+    { self: this },
+    function* (
+      env: string,
+      config: LakeConfig,
+      spec: QuerySpec,
+      version: number,
+      values: Values,
+      savedPin: string | undefined,
+      refresh: boolean,
+    ) {
+      const { pin, plan, datasets, tables } = yield* lakeOperation(() => this.prepare(config, spec))
+      if (version && savedPin !== pin)
+        return yield* Effect.fail(
+          new StudioError("Basin query definition changed. Publish a new version.", 409),
+        )
+      const epoch = this.epoch
+      yield* this.available(env, epoch)
+      const heads = yield* lakeOperation(() => {
+        validateValues(spec.params, values)
+        return this.inputs(
+          config,
+          datasets.map(([name]) => name),
+        )
+      })
+      const streams = ingestionRelations(env, tables)
+      const status = () =>
+        Object.entries(heads).some(
+          ([n, h]) =>
+            !!this.job(n) ||
+            !!(groupFor(config, n) && listenerState.info(this.state, n)) ||
+            this.stale(config, n, h) ||
+            last(this.read(n)!) !== last(h),
+        )
+      // Verified datasets have watermarks. Independent ingestion sinks have no
+      // shared cutoff, so never report a synthetic freshness date for them.
+      const key = hash([env, version, pin, Object.entries(heads).map(([n, h]) => [n, last(h)]), values])
+      const dataAt = streams.length ? 0 : Math.min(...Object.values(heads).map((h) => h.at))
+      const cached = this.cache.get(key)
+      if (!refresh && cached && Date.now() - cached.executedAt < spec.ttlSeconds * 1000)
+        return { ...cached, dataAt, cached: true, stale: status() }
+      let index = 0
+      const sql = yield* lakeOperation(() =>
+        plan.text.replace(/\?/g, () => {
+          const part = plan.args[index++]
+          const v = typeof part === "string" ? values[part] : part.literal
+          if (typeof v !== "string") return String(v)
+          check(!/[\\\0]/.test(v), "Backslashes and NUL are not supported in Basin parameters")
+          return quote(v)
+        }),
       )
-    // Verified datasets have watermarks. Independent ingestion sinks have no
-    // shared cutoff, so never report a synthetic freshness date for them.
-    const key = hash([env, version, pin, Object.entries(heads).map(([n, h]) => [n, last(h)]), values])
-    const dataAt = streams.length ? 0 : Math.min(...Object.values(heads).map((h) => h.at))
-    const cached = this.cache.get(key)
-    if (!refresh && cached && Date.now() - cached.executedAt < spec.ttlSeconds * 1000)
-      return { ...cached, dataAt, cached: true, stale: status() }
-    let index = 0
-    const sql = plan.text.replace(/\?/g, () => {
-      const part = plan.args[index++]
-      const v = typeof part === "string" ? values[part] : part.literal
-      if (typeof v !== "string") return String(v)
-      check(!/[\\\0]/.test(v), "Backslashes and NUL are not supported in Basin parameters")
-      return quote(v)
-    })
-    const relations = [
-      ...streams,
-      ...datasets.map(([key, alias]) =>
-        relation(env, key, config.datasets[key], heads[key], undefined, alias),
-      ),
-    ]
-    // Limit output only. Applying a row or time cap to a source changes counts.
-    const statement = "WITH " + relations.join(", ") + " SELECT * FROM (" + sql + ") AS report LIMIT 1001"
-    const rows = await basin(config, statement).catch((error) => {
-      if (error instanceof StudioError) throw error
-      throw new StudioError("Basin SQL request failed. Check the warehouse connection and retry.", 502)
-    })
-    await this.available(env, epoch)
-    // Studio cells use the same 1/0 representation as the local boolean fields.
-    for (const row of rows) {
-      check(object(row), "Invalid Basin result row", 502)
-      for (const [k, v] of Object.entries(row)) if (typeof v === "boolean") row[k] = Number(v)
-    }
-    const columns = rows.length ? Object.keys(rows[0]) : spec.membershipReport ? ["user_id"] : []
-    check(
-      columns.length <= 64 &&
-        rows.every(
-          (r) =>
-            object(r) &&
-            Object.values(r).every((v) => v === null || typeof v === "string" || Number.isFinite(v)),
+      const relations = [
+        ...streams,
+        ...datasets.map(([key, alias]) =>
+          relation(env, key, config.datasets[key], heads[key], undefined, alias),
         ),
-      "Basin queries must return scalar rows",
-    )
-    check(byteLength(JSON.stringify(rows)) <= 512 * 1024, "Return fewer columns or rows", 413)
-    const result = {
-      engine: spec.engine,
-      columns,
-      rows: rows.slice(0, 1000),
-      truncated: rows.length > 1000,
-      cached: false,
-      version: version || undefined,
-      executedAt: Date.now(),
-      stale: status(),
-      dataAt,
-    }
-    if (version && spec.ttlSeconds) {
-      if (this.cache.size >= 24) this.cache.delete(this.cache.keys().next().value!)
-      this.cache.set(key, result)
-    }
-    return result
-  }
+      ]
+      // Limit output only. Applying a row or time cap to a source changes counts.
+      const statement = "WITH " + relations.join(", ") + " SELECT * FROM (" + sql + ") AS report LIMIT 1001"
+      const rows = yield* basin(config, statement)
+      yield* this.available(env, epoch)
+      return yield* lakeOperation(() => {
+        // Studio cells use the same 1/0 representation as the local boolean fields.
+        for (const row of rows) {
+          check(object(row), "Invalid Basin result row", 502)
+          for (const [k, v] of Object.entries(row)) if (typeof v === "boolean") row[k] = Number(v)
+        }
+        const columns = rows.length ? Object.keys(rows[0]) : spec.membershipReport ? ["user_id"] : []
+        check(
+          columns.length <= 64 &&
+            rows.every(
+              (r) =>
+                object(r) &&
+                Object.values(r).every((v) => v === null || typeof v === "string" || Number.isFinite(v)),
+            ),
+          "Basin queries must return scalar rows",
+        )
+        check(byteLength(JSON.stringify(rows)) <= 512 * 1024, "Return fewer columns or rows", 413)
+        const result = {
+          engine: spec.engine,
+          columns,
+          rows: rows.slice(0, 1000),
+          truncated: rows.length > 1000,
+          cached: false,
+          version: version || undefined,
+          executedAt: Date.now(),
+          stale: status(),
+          dataAt,
+        }
+        if (version && spec.ttlSeconds) {
+          if (this.cache.size >= 24) this.cache.delete(this.cache.keys().next().value!)
+          this.cache.set(key, result)
+        }
+        return result
+      })
+    },
+  )
 }

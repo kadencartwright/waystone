@@ -119,17 +119,21 @@ function sampleKey(env: Env, name: string) {
     ["encrypt", "decrypt"],
   )
 }
-async function seal(env: Env, name: string, subject: string, context: Context) {
+const seal = Effect.fn("Audience.seal")(function* (
+  env: Env,
+  name: string,
+  subject: string,
+  context: Context,
+) {
   const plaintext = encoder.encode(JSON.stringify(context))
   if (plaintext.length > 8192) return null
   const iv = crypto.getRandomValues(new Uint8Array(12))
-  const data = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv, additionalData: encoder.encode(subject) },
-    await sampleKey(env, name),
-    plaintext,
+  const key = yield* dbCall(() => sampleKey(env, name))
+  const data = yield* dbCall(() =>
+    crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: encoder.encode(subject) }, key, plaintext),
   )
   return btoa(String.fromCharCode(...iv, ...new Uint8Array(data)))
-}
+})
 
 export function prepareProfile(env: Env, name: string, context: Context, event: Event) {
   const changes = profileUpdates(context, event.properties)
@@ -216,7 +220,7 @@ export const observeStatements = (
         statements.push(applyProfile(db, "SELECT ? AS env, ? AS profile, 1 AS seq").bind(name, profile))
     }
     if (sample && at + SAMPLE_TTL > now) {
-      const encrypted = yield* dbCall(() => seal(env, name, subject, sampledContext(context, identify)))
+      const encrypted = yield* seal(env, name, subject, sampledContext(context, identify))
       if (encrypted)
         statements.push(
           db
@@ -277,30 +281,50 @@ export const enrich = (env: Env, name: string, context: Context) =>
   })
 
 type Sample = Projection & { encrypted: string; subject: string }
-export async function readSample(env: Env, name: string, now: number, limit: number, ref?: string) {
-  const rows = await env.DB.prepare(
-    `SELECT s.subject,s.encrypted,${projection}
+export const readSample = Effect.fn("Audience.readSample")(function* (
+  env: Env,
+  name: string,
+  now: number,
+  limit: number,
+  ref?: string,
+) {
+  const rows = yield* dbCall(() =>
+    env.DB.prepare(
+      `SELECT s.subject,s.encrypted,${projection}
       FROM audience_samples s WHERE s.env=?2 AND s.expires_at>?1
       AND (?3 IS NULL OR EXISTS (
         SELECT 1 FROM audience_members m WHERE m.env=s.env AND m.ref=?3 AND m.subject=s.subject AND m.expires_at>?1
       )) ORDER BY s.subject LIMIT ?4`,
+    )
+      .bind(now, name, ref ?? null, limit)
+      .all<Sample>(),
   )
-    .bind(now, name, ref ?? null, limit)
-    .all<Sample>()
-  const key = await sampleKey(env, name)
-  return Promise.all(
-    rows.results.map(async (row) => {
-      const bytes = Uint8Array.from(atob(row.encrypted), (x) => x.charCodeAt(0))
-      const plain = await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: encoder.encode(row.subject) },
-        key,
-        bytes.slice(12),
-      )
-      const context = hydrate(JSON.parse(new TextDecoder().decode(plain)), row)
-      return { subject: row.subject, context }
-    }),
+  const key = yield* dbCall(() => sampleKey(env, name))
+  const unavailable = () => fault(503, "Storage unavailable")
+  return yield* Effect.forEach(
+    rows.results,
+    (row) =>
+      Effect.gen(function* () {
+        const bytes = yield* Effect.try({
+          try: () => Uint8Array.from(atob(row.encrypted), (x) => x.charCodeAt(0)),
+          catch: unavailable,
+        })
+        const plain = yield* dbCall(() =>
+          crypto.subtle.decrypt(
+            { name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: encoder.encode(row.subject) },
+            key,
+            bytes.slice(12),
+          ),
+        )
+        const context = yield* Effect.try({
+          try: () => hydrate(JSON.parse(new TextDecoder().decode(plain)), row),
+          catch: unavailable,
+        })
+        return { subject: row.subject, context }
+      }),
+    { concurrency: 8 },
   )
-}
+})
 
 export function purgeAudiences(env: Env) {
   const now = Date.now()

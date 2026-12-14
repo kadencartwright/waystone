@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect"
 import { afterAll, beforeAll, expect, it } from "vitest"
 import { Response } from "miniflare"
 import { local } from "../scripts/local.ts"
@@ -185,7 +186,7 @@ it("runs schedules through Worker cron, signs stable retries, limits access and 
   await Promise.all([run(), run()])
   expect(sends).toHaveLength(1)
   const sent = sends[0]
-  expect(sent.sig).toBe("v1=" + (await signature(secret, sent.stamp + "." + sent.body)))
+  expect(sent.sig).toBe("v1=" + (await Effect.runPromise(signature(secret, sent.stamp + "." + sent.body))))
   expect(JSON.parse(sent.body)).toMatchObject({
     id: sent.id,
     type: "dashboard.summary",

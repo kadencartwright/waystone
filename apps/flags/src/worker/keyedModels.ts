@@ -1,4 +1,6 @@
-import { check, sqlPlan } from "./studioSql.js"
+import * as Effect from "effect/Effect"
+import type { BasinSql } from "./basinSql.js"
+import { check, sqlPlan, StudioError } from "./studioSql.js"
 import {
   basin,
   quote,
@@ -6,8 +8,8 @@ import {
   scope,
   validKey,
   type Head,
-  type LakeConfig,
   type Page,
+  type LakeConfig,
   type Reader,
   type SourceRequest,
 } from "./lake.js"
@@ -103,16 +105,21 @@ export function canIncrement(inputs: Record<string, Head>, prev: Record<string, 
   )
 }
 
-export async function keyedPage({ env, config, source, job }: SourceRequest): Promise<Page> {
+export const keyedPage = Effect.fn("Lake.keyedPage")(function* ({
+  env,
+  config,
+  source,
+  job,
+}: SourceRequest): Effect.fn.Return<Page, StudioError, BasinSql> {
   const prev = job.previousInputs
-  check(
+  if (!(
     source.kind === "model" &&
-      source.incremental === "keyed" &&
-      job.since &&
-      prev &&
-      canIncrement(job.inputs, prev),
-    invalid,
-  )
+    source.incremental === "keyed" &&
+    job.since &&
+    prev &&
+    canIncrement(job.inputs, prev)
+  ))
+    return yield* Effect.fail(new StudioError(invalid))
   const changes: string[] = []
   for (const name of source.inputs) {
     const chain = job.inputs[name].generations
@@ -126,27 +133,24 @@ export async function keyedPage({ env, config, source, job }: SourceRequest): Pr
   // another row, so always reevaluate all inputs at the pinned generations.
   const size = source.pageSize ?? 1000
   const cursor = job.cursor ? " AND row_key>" + quote(job.cursor) : ""
-  const dirty = await basin(
+  const dirty = yield* basin(
     config,
     `SELECT DISTINCT row_key FROM waymark.datasets
     WHERE (${changes.join(" OR ")})${cursor} ORDER BY row_key LIMIT ${size + 1}`,
   )
   if (!dirty.length) return { ...delta, rows: [] }
   let previous = job.cursor
-  const keys = dirty
-    .map(({ row_key }) => {
-      check(
-        validKey(row_key) && !row_key.includes("\\") && (!previous || previous < row_key),
-        "Changed keys must be unique and ordered",
-      )
-      previous = row_key
-      return row_key
-    })
-    .slice(0, size)
+  const keys: string[] = []
+  for (const { row_key } of dirty) {
+    if (!validKey(row_key) || row_key.includes("\\") || (previous && previous >= row_key))
+      return yield* Effect.fail(new StudioError("Changed keys must be unique and ordered"))
+    previous = row_key
+    if (keys.length < size) keys.push(row_key)
+  }
   const inputs = source.inputs.map((name) =>
     relation(env, name, config.datasets[name], job.inputs[name], keys),
   )
-  const rows = await basin(
+  const rows = yield* basin(
     config,
     `WITH ${inputs.join(",")}
     SELECT * FROM (${source.sql}) AS model ORDER BY "${source.key}" LIMIT ${keys.length + 1}`,
@@ -154,7 +158,8 @@ export async function keyedPage({ env, config, source, job }: SourceRequest): Pr
   const missing = new Set(keys)
   for (const row of rows) {
     const key = row[source.key]
-    check(typeof key === "string" && missing.delete(key), "Expected at most one result per changed key")
+    if (typeof key !== "string" || !missing.delete(key))
+      return yield* Effect.fail(new StudioError("Expected at most one result per changed key"))
   }
   return { ...delta, rows, deleted: [...missing], next: dirty.length > size ? keys.at(-1) : null }
-}
+})

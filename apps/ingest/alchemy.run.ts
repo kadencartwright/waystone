@@ -1,3 +1,4 @@
+import { deploymentState } from "../../packages/infra/state.ts";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { Stack } from "alchemy";
 import { Config, Effect, Redacted } from "effect";
@@ -8,7 +9,7 @@ export default Stack(
   "WaystoneIngest",
   {
     providers: Cloudflare.providers(),
-    state: Cloudflare.state({
+    state: deploymentState({
       workerName: "waystone-ingest-alchemy-state",
     }),
   },

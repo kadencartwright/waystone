@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { deflateSync, gzipSync } from "node:zlib";
-import { Effect } from "effect";
-import { decode } from "../src/decode.ts";
+import { Cause, Effect, Exit } from "effect";
+import { decode, read } from "../src/decode.ts";
 
 const now = Date.parse("2026-03-20T03:00:00Z");
 const event = { event: "Played", distinct_id: "user-6" };
@@ -434,4 +434,73 @@ test("v1 rejects the entire request on missing or invalid UUID or mixed project 
     assert.equal(error.status, 400);
     assert.doesNotMatch(error.message, /sensitive/);
   }
+});
+
+test("interrupting an in-flight body read cancels the source and releases the lock", async () => {
+  let started!: () => void;
+  const reading = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let cancelled = 0;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull() {
+        started();
+      },
+      cancel() {
+        cancelled++;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const controller = new AbortController();
+  const result = Effect.runPromiseExit(read(body), {
+    signal: controller.signal,
+  });
+  await reading;
+  assert.equal(body.locked, true);
+  controller.abort();
+  const exit = await result;
+  assert.ok(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause));
+  assert.equal(cancelled, 1);
+  assert.equal(body.locked, false);
+});
+
+test("both advertised and streamed size limits release the reader even when upstream cancellation fails", async () => {
+  const large = 1024 * 1024 + 1;
+  for (const length of [0, large]) {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          controller.enqueue(new Uint8Array(large));
+        },
+        cancel() {
+          cancelled = true;
+          throw new Error("sensitive stream details");
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const failure = await Effect.runPromise(
+      Effect.flip(read(body, { declaredLength: length })),
+    );
+    assert.equal(failure.status, 413);
+    assert.equal(failure.message, "Request exceeds 1 MiB");
+    assert.equal(cancelled, true);
+    assert.equal(body.locked, false);
+  }
+});
+
+test("a failed stream exposes a typed error without leaking upstream diagnostics", async () => {
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.error(new Error("sensitive stream details"));
+    },
+  });
+  const error = await Effect.runPromise(Effect.flip(read(body)));
+  assert.equal(error._tag, "DecodeError");
+  assert.equal(error.status, 400);
+  assert.equal(error.message, "Invalid capture payload");
+  assert.equal(body.locked, false);
 });
