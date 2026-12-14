@@ -295,6 +295,10 @@ export class DashboardStore {
     return { ok: true, version }
   }
   save(d: Dashboard, expected: number, actor?: Actor, remote: RemoteSpecs = {}) {
+    const { board, current } = this.prepare(d, expected, actor, remote)
+    return this.commit(board, current, actor)
+  }
+  prepare(d: Dashboard, expected: number, actor?: Actor, remote: RemoteSpecs = {}) {
     check(object(d), "Provide a dashboard")
     identifier(d.name)
     const stored = this.kv.get<Board>(head(d.name))
@@ -407,6 +411,6 @@ export class DashboardStore {
       return tile
     })
     unique(board.tiles.map((t) => t.id!))
-    return this.commit(board, current, actor)
+    return { board, current }
   }
 }

@@ -21,12 +21,24 @@ ORDER BY user_id
 In **Studio → Insights**, select `events` or a local table or model with `event`, `user_id`, `timestamp` in milliseconds and JSON `properties`. Choose 1–90 calendar days, optionally pin the cutoff with **Through (UTC)** and choose daily or Sunday-start weekly buckets. Group by up to two top-level properties. Match all or any of five property filters. Dashboard filters apply in addition to this group.
 
 - **Trend** compares up to six events. For example, set A to visits and B to signups, then enter `100 * B / A` to compare their counts. A zero denominator leaves a gap. **Previous period** aligns the preceding calendar dates with the selected dates. Check source retention before comparing long windows.
-- **Funnel** follows each person from their first entry through two to five ordered steps within one conversion window. Compare counts, conversion from entry, losses before each step or final conversion by entry date. **Retention** shows exact-period return rates as a curve or cohort grid. Unfinished periods stay out of the denominator.
-- **Paths** counts consecutive transitions among selected events per person across the window, including across sessions. **Stickiness** counts active periods per person. **Lifecycle** classifies new, returning, resurrected and dormant people using available source history. Expired history can make a returning person appear new.
+- **Funnel** follows each person from their first entry through two to five ordered steps within one conversion window. Compare counts, conversion from entry, losses before each step or final conversion by entry date. **Retention** shows return rates as a curve or cohort grid. Choose exact-period returns or count returns on or after each period. A person counts at most once per period. Unfinished periods are excluded.
+- **Paths** counts consecutive transitions among selected events per person. When the source has a `session_id`, choose whether to connect events across sessions or only within the same recorded session. The latter excludes events without a session ID. **Stickiness** counts active periods per person. **Lifecycle** classifies new, returning, resurrected and dormant people using available source history. Expired history can make a returning person appear new.
 
 Choose **Preview** and switch displays or units without rerunning the query. Percent formatting expects 25 for 25%. Durations use seconds. Cumulative lines sum the displayed buckets, so repeat visitors can count more than once. Charts fall back to tables for ambiguous data, more than 366 labels or more than 24 series (120 for heatmaps). Check for truncation at 1,000 rows, particularly on cohort grids.
 
 On local dashboard insights, admins can select a point or open **View data → People** to inspect contributing IDs. Formula and cumulative charts have no point-level people list. Anonymous events can contribute to event counts without supplying an ID.
+
+## Build and share a dashboard
+
+Add a saved report to an existing board or create a new one in **Studio → Dashboards**. Drag tiles or use their move controls. Resize on the 12-column grid, group tiles into sections or tabs, and add Markdown notes, HTTPS images or an experiment activity table. The activity table summarizes facts. Use the experiment report for authoritative inference.
+
+A board can have 100 tiles within the Studio request limit. Large boards defer offscreen work. Expand the sections you want and choose **Load all** before exporting a large view. CSV downloads the returned rows. PNG captures the current layout and may omit external images whose hosts block cross-origin access. Print uses the browser's print or PDF settings.
+
+- **Controls** apply dates and intervals to visual reports. Admins can select property filters, breakdowns and a pinned local metric membership cohort. Tile overrides win. SQL and registered Basin reports show skipped visual controls. Use typed variable bindings for these queries. A choice can map to different values for different parameters, as in [Series Analytics](examples.md#series-analytics).
+- **Access** defaults to team visibility for newly authored boards. A private board is visible to admins and invited viewers or layout editors. Editors can arrange or remove existing tiles and edit notes. They cannot replace queries, change bindings or grant access. Deployment owners alone can combine reports across environments. Those boards are excluded from external sharing and delivery.
+- **Reuse** a template or duplicate a dashboard to create an independent private copy. Saving creates a new revision. Restoring a layout keeps current access and creates another revision. Prior layouts refer to pinned query definitions and run against available data. Archive single boards or a selection to remove them from active use.
+- **External links** show the current saved view to anyone with the link and optional password. Set an expiry when appropriate. The link token stays in the browser fragment and is sent as a bearer credential to the shared reader. Sharing exposes the complete saved results, including any identifiers. Editing, archiving, revoking or replacing the link invalidates it. Already downloaded data remains with recipients.
+- **Automation** uses [scheduled summaries and alerts](dashboard-delivery.md) and [reviewed MCP writes](mcp.md). Schedules pin revisions. Check your delivery settings after each edit.
 
 ## Shared metrics
 
@@ -47,7 +59,7 @@ The [server SDK](../apps/flags/src/core/metrics.ts) exposes `metricQueries({key,
 
 ## Access and API
 
-Authenticate with a bearer credential over HTTPS. The environment path selects a separate analytics database. Owners and admins can inspect tables, write SQL, manage sources by name, publish dashboards and create endpoints. Other team members can see the current dashboard definitions and run their fixed tiles. They cannot select arbitrary input values or read the underlying SQL. Review every tile's output before publishing it to the team.
+Authenticate with a bearer credential over HTTPS. The environment path selects a separate analytics database. Owners and admins can inspect tables, write SQL, manage sources by name, publish dashboards and create endpoints. Other team members can see permitted dashboards, adjust dates and choose enumerated options. SQL, fixed input values and option mappings remain server-side. Review every tile's output before publishing it to the team.
 
 | Request | Purpose |
 | --- | --- |

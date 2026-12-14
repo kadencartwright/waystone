@@ -134,7 +134,28 @@ export type StudioWrite =
   | { op: "model"; name: string; sql: string; everyMinutes: number; expected: number }
   | { op: "save"; query: QuerySpec; expected: number }
   | { op: "dashboard"; dashboard: Dashboard; expected: number }
+export type StudioChange = Extract<StudioWrite, { op: "save" | "dashboard" }>
+export type StudioReview = {
+  id: string
+  digest: string
+  author: string
+  createdAt: number
+  expiresAt: number
+  state: "pending" | "approved" | "rejected" | "applied" | "expired"
+  canReview: boolean
+  reviewer?: string
+  version?: number
+  change: StudioChange
+  before?: Dashboard | QuerySpec
+}
+export type ReviewAction =
+  | { op: "studioPropose"; change: StudioChange }
+  | { op: "studioReviews" }
+  | { op: "studioReview"; id: string; digest: string; approve: boolean }
+  | { op: "studioProposal"; id: string }
+  | { op: "studioApply"; id: string; digest: string; idempotencyKey: string }
 export type StudioAction =
+  | ReviewAction
   | StudioWrite
   | { op: "key" | "metric" | "revoke"; name: string; version: number }
   | { op: "syncLake"; name: string; reset?: boolean }

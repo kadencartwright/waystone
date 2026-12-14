@@ -1,3 +1,4 @@
+import { StudioReviews } from "./studio-reviews"
 import { useEffect, useState } from "react"
 import { ChartNoAxesCombined, Database, LayoutDashboard, RefreshCw, SquareTerminal } from "lucide-react"
 import type { Config } from "../core/types"
@@ -94,6 +95,7 @@ export function Studio({
           ))}
         </div>
       )}
+      {admin && tab === "Dashboards" && <StudioReviews session={session} reload={reload} />}
       {notice && <Alert success>{notice}</Alert>}
       {(tab === "Dashboards" || !admin) && (
         <Dashboards

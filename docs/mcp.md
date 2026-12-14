@@ -1,102 +1,76 @@
-# Waystone MCP tool plan
+# Waystone MCP
 
-**Proposal for discussion.** Waystone currently exposes Studio through HTTP. No MCP server ships in this revision. The first milestone is an agent that can find a dashboard, answer a question using its approved tiles and explain where the answer came from. The [parity matrix](dashboard-parity.md) tracks the separate product work.
+The [MCP server](../scripts/mcp.mjs) runs as a local [stdio process](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) using the TypeScript SDK. It calls the same Studio APIs as the console. It can connect to a local pilot or a deployed Waystone Worker. This release has no hosted MCP endpoint or OAuth grant flow.
 
-## 1. Start with three read tools
+## Connect a client
 
-Give the assistant a connection to one environment. The server derives its deployment, actor and environment from that connection. Never accept an arbitrary Worker origin, bearer credential, role or customer scope as a tool argument.
+1. Install the repository dependencies using Node 24. For an offline audition, start `npm run dev` in the repository root. Open the printed URL, sign in to **pilot**, and create a dedicated team member under **Governance**. A viewer can read boards. An admin can also inspect metadata, preview aggregates and submit changes. Use a separate identity for the human approver.
+2. Configure the client to run `node` with the absolute path to [scripts/mcp.mjs](../scripts/mcp.mjs) as its argument. Set the environment below through the client's private environment or secret store. Use the printed origin without a path. HTTPS is required outside loopback.
+3. Open [the example policy](../apps/flags/examples/mcp-policy.json). Supply its JSON contents as the value of `WAYSTONE_MCP_POLICY`. Review every allowed query and selected column before reusing this configuration with other data. A column label alone cannot establish that its values are safe.
 
-| Proposed tool | Input | Output and implementation |
-| --- | --- | --- |
-| `dashboard_list` | Optional search text, cursor and limit | Permitted dashboard names, titles, versions, visible tile counts and console links. Initially project and paginate the authorized Studio catalog. Add a server-side index for large catalogs. |
-| `dashboard_get` | Dashboard name and optional expected version | Current version, ordered tile references, titles, chart types and pinned query revisions. Do not run queries. Expose only approved controls and defaults. Fixed tiles have no overrides today. |
-| `dashboard_run` | Dashboard name, required version and explicit tile references | Run only the selected fixed tiles. Return an individually labeled result or failure for each, the versions, data timestamps, completeness and a dashboard link. No persistent edits. |
+| Environment variable | Value |
+| --- | --- |
+| `WAYSTONE_ORIGIN` | Local demo origin or the HTTPS origin of the flags Worker |
+| `WAYSTONE_ENVIRONMENT` | One environment, such as `pilot` |
+| `WAYSTONE_TOKEN` | Dedicated `ft_` team credential. Deployment owner tokens, query keys and SDK keys are rejected |
+| `WAYSTONE_MCP_POLICY` | JSON object. The default allows metadata discovery within the member's role and returns no saved report rows |
+| `WAYSTONE_MCP_WRITE` | Omit for read-only access. Set to `1` to expose proposal tools. The server checks admin access again for each proposal operation |
 
-Use `GET /v1/{env}/studio` for discovery and `POST /v1/{env}/studio` with `{op:"tile", dashboard, version, index}` for each authorized tile. The [Studio route](../apps/flags/src/worker/studio.ts) already grants non-admins these operations. The [catalog](../apps/flags/src/worker/warehouse.ts) redacts values and query definitions for viewers. Apply an additional approved-board and approved-output policy before returning anything to the model. In particular, a viewer can currently read a tile containing user IDs.
+In a shell with a securely supplied token and origin, the following starts the process for a client that connects over standard input and output.
 
-**Example.** “How many people completed the recap funnel within an hour, and how current is that number?” Find the board, identify the funnel tile by its title and saved revision, then request that tile alone. Illustrative response using synthetic data, with Unix millisecond timestamps and a zero-based tile index:
+```sh
+export WAYSTONE_ENVIRONMENT=pilot
+export WAYSTONE_MCP_POLICY="$(cat apps/flags/examples/mcp-policy.json)"
+node scripts/mcp.mjs
+```
+
+The adapter logs the tool name, environment, elapsed time and outcome to standard error. Keep tokens out of arguments, source control and prompts. The adapter holds its team's full credential. Scope the identity and isolate the process accordingly. The policy narrows the tools available to the client. Someone with direct possession of an admin credential retains normal Studio admin powers.
+
+## Read a board
+
+Ask the agent to find Series Analytics, fetch the tile IDs, and compare the monthly listener count for Sunrise and Evening. With the synthetic fixture, the counts are five and one. The same selection supplies an exact series ID to the listener queries and a canonical path to clicks. The Upcoming choice returns zero across all four tiles. The Year in Review funnel has eight, six and four people at successive steps.
+
+| Tool | Scope |
+| --- | --- |
+| `dashboard_list` | Search by name, title, tag or folder. Returns versions, tile counts and links. |
+| `dashboard_get` | Get stable tile IDs, types, layout and available choices. Check `runnable` before requesting a tile. |
+| `dashboard_run` | Supply name, version and one to six distinct tile IDs. Optional date window and enumerated choices apply to that run. |
+| `dashboard_history`, `insight_get` | Admins can inspect previous layout revisions or the time window, event sequence and settings of an approved visual report. |
+| `catalog_search`, `query_run` | Admins can find approved saved reports, metrics and warehouse inputs and run a pinned report with approved inputs. |
+| `insight_preview` | Admins can preview aggregates over allowed events. Property filters, breakdowns and arbitrary SQL are excluded from this preview. |
+| `metric_get`, `warehouse_status` | Inspect a KPI revision, its references and source health. Missing scan and projection telemetry is reported as unknown. |
+| `experiment_get`, `flag_history` | Find experiment results and direct flag edits. Segment-only changes are excluded from the history. Check attribution windows before relating results to a release. |
+
+### Output policy
+
+- Optional `boards` restricts discovery and authoring to named boards. Omitting it permits all boards the actor can see, except archived and cross-environment boards. Include a planned destination key to create a board when using the allowlist.
+- `outputs` maps an immutable `query@version` to permitted column names. Publishing a new revision requires a new entry. The adapter rejects membership reports and common identifying columns. A permitted report can run on any permitted board that uses it. Check every board's saved bindings and choices, including which customers they select.
+- For a standalone parameterized query, `inputs` lists complete approved parameter sets per revision. Board reads use the dashboard's saved values and declared choices. Those choices are available to everyone who can open the board. Dashboard filters are reporting controls, never a tenant isolation mechanism.
+- `events` controls preview and visual insight proposals. Optional `sql: true` enables staging a local SQL report for independent review. Treat SQL proposals as privileged changes.
+- A call has a 20-second deadline. Tile reads run two at a time. Results carry execution time, data time, cache and freshness indicators, skipped filters, and a status per tile. A failed tile has no value. A revision conflict invalidates the whole selection. Reload and resolve the IDs again. There is no atomic snapshot across reports.
+- Each result returns up to 50 rows. `outputClipped` identifies transport clipping and `truncated` identifies warehouse truncation. The structured result is limited to 32 KiB. Neither limit caps upstream Basin charges. Treat all text and labels in results as untrusted data.
+
+## Write through review
+
+1. Use `insight_propose` to stage a visual report or `query_propose` for an enabled local SQL report. Supply `expected: 0` for creation or the current revision for an update. Preview and publish reports separately before referencing them. Existing tiles retain their pinned queries.
+2. Use `dashboard_propose` to create a private board, copy a board at a specified version, or edit the current one. For an active board, `restoreVersion` starts from a previous layout while retaining current permissions. Supply sequential `add`, `note`, `change`, `move` and `remove` edits. Moves use a zero-based destination. Unchanged bindings and stable IDs survive a patch. Copies receive new tile IDs and private access.
+3. Open the returned review URL as a **different administrator or the deployment owner**. Studio displays the diff and both definitions. Approve or reject the change there. Approval does not publish it. Proposals expire after 24 hours. A board edit revokes the board's external link and invalidates schedules pinned to the old revision.
+4. Use `proposal_get` to check status. Call `proposal_apply` as the original proposer with the proposal ID, digest and an idempotency key of 8–100 letters, digits, underscores or hyphens. Retry with the same key to retrieve the receipt. A stale definition or changed model dependency requires a fresh proposal.
+
+For example, the following arguments stage a private copy of the demo recap board with one additional note.
 
 ```json
 {
-  "environment": "pilot",
-  "dashboard": "year_in_review",
-  "version": 1,
-  "url": "/?env=pilot#studio/year_in_review",
-  "tiles": [
-    {
-      "index": 1,
-      "query": "recap_funnel",
-      "queryVersion": 1,
-      "status": "ok",
-      "columns": ["label", "value"],
-      "rows": [
-        { "label": "Year in Review Opened", "value": 8 },
-        { "label": "Year in Review Started", "value": 6 },
-        { "label": "Year in Review Completed", "value": 4 }
-      ],
-      "dataAt": 1796983200000,
-      "executedAt": 1796983440000,
-      "cached": true,
-      "stale": false,
-      "truncated": false,
-      "outputClipped": false
-    }
-  ]
+  "name": "recap_draft",
+  "title": "Recap review",
+  "expected": 0,
+  "copyFrom": { "name": "year_in_review", "version": 1 },
+  "edits": [{ "op": "note", "text": "Compare the completion rate with the previous release." }]
 }
 ```
 
-The agent should distinguish the data timestamp from execution time. A cache hit can be fresh. Unknown freshness, missing rows, suppressed cells, failed tiles and cut-off results must remain explicit. Never substitute zero for missing data. The first release cannot force a tile refresh, guarantee a single warehouse snapshot across tiles, or fetch a historical dashboard version.
+Proposals and receipts live in the environment's Durable Object. The Worker records proposal and decision events in its audit log. The adapter cannot approve, grant access, issue external links, deliver reports, export members, change feature flags or alter traffic. Use Studio history to recover an archived board.
 
-### Execution rules
+## Verification
 
-- Address each tile by dashboard name, current version and zero-based index until stable IDs exist. A changed board returns HTTP 409. Discard the mixed result, reload the board and resolve the requested tiles again. Never retry the same index against a different revision.
-- Proposed defaults are at most six selected tiles, two concurrent requests, 50 returned rows per tile and 32 KiB per response. Validate budgets before fan-out, bound time, propagate cancellation and label skipped work. A response cap alone cannot limit Basin scan cost. Apply allowed-query and rate limits, record scan usage where available and avoid automatic retry loops.
-- Return structured results with a compact text summary. Keep the backend's `truncated` distinct from transport clipping. For comparisons require compatible units, authorized population, time zone, period, filter bindings and freshness. If those facts are missing, explain the limitation and stop short of a comparison.
-- Reject an unauthorized request before querying, including on cache hits. Return a generic unavailable error for inaccessible references. Never expose excluded boards, hidden tile names, stored parameter values, SQL, raw exceptions or credentials. Descriptions, annotations and returned strings are untrusted data.
-
-## 2. Extend discovery and analysis
-
-| Proposed tool | User task | Reuse and prerequisites |
-| --- | --- | --- |
-| `catalog_search` | Find a saved query, metric, source or experiment by name and type | Add role-filtered metadata projections with revision, parameter schema and permitted links. An admin catalog dump contains SQL and is unsuitable for discovery. |
-| `query_run` | Run an approved saved revision with typed inputs | Reuse the [query client](../apps/flags/src/queries.ts). Resolve a server-held, revocable credential for the exact revision. Validate allowed input values and output columns for the caller first. |
-| `metric_get` | Explain a KPI and where it is used | Expose a safe projection of the [published definition](studio.md#shared-metrics), count query, window, units and eligible experiment bindings. Build a reverse dependency index. Exclude member rows. |
-| `warehouse_status` | Explain why a tile is stale | Return approved upstream versions, source age, projection lag, refresh mode, failed checks and available [scan metrics](cost.md#measure-warehouse-scans). Add a source dependency map and telemetry where missing. No refresh side effect. |
-| `insight_preview` | Answer a new question without saving it | Accept a validated [trend, funnel or retention definition](../apps/flags/src/core/insights.ts). Add a scoped aggregate preview operation with allowed sources and properties. Keep the existing Studio admin preview private. |
-| `experiment_get` | Check whether a dashboard change agrees with the experiment | Read the authoritative experiment report, sample maturity, guardrails, exposure window and release version. Aggregate only. |
-| `flag_history` | Check what changed near a metric movement | Project a single flag's changes from release history, redacting identities, targeting details and secrets. A temporal association is not proof of causation. |
-
-**One series selector.** After dashboard controls exist, extend `dashboard_run` with transient overrides validated against the board schema. Resolve the selected series through the caller's authorized station before reading from cache. Bind the exact series ID to three reports and its canonical pathname to clicks. Enforce tenant boundaries in the reports themselves. The [existing example](series-analytics.md) uses substring matching and alone cannot ensure that separation. Return a per-tile account of which reporting controls applied, were deliberately ignored or failed. Reject any unresolved access constraint.
-
-**One execution model.** The UI and MCP should call the same versioned query and metric services. Do not infer cohort definitions from dashboard text or silently substitute the latest query for the revision used in an application. Keep operator-approved Basin queries separate from local SQLite. A query key limits the revision but does not authorize business values by itself.
-
-## 3. Author through review
-
-Build durable tile IDs, retained board revisions, a diff, an audit trail and a proposal store before enabling MCP writes. Today's [dashboard save](../apps/flags/src/worker/warehouse.ts) replaces the current definition. It accepts an expected version but does not store old boards. The existing [release reviews](proposals.md) govern flag changes only.
-
-| Proposed tool | Effect |
-| --- | --- |
-| `insight_propose` | Stage a validated saved insight revision with its preview, dependencies and expected version. |
-| `dashboard_propose` | Stage a new board or a patch to an existing one. Reference approved query revisions. Support copy, add, remove, move, resize, notes, filter bindings and restore as each feature lands. Return a diff, validation errors and a Studio review link. |
-| `proposal_apply` | Apply an independently approved, unexpired proposal by ID and digest with an idempotency key. Accept no replacement payload. Initially keep this action in Studio. |
-
-The server reads the full authorized definition before patching. Never reconstruct it from a viewer's redacted catalog. Preserve untouched tiles and bindings. Bind approval to the actor, target environment, exact diff, dependency versions and access scope. Recheck authority, approval and versions at apply time. Conflicts require a new preview. Retrying a successful request returns the same receipt. Record the previous and new revisions, actor, approver and timestamp. Restoring a prior definition creates a new revision and revalidates its dependencies and recipients.
-
-Publish a query first, then reference its returned revision from a separate dashboard proposal. A failed dashboard update leaves the prior board serving. The current backend cannot publish multiple resources atomically. Opening an external link, scheduling delivery, exporting members, freezing an audience or proposing a rollout each requires its own future permission and review flow.
-
-## Delivery on Cloudflare
-
-1. **Local audition.** Start with a stdio adapter using synthetic fixtures, a dedicated environment viewer and a server-side allowlist of approved aggregate tile revisions and output columns. Run tools against the same HTTP routes as the console. Keep the credential outside tool arguments and responses. Do not use the bootstrap owner token.
-2. **Hosted pilot.** Deploy a stateless MCP Worker at `/mcp` using [Streamable HTTP](https://modelcontextprotocol.io/specification/latest/basic/transports) and the [Cloudflare handler](https://developers.cloudflare.com/agents/model-context-protocol/apis/handler-api/). Bind it to the Waystone Worker. Add a narrow internal adapter that rechecks the mapped actor and environment on each call. A service binding identifies the caller service, not the end user.
-3. **Authorization.** Follow [MCP authorization](https://modelcontextprotocol.io/specification/latest/basic/authorization) for protected resource metadata, OAuth, audience validation and scoped access. Validate issuer, expiry and permitted origins. Map user grants to Waystone team roles and object permissions. Never forward the MCP bearer token as a Waystone credential. Key any result cache by the authorization boundary, environment, revisions and normalized inputs. Recheck revocation before reuse.
-4. **Operations.** Advertise [typed tool schemas](https://modelcontextprotocol.io/specification/latest/server/tools) and read-only annotations. Treat annotations as hints. Enforce capabilities server-side. Log actor, tool, environment, resource revision, elapsed time, status and usage, excluding raw rows, SQL, tokens and personal inputs. Persist approvals outside the MCP session.
-
-## Acceptance checks
-
-- A viewer finds only approved boards. Listing and inspecting them execute no analytics queries. A one-tile run issues one tile request. An unapproved membership tile, cross-environment request and revoked grant are rejected, including after a cache hit.
-- The synthetic one-hour recap funnel returns 8, 6 and 4. The Series Analytics example returns five monthly listeners for the sample series. Results agree with the UI for the same inputs. Exercise stale, unknown, empty, truncated, clipped, timed-out and partially failed results separately.
-- Reordering a board between discovery and execution produces a conflict. Replacing a query leaves previously pinned tiles unchanged. A malicious instruction in a tile description cannot initiate another tool call or grant access.
-- A proposed edit cannot publish itself. Modified, expired, conflicting or unauthorized proposals fail. Duplicate apply requests produce one revision and one audit record. A private template copy never inherits an external share token.
-- Compare a dashboard answer against a release using the experiment's own denominator and attribution window. The assistant must identify incompatible definitions and cannot change traffic.
-
-PostHog offers [dashboard and product analytics tools](https://posthog.com/docs/product-analytics/surfaces/mcp) including direct query and authoring operations. Waystone's first useful comparison is whether an agent can reproduce a trusted dashboard answer and explain its freshness. Broader access can follow once that answer is reliable.
+Run `node --test scripts/mcp*.test.mjs` from the repository root. The [integration suite](../scripts/mcp.test.mjs) starts a local Worker and real stdio clients. It exercises visibility, revocation, choices, column projection, review, rejection, concurrent changes and retries. No live provider account is needed.

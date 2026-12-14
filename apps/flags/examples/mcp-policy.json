@@ -1,0 +1,18 @@
+{
+  "boards": ["series_analytics", "year_in_review", "recap_draft"],
+  "outputs": {
+    "series_analytics_unique_monthly_listeners@1": ["value"],
+    "series_analytics_unique_daily_listeners@1": ["date", "value"],
+    "series_analytics_weekly_active_listeners@1": ["date", "value"],
+    "series_analytics_related_resource_clicks@1": ["date", "value"],
+    "recap_funnel@1": ["label", "value"]
+  },
+  "inputs": {
+    "series_analytics_unique_monthly_listeners@1": [
+      { "series_id": "sunrise" },
+      { "series_id": "evening" }
+    ]
+  },
+  "events": ["Year in Review Opened", "Year in Review Completed"],
+  "sql": false
+}

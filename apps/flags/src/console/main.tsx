@@ -250,7 +250,10 @@ function Workspace({
   const [published, setPublished] = useState(connection.snapshot)
   const [draft, setDraft] = useState(published.config)
   const [page, setPage] = useState<Page>(() =>
-    location.hash.startsWith("#studio/") && requestedEnvironment === session.env ? "Studio" : "Feature flags",
+    (location.hash.startsWith("#studio/") || location.hash === "#studio-reviews") &&
+    requestedEnvironment === session.env
+      ? "Studio"
+      : "Feature flags",
   )
   const [action, setAction] = useState<Action>()
   const [editor, setEditor] = useState<{ original?: string; flag: FlagDefinition }>()

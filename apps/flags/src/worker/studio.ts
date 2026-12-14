@@ -187,6 +187,11 @@ const publicActions = new Set([
   "save",
   "dashboard",
   "dashboardHistory",
+  "studioPropose",
+  "studioReviews",
+  "studioProposal",
+  "studioReview",
+  "studioApply",
   "dashboardArchive",
   "dashboardShare",
   "dashboardUnshare",
@@ -322,6 +327,23 @@ export const studio = (request: Request, env: Env, name: string, actor: Actor) =
       yield* dbCall(() => auditStatement(env.DB, name, actor, "dashboard.share", task.name).run())
       return json({ token })
     }
+    if (task.op === "studioApply") {
+      const { reviewerId, state } = yield* call<{ reviewerId?: string; state: string }>(env, name, {
+        op: "studioProposal",
+        actor,
+        id: task.id,
+      })
+      if (state === "approved" && reviewerId !== "owner") {
+        const reviewer = yield* dbCall(() =>
+          env.DB.prepare(
+            "SELECT id FROM team_members WHERE env=? AND id=? AND role='admin' AND revoked_at IS NULL",
+          )
+            .bind(name, reviewerId ?? "")
+            .first(),
+        )
+        if (!reviewer) return yield* fault(403, "Reviewer no longer authorized")
+      }
+    }
     const remote: RemoteSpecs = {}
     if (task.op === "dashboard" && Array.isArray(task.dashboard?.tiles)) {
       for (const t of task.dashboard.tiles) {
@@ -351,6 +373,21 @@ export const studio = (request: Request, env: Env, name: string, actor: Actor) =
       if (actor.role !== "owner") return yield* fault(403, "Only owners may use another environment")
       const { remoteEnvironment, report } = data as RemoteTile
       return json(yield* call(env, remoteEnvironment, { op: "remoteReport", report }))
+    }
+    if (
+      (task.op === "studioApply" || task.op === "studioPropose" || task.op === "studioReview") &&
+      !("replayed" in data)
+    ) {
+      const event = data as { id: string; name: string; state: string; expected: number; digest: string }
+      yield* dbCall(() =>
+        auditStatement(
+          env.DB,
+          name,
+          actor,
+          "studio." + task.op,
+          [event.id, event.name + "@" + event.expected, event.state, event.digest].join(" "),
+        ).run(),
+      )
     }
     if (task.op === "dashboardArchive")
       yield* dbCall(() =>

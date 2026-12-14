@@ -1,3 +1,4 @@
+import { review } from "./studioReviews.js"
 import { DashboardStore, admin, controls, type RemoteSpecs } from "./dashboards.js"
 import { compileInsight, compileDrill, isEventMetric } from "../core/insights.js"
 import type { Actor } from "./governance.js"
@@ -15,6 +16,7 @@ import type {
   Result,
   Row,
   StudioAction,
+  StudioChange,
   StudioCatalog,
   TableInfo,
   Values,
@@ -805,6 +807,40 @@ export class Warehouse {
     if (invalid.size > affected.size) this.refresh(now)
     return { ok: true }
   }
+  private prepareChange(change: StudioChange, actor: Actor) {
+    check(change?.op === "dashboard" || change?.op === "save", "Choose a query or dashboard")
+    const { expected } = change
+    check(Number.isSafeInteger(expected) && expected >= 0, "Supply an expected revision")
+    if (change.op === "dashboard") {
+      const { board, current } = this.boards.prepare(change.dashboard, expected, actor)
+      check(
+        !board.tiles.some((t) => t.environment) && !current?.tiles.some((t) => t.environment),
+        "Use local reports for reviewed changes",
+      )
+      // Reviewed editing has no authority to grant access.
+      board.access = current?.access ?? (current ? "team" : "private")
+      board.viewers = current?.viewers ?? []
+      board.editors = current?.editors ?? []
+      return {
+        before: current,
+        change: { op: "dashboard" as const, dashboard: board, expected },
+        dependencies: {},
+      }
+    }
+    const { query } = change
+    check(
+      !query.engine && !query.membershipReport && !/^(metric|members)_/.test(query.name),
+      "Choose a local report",
+    )
+    const plan = definition(query)
+    const pins = this.pins(plan)
+    const { sql } = select(plan, pins, {}, 0)
+    this.db.exec(sql, ...plan.args.map(() => null)).toArray()
+    next(this.kv.get<number>("latest/" + query.name), expected)
+    const before = expected ? this.query(query.name, expected).spec : undefined
+    check(!before?.engine, "Choose a local report")
+    return { before, change: { op: "save" as const, query, expected }, dependencies: pins }
+  }
   private dispatch(t: Task, now: number) {
     switch (t.op) {
       case "erase":
@@ -860,6 +896,26 @@ export class Warehouse {
           "Choose up to 100 dashboards",
         )
         return { archived: t.boards.map((b) => this.boards.restore(b.name, b.expected, undefined, t.actor)) }
+      case "studioPropose":
+      case "studioReviews":
+      case "studioProposal":
+      case "studioReview":
+      case "studioApply": {
+        const actor = t.actor
+        check(actor, "Sign in to review changes", 403)
+        return review(
+          this.kv,
+          this.environment,
+          actor,
+          t,
+          now,
+          (change) => this.prepareChange(change, actor),
+          (change) =>
+            change.op === "dashboard"
+              ? this.boards.save(change.dashboard, change.expected, actor)
+              : this.save(change.query, change.expected, now),
+        )
+      }
       case "dashboardHistory":
         return this.boards.history(t.name, t.actor)
       case "dashboardDelete":
