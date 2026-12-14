@@ -1,4 +1,4 @@
-import type { Params, Result, Row } from "./core/studio.ts"
+import type { Params, Result, Row } from "@waystone/core/studio"
 
 export type QueryInputs<P extends Params> = {
   [K in keyof P]: P[K] extends "text" ? string : P[K] extends "number" ? number : boolean

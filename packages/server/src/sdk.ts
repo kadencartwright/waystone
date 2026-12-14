@@ -12,22 +12,22 @@ export {
   type MetricRef,
   type PublishedMetric,
   type MetricSpec,
-} from "./core/metrics.ts"
+} from "@waystone/core/metrics"
 export { createQueryClient, type QueryInputs, type QueryResult } from "./queries.ts"
-import { developmentScope, type DevelopmentOverrides } from "./development.ts"
+import { developmentScope, type DevelopmentOverrides } from "@waystone/core/development"
 export type { DevelopmentOverrides }
-import { evaluate, validateConfig, validateContext } from "./core/engine.ts"
-import type { Config, Context, Decision, Json } from "./core/types.ts"
+import { evaluate, validateConfig, validateContext } from "@waystone/core/engine"
+import type { Config, Context, Decision, Json } from "@waystone/core/types"
 import {
   captureResult,
   productEvent,
   type IdentityInput,
   type RenderedFlag,
   type ServerEvent,
-} from "./collection.ts"
-export { observeLegacyFlag } from "./collection.ts"
-export type * from "./collection.ts"
-export type * from "./core/types.ts"
+} from "@waystone/core/collection"
+export { observeLegacyFlag } from "@waystone/core/collection"
+export type * from "@waystone/core/collection"
+export type * from "@waystone/core/types"
 export { evaluate, validateConfig, validateContext }
 
 export type Evaluation = { version: number; decisions: Record<string, Decision>; development?: true }

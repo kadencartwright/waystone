@@ -1,13 +1,13 @@
-import type { Json } from "./core/types.ts"
+import type { Json } from "@waystone/core/types"
 import {
   captureResult,
   productEvent,
   type CaptureResult,
   type EventInput,
   type RenderedFlag,
-} from "./collection.ts"
-export { observeLegacyFlag } from "./collection.ts"
-export type { CaptureResult, EventInput, LegacyFlagMap, RenderedFlag } from "./collection.ts"
+} from "@waystone/core/collection"
+export { observeLegacyFlag } from "@waystone/core/collection"
+export type { CaptureResult, EventInput, LegacyFlagMap, RenderedFlag } from "@waystone/core/collection"
 
 /** Bind the first-party collector for this project. Its capture transport is never called here. */
 export type WaymarkIdentity = {

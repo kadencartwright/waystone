@@ -1,5 +1,5 @@
 import { createQueryClient, type QueryResult } from "./queries.ts"
-import type { Row } from "./core/studio.ts"
+import type { Row } from "@waystone/core/studio"
 
 export const seriesEndpoints = Object.freeze([
   "series_analytics_unique_monthly_listeners",

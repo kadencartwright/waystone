@@ -1,0 +1,29 @@
+{
+  "name": "@waystone/browser",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/browser.ts",
+    "./openfeature": "./src/browser-openfeature.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node ../../scripts/build-sdk.mjs"
+  },
+  "dependencies": {
+    "@waystone/core": "workspace:*"
+  },
+  "peerDependencies": {
+    "@openfeature/web-sdk": "^1.10.0"
+  },
+  "peerDependenciesMeta": {
+    "@openfeature/web-sdk": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@openfeature/web-sdk": "1.10.0",
+    "typescript": "5.9.3"
+  }
+}

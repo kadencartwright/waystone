@@ -1,5 +1,5 @@
 import { Context, Data, Effect, Layer, Redacted } from "effect"
-import type { Params, Row } from "./core/studio.ts"
+import type { Params, Row } from "@waystone/core/studio"
 import { createQueryClient, type QueryInputs, type QueryResult } from "./queries.ts"
 import {
   createClient,
