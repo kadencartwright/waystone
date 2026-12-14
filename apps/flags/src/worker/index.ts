@@ -4,7 +4,7 @@ import { projectionBoundary, sharedDashboard, studio, scheduledStudio, queryEndp
 export { ListenerIndex } from "./listenerIndex.js"
 export { Warehouse } from "./warehouse.js"
 import * as Effect from "effect/Effect"
-import { evaluate, validateContext } from "../core/engine.js"
+import { evaluate, validateContext } from "@waystone/core/engine"
 import { authenticated, dbCall, fault, json, readBody, sdkKey, validated, type Env } from "./common.js"
 import { historical, history, latest, snapshot } from "./releases.js"
 import { audiences, enrich, purgeAudiences } from "./audiences.js"

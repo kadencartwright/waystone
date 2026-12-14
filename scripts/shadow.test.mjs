@@ -7,7 +7,7 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { reduceShadow } from "./shadow.mjs"
 
-const design = JSON.parse(readFileSync(new URL("../apps/flags/examples/share.json", import.meta.url), "utf8"))
+const design = JSON.parse(readFileSync(new URL("../packages/core/examples/share.json", import.meta.url), "utf8"))
 const project = "production"
 const zero = Date.parse("2026-11-01T12:00:00Z")
 const day = 86400000

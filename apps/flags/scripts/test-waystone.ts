@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { chromium } from "playwright"
-import { createClient, renderedFlags, type Config } from "../src/sdk.ts"
+import { createClient, renderedFlags, type Config } from "@waystone/server"
 import { local } from "./local.ts"
 
 const admin = "admin".repeat(12)

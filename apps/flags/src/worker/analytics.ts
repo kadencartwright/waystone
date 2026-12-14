@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect"
 import { dbCall, fault, json, readBody, type Env } from "./common.js"
 import { subjectId as subject } from "./facts.js"
-import type { Config, Context, Decision } from "../core/types.js"
+import type { Config, Context, Decision } from "@waystone/core/types"
 export const record = (
   env: Env,
   name: string,

@@ -1,7 +1,7 @@
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import type { Capture, Delivery } from "./contract.ts";
+import type { Capture, Delivery } from "@waystone/protocol/contract";
 
 type Action = "prepare" | "purge";
 export type ErasureResponse =

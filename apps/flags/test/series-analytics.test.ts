@@ -1,14 +1,14 @@
 import { expect, it, vi } from "vitest"
 import { local } from "../scripts/local.ts"
 import { studioDemo } from "../examples/studio.ts"
-import { createClient } from "../src/sdk.ts"
+import { createClient } from "@waystone/server"
 import {
   createSeriesAnalyticsAdapter,
   seriesEndpoints,
   type SeriesCredentials,
   type SeriesEndpoint,
   type SeriesRequest,
-} from "../src/series-analytics.ts"
+} from "@waystone/server/series-analytics"
 
 const [monthly, clicks, weekly, daily] = seriesEndpoints
 const scope = { productionSeriesId: "sunrise", productionSeriesPathname: "/sunrise" }

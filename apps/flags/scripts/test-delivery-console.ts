@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { chromium } from "playwright"
 import { local } from "./local.ts"
-import { createClient } from "../src/sdk.ts"
-import { sampleContext } from "../src/core/sample.ts"
+import { createClient } from "@waystone/server"
+import { sampleContext } from "@waystone/core/sample"
 const admin = "admin".repeat(12)
 const runtime = await local({
   assets: true,

@@ -166,7 +166,7 @@ function main() {
     },
   })
   if (values.help) {
-    console.log("npm run cost -- [--requests N] [--json] [options]")
+    console.log("pnpm run cost [--requests N] [--json] [options]")
     console.log(
       "All counts are monthly. Default exposures are 1% of remote requests and events are 20% of exposures.",
     )

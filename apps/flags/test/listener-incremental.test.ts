@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite"
 import { afterEach, expect, it } from "vitest"
 import { studioDemo } from "../examples/studio.ts"
-import type { Row } from "../src/core/studio.ts"
+import type { Row } from "@waystone/core/studio"
 import {
   ListenerIncremental,
   listenerModels,

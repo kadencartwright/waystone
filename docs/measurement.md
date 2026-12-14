@@ -1,6 +1,6 @@
 # From a product event to a release decision
 
-The [sharing pilot](../apps/flags/examples/share.json) is a complete release configuration. It targets `attributes.plan = member_plus`. The local demo narrows the eligible population to a frozen list of listeners. The application controls access to the underlying feature in both cases.
+The [sharing pilot](../packages/core/examples/share.json) is a complete release configuration. It targets `attributes.plan = member_plus`. The local demo narrows the eligible population to a frozen list of listeners. The application controls access to the underlying feature in both cases.
 
 ## A reusable event definition
 

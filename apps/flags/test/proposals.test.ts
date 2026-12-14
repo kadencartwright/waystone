@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, expect, it } from "vitest"
 import { local } from "../scripts/local.ts"
-import { sampleConfig } from "../src/core/sample.ts"
-import { evaluate } from "../src/core/engine.ts"
-import type { Flag } from "../src/core/types.ts"
+import { sampleConfig } from "@waystone/core/sample"
+import { evaluate } from "@waystone/core/engine"
+import type { Flag } from "@waystone/core/types"
 
 const owner = "proposal-owner".repeat(4)
 let runtime: Awaited<ReturnType<typeof local>>

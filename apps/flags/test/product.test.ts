@@ -1,10 +1,10 @@
 import { Response } from "miniflare"
 import { beforeAll, afterAll, expect, it } from "vitest"
 import { local } from "../scripts/local.ts"
-import pilot from "../examples/share.json"
-import type { Config, Context } from "../src/core/types.ts"
-import { validateConfig } from "../src/core/validation.ts"
-import { evaluate } from "../src/core/engine.ts"
+import pilot from "@waystone/core/examples/share.json"
+import type { Config, Context } from "@waystone/core/types"
+import { validateConfig } from "@waystone/core/validation"
+import { evaluate } from "@waystone/core/engine"
 
 const study = () => structuredClone(pilot) as Config
 const admin = "test-owner".repeat(5)

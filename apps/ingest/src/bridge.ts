@@ -1,7 +1,7 @@
 import type { SubtleCrypto as WorkerCrypto } from "@cloudflare/workers-types";
 import { Effect } from "effect";
-import type { Fact } from "../../../packages/protocol/index.ts";
-import { factFields, validateFacts } from "./contract.ts";
+import type { Fact } from "@waystone/protocol";
+import { factFields, validateFacts } from "@waystone/protocol/contract";
 import { read } from "./decode.ts";
 import {
   DecodeError,
@@ -9,7 +9,7 @@ import {
   hmacHex,
   invalid,
   validateCaptureRow,
-} from "../../../packages/protocol/validation.ts";
+} from "@waystone/protocol/validation";
 
 const encoder = new TextEncoder();
 export function authenticated(request: Request, key: string | undefined) {

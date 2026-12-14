@@ -2,7 +2,7 @@ import { build } from "esbuild"
 import { Miniflare } from "miniflare"
 import assert from "node:assert/strict"
 import { fileURLToPath } from "node:url"
-import type { StudioCatalog } from "../src/core/studio.ts"
+import type { StudioCatalog } from "@waystone/core/studio"
 
 // Measure SQL cursor reads on workerd itself. Keep metering and fault
 // injection out of the deployed Durable Object.

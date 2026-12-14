@@ -1,6 +1,6 @@
 // Local smoke test. Never send the dev credential or synthetic events off this machine.
-import { createClient, variablesFor } from "../src/sdk.ts"
-import { sampleConfig, sampleContext } from "../src/core/sample.ts"
+import { createClient, variablesFor } from "@waystone/server"
+import { sampleConfig, sampleContext } from "@waystone/core/sample"
 
 const origin = "http://localhost:1337"
 const environment = "demo"

@@ -1,4 +1,4 @@
-import { deploymentState } from "../../packages/infra/state.ts"
+import { deploymentState } from "@waystone/infra/state"
 import * as Alchemy from "alchemy"
 import { Effect } from "effect"
 import {
@@ -7,7 +7,7 @@ import {
   metric,
   metricProvider,
   type MetricDeclaration,
-} from "./src/alchemy.ts"
+} from "@waystone/infra/management"
 
 export const metricsStack = (local: boolean) =>
   Alchemy.Stack(

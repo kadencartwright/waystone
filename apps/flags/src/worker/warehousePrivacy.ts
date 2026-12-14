@@ -1,6 +1,6 @@
 import { mac } from "./common.js"
-import { identifier } from "./studioSql.js"
-import type { StudioCatalog } from "../core/studio.js"
+import { identifier } from "@waystone/core/studioSql"
+import type { StudioCatalog } from "@waystone/core/studio"
 
 export type Erase = {
   op: "erase"

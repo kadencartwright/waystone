@@ -26,7 +26,7 @@ export const application = Effect.fn("WaystoneApplication")(function* (settings:
     main: "./src/worker/index.ts",
     compatibility: { date: "2026-10-01" },
     dev: { host: "127.0.0.1", port: 1337 },
-    assets: { directory: "./dist" },
+    assets: { directory: "../console/dist" },
     crons: ["* * * * *"],
     observability: { enabled: logging, logs: { enabled: logging, invocationLogs: false } },
     tags: settings.tags,

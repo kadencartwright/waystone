@@ -4,8 +4,8 @@ import { Providers } from "@alchemy.run/cloudflare";
 import { Stack, inMemoryState, type StackSpec } from "alchemy";
 import { evaluate, upstreamAny } from "alchemy/Output";
 import { Effect, Redacted } from "effect";
-import { resources } from "../infra/resources.ts";
-import { eventFields, identityFields, factFields } from "../src/contract.ts";
+import { resources } from "@waystone/infra/ingestion";
+import { eventFields, identityFields, factFields } from "@waystone/protocol/contract";
 
 test("Alchemy routes private streams to distinct Iceberg tables before exposing ingestion", async () => {
   // Register the actual declarations against an empty stack. No provider,

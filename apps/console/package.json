@@ -1,0 +1,27 @@
+{
+  "name": "@waystone/console",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263",
+    "@fontsource-variable/dm-sans": "5.3.1",
+    "@fontsource/ibm-plex-mono": "5.3.2",
+    "@fontsource/instrument-serif": "5.3.1",
+    "@waystone/core": "workspace:*",
+    "effect": "4.2.1",
+    "html-to-image": "1.11.13",
+    "lucide": "1.91.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2",
+    "vite": "8.4.2"
+  }
+}

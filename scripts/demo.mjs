@@ -3,9 +3,9 @@ import { randomUUID } from "node:crypto"
 import { fileURLToPath } from "node:url"
 import { studioDemo, studioEvents } from "../apps/flags/examples/studio.ts"
 import { reduceShadow } from "./shadow.mjs"
-import share from "../apps/flags/examples/share.json" with { type: "json" }
-import { createClient, renderedFlags } from "../apps/flags/src/sdk.ts"
-import { analyze } from "../apps/flags/src/core/stats.ts"
+import share from "@waystone/core/examples/share.json" with { type: "json" }
+import { createClient, renderedFlags } from "@waystone/server"
+import { analyze } from "@waystone/core/stats"
 
 // Two local workerd deployments. The only substitute is the final Basin sink.
 const directory = (path) => fileURLToPath(new URL(path, import.meta.url))

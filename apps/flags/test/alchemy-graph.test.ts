@@ -7,7 +7,7 @@ import { upstreamAny } from "alchemy/Output"
 import * as Provider from "alchemy/Provider"
 import { ConfigProvider, Effect, FileSystem, Redacted } from "effect"
 import { expect, it } from "vitest"
-import { resources } from "../../ingest/infra/resources.ts"
+import { resources } from "@waystone/infra/ingestion"
 import { localResources } from "../alchemy.dev.ts"
 import { application } from "../infra-app.ts"
 import { lakeResources } from "../infra-lake.ts"
@@ -182,10 +182,10 @@ it("keeps Worker sources, assets, schedules, storage and secret bindings identic
 })
 
 it("refuses to initialize deployment state in dev mode", async () => {
-  const { deploymentOnly } = await import("../../../packages/infra/state.ts")
+  const { deploymentOnly } = await import("@waystone/infra/state")
   const dev = { dev: true, adopt: false, dotAlchemy: ".alchemy" }
   const build = deploymentOnly.pipe(Effect.provideService(AlchemyContext, dev))
-  await expect(Effect.runPromise(build)).rejects.toThrow("Use npm run dev")
+  await expect(Effect.runPromise(build)).rejects.toThrow("Use pnpm dev")
 })
 
 it("keeps invocation logs off and makes Worker diagnostics configurable through Alchemy", async () => {

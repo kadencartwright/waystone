@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { URL } from "node:url";
-import { eventFields, identityFields } from "../src/contract.ts";
+import { eventFields, identityFields } from "@waystone/protocol/contract";
 import { demo, eventually, local } from "./local.ts";
 
-import { table } from "./lake.ts";
+import { table } from "@waystone/protocol/testing/lake";
 
 test("logical events survive sink retries, later account links and matching IDs in another project", async (t) => {
   const other = { id: "other", key: "other-write-key" };

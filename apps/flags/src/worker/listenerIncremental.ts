@@ -1,8 +1,8 @@
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
-import type { Row } from "../core/studio.js"
+import type { Row } from "@waystone/core/studio"
 import { listenerProfiles, type ListenerProfile } from "./listenerSources.js"
-import { byteLength, check, snapshot } from "./studioSql.js"
+import { byteLength, check, snapshot } from "@waystone/core/studioSql"
 
 const listenColumns = { row_id: "TEXT", ...listenerProfiles["sql-server-listens"].columns } as const
 export const listenerModels = {

@@ -256,7 +256,7 @@ if (import.meta.main) {
     const args = process.argv.slice(2);
     if (args.includes("--help")) {
       console.log(
-        "npm run cost -- events=60000000 integrated=3000000 requests=100000000 scansGB=1000",
+        "pnpm run cost events=60000000 integrated=3000000 requests=100000000 scansGB=1000",
       );
       console.log("Monthly counts and USD. See docs/cost.md. Defaults include");
       console.log(defaults, {
@@ -269,7 +269,7 @@ if (import.meta.main) {
         args.map((arg) => {
           const match = /^([A-Za-z]+)=([0-9]+(?:\.[0-9]+)?)$/.exec(arg);
           if (!match)
-            throw new Error("Expected name=value, see npm run cost -- --help");
+            throw new Error("Expected name=value, see pnpm run cost --help");
           return [match[1], Number(match[2])];
         }),
       );

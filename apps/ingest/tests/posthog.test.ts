@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PostHog } from "posthog-node";
-import type { Capture } from "../src/contract.ts";
+import type { Capture } from "@waystone/protocol/contract";
 import handler, { type Collector } from "../src/handler.ts";
 
 test("posthog-node sends a gzip v1 batch and accepts Waymark's per-UUID receipts", async () => {

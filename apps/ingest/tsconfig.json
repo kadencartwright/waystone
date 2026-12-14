@@ -1,14 +1,18 @@
 {
+  "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "target": "ES2023",
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "types": ["node", "@cloudflare/workers-types"],
-    "lib": ["ES2023"],
-    "strict": true,
-    "allowImportingTsExtensions": true,
-    "skipLibCheck": true,
-    "noEmit": true
+    "types": [
+      "node",
+      "@cloudflare/workers-types"
+    ],
+    "lib": [
+      "ES2023"
+    ]
   },
-  "include": ["src", "tests", "scripts", "infra", "alchemy.run.ts"]
+  "include": [
+    "src",
+    "tests",
+    "scripts",
+    "alchemy.run.ts"
+  ]
 }

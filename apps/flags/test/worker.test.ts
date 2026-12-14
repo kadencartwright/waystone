@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { local } from "../scripts/local.ts"
-import { sampleConfig, sampleContext } from "../src/core/sample.ts"
-import { createClient, variablesFor } from "../src/sdk.ts"
-import type { Config } from "../src/core/types.ts"
+import { sampleConfig, sampleContext } from "@waystone/core/sample"
+import { createClient, variablesFor } from "@waystone/server"
+import type { Config } from "@waystone/core/types"
 
 const admin = "admin-".repeat(8)
 const origin = "https://flags.example"

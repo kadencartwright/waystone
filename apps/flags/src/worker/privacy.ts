@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect"
 import { bridges, Ingestion } from "./ingestion.js"
 import { send } from "./studio.js"
-import type { Bridge } from "../../../../packages/protocol/bridges.ts"
+import type { Bridge } from "@waystone/protocol/bridges"
 import { dbCall, fault, json, readBody, unitHash, type Env } from "./common.js"
 import { subjectId } from "./facts.js"
 import { audienceSubject } from "./audienceProjection.js"

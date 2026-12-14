@@ -15,6 +15,8 @@ pnpm dev
 
 `pnpm dev` builds the console and starts [one Alchemy stack](apps/flags/alchemy.dev.ts) for the flags Worker, ingestion Worker, D1, Durable Objects, R2 and [local Iceberg](docs/iceberg.md#run-iceberg-locally). Alchemy starts and stops the warehouse process. On first use, `uv` can download Python 3.12 and the pinned packages. The pilot needs no cloud account or deployment credentials. Use synthetic data only.
 
+For an offline run after installing dependencies and warming the Python cache, use `UV_OFFLINE=1 pnpm dev`. pnpm checks for a matching install before running scripts. The [pinned Alchemy patch](patches/alchemy-disable-version-check.patch) lets local development and the local Alchemy tests disable the CLI’s npm version check. The Workers use loopback services and local storage. To rebuild the console while editing, run `pnpm --filter @waystone/console build --watch` in a second terminal.
+
 Open the **console** URL from Alchemy with the **pilot** environment selected. In a private editor, open `apps/flags/.local/secrets.env` and copy just the value of `FLAGSTONE_LOCAL_ADMIN` into the sign-in form. Keep the file out of commits, terminal logs and screenshots.
 
 On a fresh pilot, the Alchemy `Seed` command [loads sample data](apps/flags/scripts/seed.ts) through the SDK and Worker APIs. Restarting keeps your edits. Alchemy state and local bindings live under `apps/flags/.alchemy`, and Iceberg data lives under `apps/flags/.local/iceberg`. Keep both directories and the keys together across restarts.
@@ -22,7 +24,7 @@ On a fresh pilot, the Alchemy `Seed` command [loads sample data](apps/flags/scri
 1. In **Studio → Queries**, select **Event counts · Iceberg** and choose **Run without cache** to read the events written by ingestion. If a batch is still queued, open **Event catalog → Lake delivery** and choose **Send ready rows**, then rerun the query after the commit.
 2. In **Studio → Dashboards**, explore [Series Analytics and Year in Review](docs/examples.md). The example dashboards use Studio's recent event projection and imported listening data. In the recap funnel, eight people opened the recap, six started it and four finished.
 3. In **Event catalog**, look up `member-0` to inspect a rendered variant and the events that received credit. **Audiences** shows the rolling `sharers` audience. **Experiments** shows the sharing experiment and its failure guardrail. The 24-hour observation window runs on the real clock.
-4. To try authoring, switch to an empty environment and choose **Event catalog → Load sharing pilot** for an unpublished [draft](apps/flags/examples/share.json). Only `pilot` has a connected local ingestion project and warehouse.
+4. To try authoring, switch to an empty environment and choose **Event catalog → Load sharing pilot** for an unpublished [draft](packages/core/examples/share.json). Only `pilot` has a connected local ingestion project and warehouse.
 
 ### Run the disposable checks
 

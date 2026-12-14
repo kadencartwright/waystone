@@ -1,10 +1,10 @@
 import { Effect } from "effect"
 import { describe, expect, it, vi } from "vitest"
-import { sampleConfig, sampleContext } from "../src/core/sample.ts"
-import { createClient, renderedFlags, variablesFor } from "../src/sdk.ts"
-import { createBrowserClient } from "../src/browser.ts"
-import { FlagstoneProvider } from "../src/openfeature.ts"
-import { make } from "../src/effect.ts"
+import { sampleConfig, sampleContext } from "@waystone/core/sample"
+import { createClient, renderedFlags, variablesFor } from "@waystone/server"
+import { createBrowserClient } from "@waystone/browser"
+import { FlagstoneProvider } from "@waystone/server/openfeature"
+import { make } from "@waystone/server/effect"
 
 const alice = { ...sampleContext, id: "alice" }
 const bob = { ...sampleContext, id: "bob" }

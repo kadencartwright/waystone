@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Window } from "happy-dom";
-import type { Capture } from "../src/contract.ts";
+import type { Capture } from "@waystone/protocol/contract";
 import handler, { type Collector } from "../src/handler.ts";
 
 test("posthog-js sends an identify and a pagehide batch through the capture handler offline", async () => {

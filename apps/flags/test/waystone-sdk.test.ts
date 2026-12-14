@@ -1,8 +1,8 @@
 import { Effect } from "effect"
 import { describe, expect, it, vi } from "vitest"
-import { createBrowserClient, type WaymarkIdentity } from "../src/browser.ts"
-import { createClient, observeLegacyFlag, renderedFlags, type Evaluation } from "../src/sdk.ts"
-import { make, Waystone } from "../src/effect.ts"
+import { createBrowserClient, type WaymarkIdentity } from "@waystone/browser"
+import { createClient, observeLegacyFlag, renderedFlags, type Evaluation } from "@waystone/server"
+import { make, Waystone } from "@waystone/server/effect"
 
 const settings = { origin: "https://flags.example", key: "fs_private", environment: "production" }
 const subject = { id: "acct-1" }

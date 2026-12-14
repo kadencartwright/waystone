@@ -171,7 +171,7 @@ export function compareReports(posthog, waystone) {
 if (import.meta.main) {
   try {
     const args = process.argv.slice(2)
-    check(args.length === 2, "Use npm run compare:reports -- posthog.json waystone.json")
+    check(args.length === 2, "Use pnpm run compare:reports posthog.json waystone.json")
     const [left, right] = args.map((file) => JSON.parse(readFileSync(file, "utf8")))
     const result = compareReports(left, right)
     console.log(JSON.stringify(result, null, 2))

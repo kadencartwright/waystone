@@ -1,0 +1,9 @@
+{
+  "name": "@waystone/dotnet",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "pack:nuget": "dotnet pack Flagstone.Server -c Release -o dist"
+  }
+}

@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { URL } from "node:url";
-import type { CaptureRow, Fact } from "../../../packages/protocol/index.ts";
-import { eventFields, factFields, identityFields } from "../src/contract.ts";
-import { table } from "./lake.ts";
+import type { CaptureRow, Fact } from "@waystone/protocol";
+import { eventFields, factFields, identityFields } from "@waystone/protocol/contract";
+import { table } from "@waystone/protocol/testing/lake";
 import { signed, local, eventually } from "./local.ts";
 
 const project = { ...signed, bridgeKey: "test-only-bridge-secret-".repeat(2) };

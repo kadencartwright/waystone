@@ -1,6 +1,6 @@
 import { expect, it } from "vitest"
 import { local } from "../scripts/local.ts"
-import { sampleConfig } from "../src/core/sample.ts"
+import { sampleConfig } from "@waystone/core/sample"
 
 it("upgrades a 0.2 database without changing experiment fingerprints, history or counts", async () => {
   const admin = "test-upgrade".repeat(4)

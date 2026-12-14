@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert"
 import { spawn } from "node:child_process"
 import { join } from "node:path"
-import { sampleConfig } from "../src/core/sample.ts"
+import { sampleConfig } from "@waystone/core/sample"
 import { local } from "./local.ts"
 
 function dotnet(args: string[], settings: Record<string, string> = {}) {
@@ -26,7 +26,14 @@ function dotnet(args: string[], settings: Record<string, string> = {}) {
   })
 }
 
-await dotnet(["pack", "dotnet/Flagstone.Server", "-c", "Release", "-o", "build/nuget"])
+await dotnet([
+  "pack",
+  "../../packages/dotnet/Flagstone.Server",
+  "-c",
+  "Release",
+  "-o",
+  "../../packages/dotnet/dist",
+])
 const admin = "dotnet-test-admin".repeat(4)
 const runtime = await local({ admin, secret: "dotnet-test-secret".repeat(4) })
 try {
@@ -45,7 +52,7 @@ try {
   })
   assert.equal(publish.status, 200, await publish.text())
   const { key } = (await (await fetch(base + "key", { headers })).json()) as { key: string }
-  await dotnet(["run", "--project", "dotnet/Flagstone.Integration", "-c", "Release"], {
+  await dotnet(["run", "--project", "../../packages/dotnet/Flagstone.Integration", "-c", "Release"], {
     FLAGSTONE_TEST_ORIGIN: origin,
     FLAGSTONE_TEST_KEY: key,
   })

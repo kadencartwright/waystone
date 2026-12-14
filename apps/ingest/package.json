@@ -1,5 +1,5 @@
 {
-  "name": "waymark",
+  "name": "@waystone/ingest",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -7,33 +7,35 @@
     "node": ">=22.22.3 <23 || >=24.11.1 <25 || >=25.1.0"
   },
   "scripts": {
+    "build": "esbuild src/worker.ts --bundle --format=esm --external:cloudflare:* --target=es2023 --minify --outfile=dist/worker.mjs",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
-    "check": "npm run typecheck && npm test",
+    "check": "pnpm typecheck && pnpm test",
     "cost": "tsx scripts/cost.ts",
     "deploy": "alchemy deploy",
     "plan": "alchemy plan",
     "bench": "tsx scripts/benchmark.ts",
-    "demo": "tsx scripts/demo.ts",
-    "dev": "npm run dev -w flagstone"
+    "demo": "tsx scripts/demo.ts"
   },
   "dependencies": {
     "@noble/hashes": "2.5.0",
-    "effect": "4.2.1"
+    "effect": "4.2.1",
+    "@waystone/protocol": "workspace:*"
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.88",
-    "@cloudflare/workers-types": "^5.20261125.1",
+    "@cloudflare/workers-types": "5.20261210.1",
     "@effect/platform-node": "4.2.1",
-    "@types/node": "^24.0.0",
+    "@types/node": "24.19.5",
     "alchemy": "2.0.0-beta.88",
-    "esbuild": "^0.27.0",
+    "esbuild": "0.27.7",
     "happy-dom": "21.0.4",
     "miniflare": "5.20261208.1",
     "posthog-js": "1.458.10",
     "posthog-node": "6.9.0",
-    "prettier": "^3.10.1",
-    "tsx": "^4.23.15",
-    "typescript": "^5.9.3"
+    "prettier": "3.10.2",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "@waystone/infra": "workspace:*"
   }
 }

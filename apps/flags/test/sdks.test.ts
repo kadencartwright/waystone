@@ -1,10 +1,10 @@
 import { ErrorCode, OpenFeature } from "@openfeature/server-sdk"
 import { Effect, Fiber, Redacted } from "effect"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
-import { sampleConfig, sampleContext } from "../src/core/sample.ts"
-import { Flagstone, make, makeQueryClient, variablesFor } from "../src/effect.ts"
-import { FlagstoneProvider } from "../src/openfeature.ts"
-import type { ClientOptions } from "../src/sdk.ts"
+import { sampleConfig, sampleContext } from "@waystone/core/sample"
+import { Flagstone, make, makeQueryClient, variablesFor } from "@waystone/server/effect"
+import { FlagstoneProvider } from "@waystone/server/openfeature"
+import type { ClientOptions } from "@waystone/server"
 import { local } from "../scripts/local.ts"
 
 const admin = "sdks-spec-admin".repeat(4)

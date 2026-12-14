@@ -1,4 +1,4 @@
-import type { Columns, QuerySpec, Row, StudioWrite, Values } from "../src/core/studio.ts"
+import type { Columns, QuerySpec, Row, StudioWrite, Values } from "@waystone/core/studio"
 
 const DAY = 86_400_000
 const noon = (now: number) => Math.floor(now / DAY) * DAY + DAY / 2

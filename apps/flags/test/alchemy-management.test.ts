@@ -6,7 +6,7 @@ import {
   readDeclaration,
   syncRelease,
   syncReleaseEffect,
-} from "../src/alchemy.ts"
+} from "@waystone/infra/management"
 
 const origin = "http://127.0.0.1:41234"
 const token = "deployment-credential"

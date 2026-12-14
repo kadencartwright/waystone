@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, it } from "vitest"
 import { local } from "../scripts/local.ts"
-import { sampleConfig } from "../src/core/sample.ts"
+import { sampleConfig } from "@waystone/core/sample"
 
 const owner = "owner".repeat(8)
 let runtime: Awaited<ReturnType<typeof local>>

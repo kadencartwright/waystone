@@ -1,6 +1,6 @@
-import type { Fact } from "../../../../packages/protocol/index.js"
-import type { Experiment, Flag } from "../core/types.js"
-import { activationKey, metricsFor, isNumeric } from "../core/measurement.js"
+import type { Fact } from "@waystone/protocol"
+import type { Experiment, Flag } from "@waystone/core/types"
+import { activationKey, metricsFor, isNumeric } from "@waystone/core/measurement"
 import { mac, unitHash, type Env } from "./common.js"
 
 export type Study = Flag & { experiment: Experiment }

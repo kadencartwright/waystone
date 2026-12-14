@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHmac } from "node:crypto";
 import { demo, signed, local, eventually } from "./local.ts";
-import { eventFields, identityFields } from "../src/contract.ts";
+import { eventFields, identityFields } from "@waystone/protocol/contract";
 
 function checkRows(
   schema: Record<string, string>,

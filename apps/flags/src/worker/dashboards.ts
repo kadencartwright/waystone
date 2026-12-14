@@ -7,9 +7,9 @@ import type {
   TileRequest,
   Values,
   Versioned,
-} from "../core/studio.js"
+} from "@waystone/core/studio"
 import type { Actor } from "./governance.js"
-import { chart, check, identifier, object, revision, title, validateValues, format } from "./studioSql.js"
+import { chart, check, identifier, object, revision, title, validateValues, format } from "@waystone/core/studioSql"
 
 type Board = Dashboard & Versioned & { author?: string }
 type Share = { key: string; password?: string; expiresAt?: number; version: number }

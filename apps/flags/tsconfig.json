@@ -1,29 +1,14 @@
 {
+  "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "target": "ES2023",
-    "lib": [
-      "ES2023",
-      "DOM",
-      "DOM.Iterable"
-    ],
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "strict": true,
-    "allowImportingTsExtensions": true,
-    "noEmit": true,
-    "skipLibCheck": true,
     "types": [
       "@cloudflare/workers-types",
       "node"
     ]
   },
   "include": [
-    "alchemy.run.ts",
-    "alchemy.dev.ts",
-    "alchemy.flags.ts",
-    "alchemy.flags.local.ts",
-    "alchemy.metrics.ts",
-    "alchemy.metrics.local.ts",
+    "alchemy*.ts",
+    "infra*.ts",
     "src",
     "scripts",
     "test",

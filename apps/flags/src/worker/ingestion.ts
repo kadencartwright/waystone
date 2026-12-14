@@ -4,7 +4,7 @@ import * as Context from "effect/Context"
 import * as Data from "effect/Data"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
-import { parseBridges, type Bridge } from "../../../../packages/protocol/bridges.ts"
+import { parseBridges, type Bridge } from "@waystone/protocol/bridges"
 import { fault, type Env } from "./common.js"
 
 export const bridges = (env: Env) =>

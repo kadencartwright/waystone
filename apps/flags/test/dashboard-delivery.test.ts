@@ -9,8 +9,8 @@ import {
   subscribable,
   type AlertRule,
   type Subscription,
-} from "../src/core/dashboardDelivery.ts"
-import type { Result } from "../src/core/studio.ts"
+} from "@waystone/core/dashboardDelivery"
+import type { Result } from "@waystone/core/studio"
 import { signature } from "../src/worker/hooks.ts"
 
 const rule: AlertRule = { column: "value", reduction: "last", comparison: "above", threshold: 10 }

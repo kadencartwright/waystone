@@ -1,5 +1,5 @@
-import { eventFields, factFields, identityFields } from "../../../ingest/src/contract.ts"
-import type { Columns } from "../core/studio.js"
+import { eventFields, factFields, identityFields } from "@waystone/protocol/contract"
+import type { Columns } from "@waystone/core/studio"
 
 const types = { string: "TEXT", int64: "INTEGER", bool: "INTEGER", float64: "REAL" } as const
 const columns = (fields: Record<string, keyof typeof types>): Columns =>

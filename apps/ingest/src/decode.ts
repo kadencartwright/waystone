@@ -7,9 +7,9 @@ import {
   flag,
   uuidFormat,
   normalize,
-} from "../../../packages/protocol/validation.ts";
-export { DecodeError } from "../../../packages/protocol/validation.ts";
-import type { Capture } from "./contract.ts";
+} from "@waystone/protocol/validation";
+export { DecodeError } from "@waystone/protocol/validation";
+import type { Capture } from "@waystone/protocol/contract";
 
 type Fields = Record<string, unknown>;
 const maxBody = 1024 * 1024;

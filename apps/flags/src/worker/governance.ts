@@ -1,4 +1,4 @@
-import type { Config } from "../core/types.js"
+import type { Config } from "@waystone/core/types"
 import { measurementPins } from "./metrics.js"
 import * as Effect from "effect/Effect"
 import { sha256 } from "@noble/hashes/sha2.js"
@@ -7,7 +7,7 @@ import { authenticated, conflict, dbCall, fault, json, readBody, type Env } from
 import { checkAudiences } from "./audiences.js"
 import { latest, prepareRelease, publish, writeBatch, type Proposal } from "./releases.js"
 import { results } from "./experiments.js"
-import type { Flag } from "../core/types.js"
+import type { Flag } from "@waystone/core/types"
 
 const checkReleaseInputs = (env: Env, name: string, config: Config) =>
   Effect.gen(function* () {

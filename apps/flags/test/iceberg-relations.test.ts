@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { expect, it } from "vitest"
-import { eventFields, factFields, identityFields } from "../../ingest/src/contract.ts"
-import { table } from "../../ingest/tests/lake.ts"
+import { eventFields, factFields, identityFields } from "@waystone/protocol/contract"
+import { table } from "@waystone/protocol/testing/lake"
 import { datasetAliases, icebergTables, ingestionRelations } from "../src/worker/icebergRelations.ts"
 
 const prefix = (...names: string[]) =>

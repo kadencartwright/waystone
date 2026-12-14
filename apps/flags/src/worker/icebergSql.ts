@@ -1,5 +1,5 @@
 import { locationOf, parse, type Expr, type OrderByStatement, type Statement } from "pgsql-ast-parser"
-import { check, StudioError, type Plan } from "./studioSql.js"
+import { check, StudioError, type Plan } from "@waystone/core/studioSql"
 
 // The catalog token can read multiple projects. Treat the parser only as a
 // front end. Emit SQL from a closed set of nodes, never the submitted text.

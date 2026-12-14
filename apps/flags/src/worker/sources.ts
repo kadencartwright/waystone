@@ -2,8 +2,8 @@ import * as Data from "effect/Data"
 import * as Effect from "effect/Effect"
 import { BasinSql } from "./basinSql.js"
 import { readWarehouseText, type WarehouseReadError } from "./warehouseRead.js"
-import type { Columns, Row } from "../core/studio.js"
-import { byteLength, identifier, object, snapshot, StudioError } from "./studioSql.js"
+import type { Columns, Row } from "@waystone/core/studio"
+import { byteLength, identifier, object, snapshot, StudioError } from "@waystone/core/studioSql"
 
 // Operator-owned destinations. The control plane only receives names, kinds and cadences.
 // A pull returns one complete replacement or throws. Failed pages are never published.

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest"
 import * as Effect from "effect/Effect"
 import { local } from "../scripts/local.ts"
-import type { Config, Context } from "../src/core/types.ts"
+import type { Config, Context } from "@waystone/core/types"
 import type { Env } from "../src/worker/common.ts"
 import { audiences, checkAudiences, enrich, observe, purgeAudiences } from "../src/worker/audiences.ts"
 

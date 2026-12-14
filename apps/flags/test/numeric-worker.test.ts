@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "vitest"
 import { local } from "../scripts/local.ts"
-import { createClient, evaluate } from "../src/sdk.ts"
-import type { Config, Experiment } from "../src/core/types.ts"
+import { createClient, evaluate } from "@waystone/server"
+import type { Config, Experiment } from "@waystone/core/types"
 
 const admin = "numeric-admin-".repeat(4)
 let mf: Awaited<ReturnType<typeof local>>

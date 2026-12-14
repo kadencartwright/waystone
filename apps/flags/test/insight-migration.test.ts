@@ -1,8 +1,8 @@
 import { DatabaseSync } from "node:sqlite"
 import { afterEach, expect, it } from "vitest"
 import { studioDemo, studioEvents } from "../examples/studio.ts"
-import type { Row, Values } from "../src/core/studio.ts"
-import { definition, physical, select, snapshot, sqlPlan, validateValues } from "../src/worker/studioSql.ts"
+import type { Row, Values } from "@waystone/core/studio"
+import { definition, physical, select, snapshot, sqlPlan, validateValues } from "@waystone/core/studioSql"
 
 const day = 86400000
 const fall = Date.parse("2026-11-02T12:00:00Z")

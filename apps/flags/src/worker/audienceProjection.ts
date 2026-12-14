@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect"
-import type { Context, Json } from "../core/types.js"
-import { validateContext } from "../core/engine.js"
+import type { Context, Json } from "@waystone/core/types"
+import { validateContext } from "@waystone/core/engine"
 import { dbCall, fault, mac, validated, type Env, type Fault } from "./common.js"
 
 export const HOUR = 3_600_000

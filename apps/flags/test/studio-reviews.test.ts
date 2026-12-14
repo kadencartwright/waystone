@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest"
-import type { ReviewAction, StudioChange } from "../src/core/studio.ts"
+import type { ReviewAction, StudioChange } from "@waystone/core/studio"
 import { review } from "../src/worker/studioReviews.ts"
 
 it("revalidates pinned models and enforces expiry even on a previously approved change", () => {

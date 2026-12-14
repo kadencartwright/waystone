@@ -1,7 +1,7 @@
 import { Response } from "miniflare"
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest"
 import { local } from "../scripts/local.ts"
-import type { QuerySpec, Result, StudioCatalog } from "../src/core/studio.ts"
+import type { QuerySpec, Result, StudioCatalog } from "@waystone/core/studio"
 
 const owner: string = crypto.randomUUID()
 const token = crypto.randomUUID()

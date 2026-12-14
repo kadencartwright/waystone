@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { performance } from "node:perf_hooks"
 import { local } from "./local.ts"
-import { sampleContext, sampleConfig } from "../src/core/sample.ts"
-import { createClient } from "../src/sdk.ts"
+import { sampleContext, sampleConfig } from "@waystone/core/sample"
+import { createClient } from "@waystone/server"
 
 const admin = "benchmark-only".repeat(4)
 const runtime = await local({ admin, secret: "benchmark-secret".repeat(3) })

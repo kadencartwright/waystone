@@ -6,7 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import assert from "node:assert/strict"
 import { local } from "./local.ts"
-import type { StudioCatalog } from "../src/core/studio.ts"
+import type { StudioCatalog } from "@waystone/core/studio"
 
 const token = randomUUID()
 const runtime = await local({ admin: token, secret: randomUUID() })

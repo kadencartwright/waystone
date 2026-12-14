@@ -3,7 +3,7 @@ import { parseProjects, type Project } from "./config.ts";
 import type { ErasureResponse } from "./privacy.ts";
 import { read, decode } from "./decode.ts";
 import { explicitMutation } from "./identity.ts";
-import type { Capture, FactRow } from "./contract.ts";
+import type { Capture, FactRow } from "@waystone/protocol/contract";
 import { authenticated, decodeBridge } from "./bridge.ts";
 
 export type Receipt = {

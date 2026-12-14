@@ -2,15 +2,16 @@ import * as Effect from "effect/Effect"
 import { basinLayer, type BasinSql } from "./basinSql.js"
 import { review } from "./studioReviews.js"
 import { DashboardStore, admin, controls, type RemoteSpecs } from "./dashboards.js"
-import { compileInsight, compileDrill, isEventMetric } from "../core/insights.js"
+import { compileInsight, compileDrill, isEventMetric } from "@waystone/core/insights"
 import type { Actor } from "./governance.js"
 import { scheduledDatasets } from "./listenerRun.js"
 import { icebergTables } from "./icebergRelations.js"
 import { Lake, lakes, type LakeEnv, type LakeConfig } from "./lake.js"
 import { changedRows, WarehousePrivacy, type Erase } from "./warehousePrivacy.js"
-import { metricQueries, type MetricSpec, type PublishedMetric } from "../core/metrics.js"
-import { membership, metricKey, verifyPins, type Pin } from "./metrics.js"
-import type { CaptureRow, Fact } from "../../../../packages/protocol/index.js"
+import { metricQueries, type MetricSpec, type PublishedMetric } from "@waystone/core/metrics"
+import { membership } from "@waystone/core/membership"
+import { metricKey, verifyPins, type Pin } from "./metrics.js"
+import type { CaptureRow, Fact } from "@waystone/protocol"
 import type {
   Columns,
   TileRequest,
@@ -24,7 +25,7 @@ import type {
   TableInfo,
   Values,
   Versioned,
-} from "../core/studio.js"
+} from "@waystone/core/studio"
 import {
   byteLength,
   check,
@@ -39,7 +40,7 @@ import {
   validateValues,
   type Pins,
   type Plan,
-} from "./studioSql.js"
+} from "@waystone/core/studioSql"
 
 type Entry = CaptureRow | Fact | { confirmedLink: string; distinct_id: string; subject: string }
 type Source = StudioCatalog["sources"][number]

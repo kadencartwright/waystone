@@ -3,33 +3,37 @@
   "type": "module",
   "version": "0.1.0",
   "private": true,
-  "workspaces": [
-    "apps/flags",
-    "apps/ingest"
-  ],
   "engines": {
     "node": ">=24.11.1 <25"
   },
   "scripts": {
-    "dev": "npm run dev -w flagstone",
-    "build": "npm run build -w flagstone",
-    "typecheck": "npm run typecheck --workspaces",
-    "test": "npm test --workspaces && node --test scripts/*.test.mjs",
-    "check": "npm run typecheck && npm run build && npm test && npm run demo",
-    "verify": "npm run check && npm run test:ui && npm run test:extra",
-    "test:lake-scale": "tsx apps/flags/scripts/test-lake-scale.ts",
+    "dev": "TURBO_TELEMETRY_DISABLED=1 turbo --no-update-notifier run dev --filter=@waystone/flags",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test && node --test scripts/*.test.mjs",
+    "check": "turbo run typecheck build test && node --test scripts/*.test.mjs && pnpm demo",
+    "verify": "pnpm check && pnpm test:ui && pnpm test:extra",
+    "test:lake-scale": "pnpm --filter @waystone/flags test:lake-scale",
+    "test:ui": "turbo run test:console test:browser",
+    "test:extra": "turbo run test:alchemy test:dotnet",
+    "mcp": "node apps/mcp/src/index.mjs",
     "cost:acceptance": "node scripts/cost-acceptance.mjs",
-    "test:ui": "npm run test:console -w flagstone && npm run test:browser -w flagstone",
-    "test:extra": "npm run test:alchemy -w flagstone && npm run test:dotnet -w flagstone",
-    "mcp": "node scripts/mcp.mjs",
     "demo": "node scripts/demo.mjs",
     "cost": "node scripts/cost.mjs",
     "shadow": "node scripts/shadow.mjs",
     "compare:reports": "node scripts/compare-reports.mjs",
     "configure": "node scripts/configure.mjs"
   },
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "zod": "^4.6.7"
+  "packageManager": "pnpm@11.20.0",
+  "devDependencies": {
+    "@waystone/browser": "workspace:*",
+    "@waystone/core": "workspace:*",
+    "@waystone/protocol": "workspace:*",
+    "@waystone/server": "workspace:*",
+    "esbuild": "0.28.2",
+    "prettier": "3.10.2",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "turbo": "2.11.14"
   }
 }

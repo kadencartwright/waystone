@@ -2,9 +2,9 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { randomUUID } from "node:crypto"
 import { fileURLToPath } from "node:url"
-import { createClient } from "../apps/flags/src/sdk.ts"
-import { createBrowserClient } from "../apps/flags/src/browser.ts"
-import { sampleConfig, sampleContext } from "../apps/flags/src/core/sample.ts"
+import { createClient } from "@waystone/server"
+import { createBrowserClient } from "@waystone/browser"
+import { sampleConfig, sampleContext } from "@waystone/core/sample"
 
 test("consent, identity authority and erasure across local Workers", async (t) => {
   const owner = randomUUID()

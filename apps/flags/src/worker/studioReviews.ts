@@ -1,8 +1,8 @@
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
-import type { ReviewAction, StudioChange, StudioReview } from "../core/studio.js"
+import type { ReviewAction, StudioChange, StudioReview } from "@waystone/core/studio"
 import type { Actor } from "./governance.js"
-import { check } from "./studioSql.js"
+import { check } from "@waystone/core/studioSql"
 
 type Item = Omit<StudioReview, "canReview"> & {
   authorId: string

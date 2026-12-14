@@ -2,9 +2,9 @@ import { localWarehouse } from "./localTargets.js"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
-import type { Row } from "../core/studio.js"
+import type { Row } from "@waystone/core/studio"
 import { logBasinUsage } from "./basinUsage.js"
-import { object } from "./studioSql.js"
+import { object } from "@waystone/core/studioSql"
 import { readWarehouseText, WarehouseReadError } from "./warehouseRead.js"
 
 type Connection = { warehouse: string; token: string; logUsage?: boolean }

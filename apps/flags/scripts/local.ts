@@ -62,7 +62,7 @@ export async function local(options: {
             BRIDGES: { type: "text", value: JSON.stringify(options.bridges ?? {}) },
             UNIT_SECRET: { type: "text", value: options.secret },
           },
-          assets: options.assets ? { directory: "dist", hasUserWorker: true } : undefined,
+          assets: options.assets ? { directory: "../console/dist", hasUserWorker: true } : undefined,
         },
       },
     ],

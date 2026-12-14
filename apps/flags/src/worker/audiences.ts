@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect"
-import { validateConfig } from "../core/engine.js"
-import type { Condition, Config, Flag } from "../core/types.js"
+import { validateConfig } from "@waystone/core/engine"
+import type { Condition, Config, Flag } from "@waystone/core/types"
 import { dbCall, fault, json, readBody, validated, type Env, type Fault } from "./common.js"
 import { auditStatement, requireAdmin, type Actor } from "./governance.js"
 import { writeBatch } from "./releases.js"

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
-import { createClient, variablesFor } from "../src/sdk.ts"
+import { createClient, variablesFor } from "@waystone/server"
 import { chromium } from "playwright"
 import { local } from "./local.ts"
 

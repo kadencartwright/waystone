@@ -1,8 +1,8 @@
 import * as Effect from "effect/Effect"
-import { check, StudioError } from "./studioSql.js"
+import { check, StudioError } from "@waystone/core/studioSql"
 import { listenerPartition } from "./listenerIncremental.js"
 import type { Command } from "./listenerIndex.js"
-import type { Row } from "../core/studio.js"
+import type { Row } from "@waystone/core/studio"
 import {
   basin,
   chain,

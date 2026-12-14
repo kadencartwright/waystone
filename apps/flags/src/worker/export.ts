@@ -4,7 +4,7 @@ import { confirmedProfiles } from "./audienceProjection.js"
 import { requireAdmin, type Actor } from "./governance.js"
 
 import { bridges, Ingestion } from "./ingestion.js"
-import type { Bridge } from "../../../../packages/protocol/bridges.ts"
+import type { Bridge } from "@waystone/protocol/bridges"
 type Lane = "batch" | "facts"
 type Row = { id: number; payload: string; attempts: number }
 const lanes: Lane[] = ["batch", "facts"]

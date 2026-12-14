@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { chromium } from "playwright"
 import { local } from "./local.ts"
-import { createClient } from "../src/sdk.ts"
+import { createClient } from "@waystone/server"
 
 const admin = crypto.randomUUID()
 const runtime = await local({ admin, secret: crypto.randomUUID(), assets: true })
@@ -81,6 +81,16 @@ try {
   const paint = page.locator(".sql-editor:visible .sql-source")
   const multiline = "SELECT '<span>:inside</span>' AS sample" + "\n".repeat(18) + "FROM listeners"
   await sql.fill(multiline)
+  // A malformed catalog must produce a recoverable error without unmounting the draft.
+  const studioEndpoint = origin + "/v1/production/studio"
+  await page.route(studioEndpoint, (route) => route.fulfill({ json: { queries: [] } }), { times: 1 })
+  await button("Refresh").click()
+  const refreshFailure = page.getByText(/Refresh failed. Showing the last available catalog/)
+  await refreshFailure.waitFor()
+  assert.equal(await sql.inputValue(), multiline)
+  await button("Refresh").click()
+  await refreshFailure.waitFor({ state: "hidden" })
+  assert.equal(await sql.inputValue(), multiline)
   await paint.locator(".sql-string").waitFor()
   assert.equal(await paint.textContent(), multiline)
   assert.equal(await paint.locator(".sql-parameter").count(), 0)
@@ -176,7 +186,12 @@ try {
   await page.getByRole("dialog").getByRole("combobox", { name: "Type", exact: true }).selectOption("number")
   await field("Default").fill("2")
   await button("Add choice").click()
+  const overrides = page.getByPlaceholder('{"pathname":"/listen"}').first()
+  await overrides.fill("{")
   await field("Choice label").fill("At least two")
+  assert.equal(await overrides.inputValue(), "{")
+  assert.equal(await overrides.evaluate((node) => (node as HTMLInputElement).checkValidity()), false)
+  await overrides.fill("")
   await button("Add choice").click()
   await field("Choice label").last().fill("At least ten")
   await field("Choice value").last().fill("10")

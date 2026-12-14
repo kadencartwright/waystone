@@ -1,8 +1,8 @@
 import { resolve } from "node:path"
 import ts from "typescript"
 import { expect, it } from "vitest"
-import { generateBindings } from "../src/core/bindings.ts"
-import type { Config } from "../src/core/types.ts"
+import { generateBindings } from "@waystone/core/bindings"
+import type { Config } from "@waystone/core/types"
 
 const config: Config = {
   segments: {},
@@ -94,7 +94,6 @@ export const wrong: string = readVariable(evaluation, "cart.limit", 2)
       module: resolution === "Bundler" ? ts.ModuleKind.ESNext : ts.ModuleKind.NodeNext,
       moduleResolution: ts.ModuleResolutionKind[resolution],
       allowImportingTsExtensions: true,
-      paths: { "@waystone/server": [resolve("src/sdk.ts")] },
     }
     const host = ts.createCompilerHost(options)
     const original = host.getSourceFile

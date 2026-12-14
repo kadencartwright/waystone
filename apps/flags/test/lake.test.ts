@@ -3,12 +3,12 @@ import { basinLayer, type BasinSql } from "../src/worker/basinSql.ts"
 import { readFileSync } from "node:fs"
 import { local } from "../scripts/local.ts"
 import { scheduledDatasets } from "../src/worker/listenerRun.ts"
-import { table } from "../../ingest/tests/lake.ts"
-import { eventFields, identityFields } from "../../ingest/src/contract.ts"
+import { table } from "@waystone/protocol/testing/lake"
+import { eventFields, identityFields } from "@waystone/protocol/contract"
 import { DatabaseSync } from "node:sqlite"
 import { afterEach, expect, it, vi } from "vitest"
 import { Lake, lakes, type LakeRecord, type Page } from "../src/worker/lake.ts"
-import type { QuerySpec } from "../src/core/studio.ts"
+import type { QuerySpec } from "@waystone/core/studio"
 
 const source = {
   kind: "cursor",

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto"
 import { open, readFile, unlink } from "node:fs/promises"
 import { join } from "node:path"
 import { parseEnv } from "node:util"
-import { environment, parseBridges } from "../packages/protocol/bridges.ts"
+import { environment, parseBridges } from "@waystone/protocol/bridges"
 import { parseProjects } from "../apps/ingest/src/config.ts"
 
 const secret = () => randomBytes(32).toString("hex")
@@ -93,7 +93,7 @@ if (import.meta.main) {
       const read = async (app) => parseEnv(await readFile(path(root, app), "utf8"))
       const count = check(await read("ingest"), await read("flags"))
       console.log("Checked", count, "project connections locally. No network requests were made.")
-    } else throw Error("Run npm run configure -- init staging or npm run configure -- check")
+    } else throw Error("Run pnpm run configure init staging or pnpm run configure check")
   } catch (error) {
     console.error(error.message)
     process.exitCode = 1

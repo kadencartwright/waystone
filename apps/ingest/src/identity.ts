@@ -1,4 +1,4 @@
-import type { Capture, Delivery, IdentityRow } from "./contract.ts";
+import type { Capture, Delivery, IdentityRow } from "@waystone/protocol/contract";
 
 // Per-key clocks prevent an offline device from overwriting a newer trait.
 // Null is a legitimate value. Unsets need an explicit tombstone.

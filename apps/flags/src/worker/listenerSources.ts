@@ -1,5 +1,5 @@
-import type { Columns, Row } from "../core/studio.js"
-import { check, object } from "./studioSql.js"
+import type { Columns, Row } from "@waystone/core/studio"
+import { check, object } from "@waystone/core/studioSql"
 
 // Map the four upstream export contracts before rows enter Iceberg. Preserve
 // decimal clocks as strings so sequence values above 2^53 never round.

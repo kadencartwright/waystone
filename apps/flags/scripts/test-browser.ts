@@ -2,9 +2,9 @@ import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import { build } from "esbuild"
 import { chromium } from "playwright"
-import type { BrowserClient, BrowserEvaluation, WaymarkIdentity } from "../src/browser.ts"
-import { sampleConfig, sampleContext } from "../src/core/sample.ts"
-import { createClient, type BrowserSession } from "../src/sdk.ts"
+import type { BrowserClient, BrowserEvaluation, WaymarkIdentity } from "@waystone/browser"
+import { sampleConfig, sampleContext } from "@waystone/core/sample"
+import { createClient, type BrowserSession } from "@waystone/server"
 import { local } from "./local.ts"
 
 // Playwright serves only the example application and its authenticated session endpoint.
@@ -77,8 +77,8 @@ try {
     stdin: {
       resolveDir: process.cwd(),
       contents: `
-        import { createBrowserClient } from "./src/browser.ts"
-        import { FlagstoneWebProvider } from "./src/browser-openfeature.ts"
+        import { createBrowserClient } from "@waystone/browser"
+        import { FlagstoneWebProvider } from "@waystone/browser/openfeature"
         import { OpenFeature } from "@openfeature/web-sdk"
 
         const options = {

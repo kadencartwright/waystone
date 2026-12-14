@@ -2,11 +2,11 @@
 // against historical users or export their identifiers, profiles or event data.
 import { readFileSync } from "node:fs"
 import { parseArgs, isDeepStrictEqual } from "node:util"
-import { bindings, isNumeric, matches, metricsFor } from "../apps/flags/src/core/measurement.ts"
-import { analyze } from "../apps/flags/src/core/stats.ts"
-import { validateConfig } from "../apps/flags/src/core/validation.ts"
+import { bindings, isNumeric, matches, metricsFor } from "@waystone/core/measurement"
+import { analyze } from "@waystone/core/stats"
+import { validateConfig } from "@waystone/core/validation"
 
-const pilot = new URL("../apps/flags/examples/share.json", import.meta.url)
+const pilot = new URL("../packages/core/examples/share.json", import.meta.url)
 const isObject = (v) => v && typeof v === "object" && !Array.isArray(v)
 const text = (v) => typeof v === "string" && v.trim() !== ""
 const time = (v) => Number.isSafeInteger(v) && v >= 0 && v <= 253402300799999

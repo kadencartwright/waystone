@@ -1,4 +1,4 @@
-import { deploymentState } from "../../packages/infra/state.ts"
+import { deploymentState } from "@waystone/infra/state"
 import * as Output from "alchemy/Output"
 import { application } from "./infra-app.ts"
 import { lakeResources } from "./infra-lake.ts"

@@ -1,4 +1,4 @@
-import { object } from "./studioSql.js"
+import { object } from "@waystone/core/studioSql"
 
 const counter = (value: unknown) =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null

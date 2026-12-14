@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect"
 import { ListenerIncremental, type ListenerModel } from "./listenerIncremental.js"
 import type { ListenerProfile } from "./listenerSources.js"
-import type { Row } from "../core/studio.js"
+import type { Row } from "@waystone/core/studio"
 
 export type Command =
   | { op: "start"; reset: boolean }

@@ -1,11 +1,11 @@
 import { Response } from "miniflare"
 import assert from "node:assert/strict"
 import { DatabaseSync } from "node:sqlite"
-import { table } from "../../ingest/tests/lake.ts"
-import { eventFields, identityFields } from "../../ingest/src/contract.ts"
+import { table } from "@waystone/protocol/testing/lake"
+import { eventFields, identityFields } from "@waystone/protocol/contract"
 import { chromium, type Locator } from "playwright"
 import { studioDemo, studioEvents } from "../examples/studio.ts"
-import { createClient } from "../src/sdk.ts"
+import { createClient } from "@waystone/server"
 import { local } from "./local.ts"
 
 // Exercise the full capture → query → visualization → drill path in disposable D1.

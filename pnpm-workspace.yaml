@@ -1,0 +1,22 @@
+packages:
+  - apps/*
+  - packages/*
+
+# Never run an implicit install when starting a local service.
+verifyDepsBeforeRun: error
+
+allowBuilds:
+  esbuild: true
+  workerd: true
+  core-js: false
+
+minimumReleaseAgeExclude:
+  - posthog-js@1.458.10
+
+# Alchemy's runtime allows newer prereleases, but its Cloudflare preset pins rc.24.
+overrides:
+  '@alchemy.run/cloudflare-runtime>unenv': 2.0.0-rc.24
+
+# This CLI release checks the npm registry even with telemetry disabled.
+patchedDependencies:
+  alchemy@2.0.0-beta.88: patches/alchemy-disable-version-check.patch

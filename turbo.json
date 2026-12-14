@@ -1,0 +1,123 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "globalDependencies": [
+    "tsconfig.base.json"
+  ],
+  "tasks": {
+    "build": {
+      "dependsOn": [
+        "^build"
+      ],
+      "outputs": [
+        "dist/**"
+      ]
+    },
+    "@waystone/flags#build": {
+      "dependsOn": [
+        "^build",
+        "@waystone/console#build"
+      ],
+      "outputs": [
+        "build/worker.mjs"
+      ]
+    },
+    "@waystone/server#build": {
+      "dependsOn": [
+        "^build"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/scripts/build-sdk.mjs"
+      ],
+      "outputs": [
+        "dist/**"
+      ]
+    },
+    "@waystone/browser#build": {
+      "dependsOn": [
+        "^build"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/scripts/build-sdk.mjs"
+      ],
+      "outputs": [
+        "dist/**"
+      ]
+    },
+    "typecheck": {
+      "dependsOn": [
+        "^typecheck"
+      ]
+    },
+    "test": {
+      "dependsOn": [
+        "^typecheck"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!**/*.md"
+      ]
+    },
+    "@waystone/flags#test": {
+      "dependsOn": [
+        "^typecheck"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/ingest/sql/**",
+        "$TURBO_ROOT$/scripts/local-basin.py"
+      ]
+    },
+    "@waystone/mcp#test": {
+      "dependsOn": [
+        "^typecheck"
+      ],
+      "cache": false
+    },
+    "dev": {
+      "dependsOn": [
+        "@waystone/console#build"
+      ],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": [
+        "UV_*",
+        "WAYSTONE_LOCAL_COMMIT_MS",
+        "XDG_*",
+        "ALCHEMY_TELEMETRY_DISABLED"
+      ]
+    },
+    "test:console": {
+      "dependsOn": [
+        "@waystone/console#build"
+      ],
+      "cache": false,
+      "passThroughEnv": [
+        "PLAYWRIGHT_*",
+        "CHART_SHOTS"
+      ]
+    },
+    "test:browser": {
+      "cache": false,
+      "passThroughEnv": [
+        "PLAYWRIGHT_*"
+      ]
+    },
+    "test:alchemy": {
+      "cache": false,
+      "passThroughEnv": [
+        "UV_*",
+        "XDG_*",
+        "ALCHEMY_TELEMETRY_DISABLED"
+      ]
+    },
+    "test:dotnet": {
+      "cache": false,
+      "passThroughEnv": [
+        "DOTNET_*",
+        "NUGET_*"
+      ]
+    }
+  }
+}

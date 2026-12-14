@@ -2,10 +2,10 @@ import { afterAll, beforeAll, expect, it } from "vitest"
 import { Response } from "miniflare"
 import { local } from "../scripts/local.ts"
 import { mac } from "../src/worker/common.ts"
-import { createClient, createQueryClient, renderedFlags } from "../src/sdk.ts"
-import type { QuerySpec, Values, Result } from "../src/core/studio.ts"
-import type { Config } from "../src/core/types.ts"
-import pilot from "../examples/share.json"
+import { createClient, createQueryClient, renderedFlags } from "@waystone/server"
+import type { QuerySpec, Values, Result } from "@waystone/core/studio"
+import type { Config } from "@waystone/core/types"
+import pilot from "@waystone/core/examples/share.json"
 
 const admin = crypto.randomUUID()
 let origin: string

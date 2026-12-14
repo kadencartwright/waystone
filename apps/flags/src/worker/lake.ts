@@ -5,12 +5,12 @@ import { readWarehouseText } from "./warehouseRead.js"
 import { canIncrement, keyedPage, validateKeyedModel } from "./keyedModels.js"
 import { listenerModels, type ListenerModel } from "./listenerIncremental.js"
 import { groupFor, ListenerRun, validateListeners, listenerState } from "./listenerRun.js"
-import { membership } from "./metrics.js"
+import { membership } from "@waystone/core/membership"
 import { listenerProfiles, listenerRow, type ListenerProfile } from "./listenerSources.js"
 import * as Effect from "effect/Effect"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
-import type { LakeInfo, Columns, Params, QuerySpec, Result, Row, Values } from "../core/studio.js"
+import type { LakeInfo, Columns, Params, QuerySpec, Result, Row, Values } from "@waystone/core/studio"
 import {
   byteLength,
   check,
@@ -21,7 +21,7 @@ import {
   sqlPlan,
   StudioError,
   validateValues,
-} from "./studioSql.js"
+} from "@waystone/core/studioSql"
 
 export type LakeRecord = {
   project_id: string

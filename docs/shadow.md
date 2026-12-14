@@ -10,7 +10,7 @@ node scripts/shadow.mjs --events ./pilot.jsonl --project pilot \
   --cutoff 2026-11-02T12:30:00Z
 ```
 
-The [default pilot](../apps/flags/examples/share.json) uses experiment `share-v1` on `episode-share-unlocks`. To use a different release, pass its raw configuration with `--design FILE --experiment ID`. Use the version that was active for the export, including its event catalog. The reducer validates the config and imports the [event matchers](../packages/core/src/measurement.ts) and [statistical engine](../packages/core/src/stats.ts) from the running product.
+The [default pilot](../packages/core/examples/share.json) uses experiment `share-v1` on `episode-share-unlocks`. To use a different release, pass its raw configuration with `--design FILE --experiment ID`. Use the version that was active for the export, including its event catalog. The reducer validates the config and imports the [event matchers](../packages/core/src/measurement.ts) and [statistical engine](../packages/core/src/stats.ts) from the running product.
 
 ## Prepare the input
 

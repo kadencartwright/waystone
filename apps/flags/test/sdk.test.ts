@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest"
-import { createClient } from "../src/sdk.ts"
-import { sampleConfig, sampleContext } from "../src/core/sample.ts"
+import { createClient } from "@waystone/server"
+import { sampleConfig, sampleContext } from "@waystone/core/sample"
 
 const settings = { origin: "https://flags.example", key: "fs_test", environment: "prod" }
 afterEach(() => vi.restoreAllMocks())

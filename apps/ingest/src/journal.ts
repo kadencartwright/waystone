@@ -9,7 +9,7 @@ import {
   type EventRow,
   type FactRow,
   type IdentityRow,
-} from "./contract.ts";
+} from "@waystone/protocol/contract";
 import type { Receipt, Rejection } from "./handler.ts";
 import {
   CapacityError,

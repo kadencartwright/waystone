@@ -1,7 +1,7 @@
-import { deploymentState } from "../../packages/infra/state.ts"
+import { deploymentState } from "@waystone/infra/state"
 import * as Alchemy from "alchemy"
 import { Effect } from "effect"
-import { readDeclaration, release, releaseProvider, type ReleaseSpec } from "./src/alchemy.ts"
+import { readDeclaration, release, releaseProvider, type ReleaseSpec } from "@waystone/infra/management"
 
 export const flagsStack = (local: boolean) =>
   Alchemy.Stack(

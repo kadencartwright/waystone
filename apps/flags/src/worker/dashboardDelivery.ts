@@ -9,8 +9,8 @@ import {
   type AlertState,
   type Subscription,
   type Subscriptions,
-} from "../core/dashboardDelivery.js"
-import type { Result, StudioCatalog } from "../core/studio.js"
+} from "@waystone/core/dashboardDelivery"
+import type { Result, StudioCatalog } from "@waystone/core/studio"
 import { dbCall, fault, json, mac, readBody, validated, type Env } from "./common.js"
 import { auditStatement, requireAdmin, type Actor } from "./governance.js"
 import { sendNotification, signature } from "./hooks.js"

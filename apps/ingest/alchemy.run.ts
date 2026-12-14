@@ -1,8 +1,8 @@
-import { deploymentState } from "../../packages/infra/state.ts";
+import { deploymentState } from "@waystone/infra/state";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { Stack } from "alchemy";
 import { Config, Effect, Redacted } from "effect";
-import { resources } from "./infra/resources.ts";
+import { resources } from "@waystone/infra/ingestion";
 import { parseProjects } from "./src/config.ts";
 
 export default Stack(

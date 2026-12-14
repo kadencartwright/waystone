@@ -1,9 +1,9 @@
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import { Config, Console, Data, Effect, Redacted, Schedule } from "effect"
-import share from "../examples/share.json" with { type: "json" }
+import share from "@waystone/core/examples/share.json" with { type: "json" }
 import { studioDemo, studioEvents } from "../examples/studio.ts"
-import type { StudioCatalog, StudioWrite } from "../src/core/studio.ts"
-import { make, renderedFlags } from "../src/effect.ts"
+import type { StudioCatalog, StudioWrite } from "@waystone/core/studio"
+import { make, renderedFlags } from "@waystone/server/effect"
 
 class SeedError extends Data.TaggedError("SeedError")<{ message: string; status?: number }> {}
 

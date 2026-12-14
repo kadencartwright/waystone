@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { fileURLToPath } from "node:url"
 import { compileIceberg, icebergFunctions } from "../src/worker/icebergSql.ts"
-import { sqlPlan } from "../src/worker/studioSql.ts"
+import { sqlPlan } from "@waystone/core/studioSql"
 
 const script = fileURLToPath(new URL("../../../scripts/local-basin.py", import.meta.url))
 const token = randomUUID()

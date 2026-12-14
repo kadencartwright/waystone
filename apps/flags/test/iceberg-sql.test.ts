@@ -1,6 +1,6 @@
 import { expect, it } from "vitest"
 import { compileIceberg } from "../src/worker/icebergSql.ts"
-import { sqlPlan } from "../src/worker/studioSql.ts"
+import { sqlPlan } from "@waystone/core/studioSql"
 const catalog = new Set(["events", "facts", "identities", "orders"])
 const compile = (sql: string) => compileIceberg(sqlPlan(sql, {}), catalog)
 it.each([

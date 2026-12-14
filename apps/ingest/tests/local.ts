@@ -4,7 +4,7 @@ import {
   convertV4MiniflareOptions,
   Response as LocalResponse,
 } from "miniflare";
-import type { Delivery, FactRow } from "../src/contract.ts";
+import type { Delivery, FactRow } from "@waystone/protocol/contract";
 import type { Project } from "../src/config.ts";
 
 export const demo = {

@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect"
 import type { BasinSql } from "./basinSql.js"
-import { check, sqlPlan, StudioError } from "./studioSql.js"
+import { check, sqlPlan, StudioError } from "@waystone/core/studioSql"
 import {
   basin,
   quote,
