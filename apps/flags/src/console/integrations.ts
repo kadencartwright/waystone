@@ -1,12 +1,26 @@
-import { group, handle } from "./view"
-import { Effect } from "effect"
-import { screen } from "./screen"
+import { Command, Component, Query, UiSchema } from "@effect/ui"
+import { Html } from "@effect/ui/html"
+import { Effect, Redacted, Schema } from "effect"
+import { AsyncResult } from "effect/reactivity"
+import { ConsoleApi, RequestError, Session } from "./api"
+import { failureMessage } from "./effects"
 import { RefreshCw } from "./icons"
-import { request, getResource, type Session } from "./api"
 import { Heading, Alert } from "./ui"
+import { group } from "./view"
 
-type Delivery = { version: number; attempt: number; due: number | null; status: number | null }
-type Hooks = { url: string; hosts: string[]; deliveries: Delivery[] }
+const Delivery = Schema.Struct({
+  version: Schema.Int,
+  attempt: Schema.Int,
+  due: Schema.NullOr(Schema.Number),
+  status: Schema.NullOr(Schema.Int),
+})
+type Delivery = typeof Delivery.Type
+const Hooks = Schema.Struct({
+  url: Schema.String,
+  hosts: Schema.Array(Schema.String),
+  deliveries: Schema.Array(Delivery),
+})
+const Secret = Schema.Redacted(Schema.String, { disallowJsonEncode: true })
 const status = (d: Delivery) =>
   d.status === -1
     ? "Cancelled"
@@ -15,67 +29,153 @@ const status = (d: Delivery) =>
       : d.status === 0
         ? "Connection failed"
         : "HTTP " + d.status
-export const Integrations = screen(
-  "Integrations",
-  (_: { session: Session }) => {
-    const resourceAttempt = 0
-    const resourceResult: { data?: Hooks; error?: string } = {}
-    const url = undefined as string | undefined
-    const secret = ""
-    return { resourceAttempt, resourceResult, url, secret }
-  },
-  (ui, { session }) => {
-    const hooks = getResource<Hooks>(ui, session, "hooks")
-    const [url, setUrl] = ui.bind("url")
-    const [secret, setSecret] = ui.bind("secret")
-    const { busy, error, run } = ui.action()
-    const save = (next: string, version?: number) => {
-      if (
-        !version &&
-        hooks.data?.url &&
-        !confirm(
-          "Changing the webhook cancels pending deliveries and invalidates the old signing secret. Continue?",
-        )
-      )
-        return
-      run(
+
+class GetHooks extends Query.Service<GetHooks>()("integrations/GetHooks", {
+  args: { session: Session },
+  success: Hooks,
+  error: RequestError,
+  staleTime: 0,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const { request } = yield* ConsoleApi
+      return ({ session }) => request<typeof Hooks.Type>(session, "hooks")
+    }),
+  )
+}
+const RefreshHooks = Command.make("integrations/RefreshHooks", { args: { session: Session } }, (args) =>
+  GetHooks.invalidate(args).pipe(Effect.as(Component.noop)),
+)
+
+const IntegrationsMessage = UiSchema.TaggedEnum({
+  ClickedRefresh: {},
+  UpdatedUrl: { value: Schema.String },
+  ClickedHideSecret: {},
+  ClickedSave: {},
+  ClickedRemove: {},
+  ClickedRetry: { version: Schema.Int },
+  CancelledSaveHook: {},
+  SucceededSaveHook: { secret: Schema.NullOr(Secret) },
+  FailedSaveHook: { reason: Schema.String },
+  SucceededRetryDelivery: {},
+  FailedRetryDelivery: { reason: Schema.String },
+})
+
+class SaveHook extends Command.Service<SaveHook>()("integrations/SaveHook", {
+  args: { session: Session, url: Schema.String, replacing: Schema.Boolean },
+  success: IntegrationsMessage,
+  mode: "queue",
+  invalidates: ({ session }) => [GetHooks.entry({ session })],
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const { request } = yield* ConsoleApi
+      return ({ session, url, replacing }) =>
         Effect.gen(function* () {
-          const saved = yield* request<{ secret?: string }>(
-            session,
-            version ? "hooks/" + version : "hooks",
-            version ? { retry: true } : { url: next },
+          if (
+            replacing &&
+            !window.confirm(
+              "Changing the webhook cancels pending deliveries and invalidates the old signing secret. Continue?",
+            )
           )
-          if (!version) {
-            setSecret(saved.secret ?? "")
-            setUrl(undefined)
-          }
-          hooks.retry()
-        }),
-      )
-    }
-    const data = hooks.data
-    return (h) => {
-      return group(
+            return IntegrationsMessage.CancelledSaveHook()
+          const { secret } = yield* request<{ secret?: string }>(session, "hooks", { url })
+          return IntegrationsMessage.SucceededSaveHook({ secret: secret ? Redacted.make(secret) : null })
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.succeed(IntegrationsMessage.FailedSaveHook({ reason: failureMessage(cause) })),
+          ),
+        )
+    }),
+  )
+}
+
+class RetryDelivery extends Command.Service<RetryDelivery>()("integrations/RetryDelivery", {
+  args: { session: Session, version: Schema.Int },
+  success: IntegrationsMessage,
+  mode: "queue",
+  invalidates: ({ session }) => [GetHooks.entry({ session })],
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const { request } = yield* ConsoleApi
+      return ({ session, version }) =>
+        request(session, "hooks/" + version, { retry: true }).pipe(
+          Effect.matchCause({
+            onFailure: (cause) => IntegrationsMessage.FailedRetryDelivery({ reason: failureMessage(cause) }),
+            onSuccess: () => IntegrationsMessage.SucceededRetryDelivery(),
+          }),
+        )
+    }),
+  )
+}
+
+export const Integrations = Html.component({
+  name: "Integrations",
+  props: Schema.Struct({ session: Session }),
+  model: Schema.Struct({
+    url: Schema.NullOr(Schema.String),
+    secret: Schema.NullOr(Secret),
+    error: Schema.String,
+  }),
+  restore: false,
+  queries: { hooks: { query: GetHooks, args: ({ props }) => props } },
+  message: IntegrationsMessage,
+})
+  .make({
+    init: () => ({ url: null, secret: null, error: "" }),
+    update: {
+      ClickedRefresh: ($) => $.run(RefreshHooks.make($.props)),
+      UpdatedUrl: ($, { value }) => $.evolve({ url: value }),
+      ClickedHideSecret: ($) => $.evolve({ secret: null }),
+      ClickedSave: ($) => {
+        const hooks = $.queries.hooks
+        if (!AsyncResult.isSuccess(hooks)) return $.model
+        return $.evolve({ error: "" }).run(
+          SaveHook.make({
+            session: $.props.session,
+            url: $.model.url ?? hooks.value.url,
+            replacing: !!hooks.value.url,
+          }),
+        )
+      },
+      ClickedRemove: ($) =>
+        $.evolve({ error: "" }).run(SaveHook.make({ session: $.props.session, url: "", replacing: true })),
+      ClickedRetry: ($, { version }) =>
+        $.evolve({ error: "" }).run(RetryDelivery.make({ session: $.props.session, version })),
+      CancelledSaveHook: ($) => $.model,
+      SucceededSaveHook: ($, { secret }) => $.evolve({ url: null, secret }),
+      FailedSaveHook: ($, { reason }) => $.evolve({ error: reason }),
+      SucceededRetryDelivery: ($) => $.evolve({ error: "" }),
+      FailedRetryDelivery: ($, { reason }) => $.evolve({ error: reason }),
+    },
+    view: (h, { url, secret, error }) => {
+      const hooks = h.queries.hooks
+      const data = AsyncResult.isSuccess(hooks) ? hooks.value : undefined
+      const problem = error || (AsyncResult.isFailure(hooks) ? failureMessage(hooks.cause) : "")
+      const busy = h.isRunning(SaveHook) || h.isRunning(RetryDelivery)
+      return h.div.class("view-fragment").children(
         Heading(h, {
           title: "Integrations",
           subtitle: "Deliver signed release notifications to your backend.",
-          children: h.button.on("click", handle(hooks.retry)).children(RefreshCw(h), "Refresh"),
+          children: h.button
+            .on("click", IntegrationsMessage.ClickedRefresh())
+            .children(RefreshCw(h), "Refresh"),
         }),
         h.div.class("stack").children(
-          (error || hooks.error) && Alert(h, { children: error || hooks.error }),
+          problem && Alert(h, { children: problem }),
           secret &&
-            h.div.class("card pad stack").children(
-              h.h3("Save this signing secret now"),
-              h.p("It will only be shown once. Store it on the receiving server."),
-              h.pre(secret),
-              h.button
-                .class("start")
-                .on(
-                  "click",
-                  handle(() => setSecret("")),
-                )
-                .children("Hide secret"),
-            ),
+            h.div
+              .class("card pad stack")
+              .children(
+                h.h3("Save this signing secret now"),
+                h.p("It will only be shown once. Store it on the receiving server."),
+                h.pre(Redacted.value(secret)),
+                h.button
+                  .class("start")
+                  .on("click", IntegrationsMessage.ClickedHideSecret())
+                  .children("Hide secret"),
+              ),
           data &&
             group(
               h.section.class("card pad stack").children(
@@ -93,11 +193,9 @@ export const Integrations = screen(
                   h.input
                     .attr("type", "url")
                     .attr("placeholder", "https://hooks.example.com/releases")
+                    .disabled(busy)
                     .value(url ?? data.url)
-                    .on(
-                      "input",
-                      handle((e) => setUrl(e.value)),
-                    ),
+                    .on("input", ({ value }) => IntegrationsMessage.UpdatedUrl({ value })),
                 ),
                 h.small(
                   data.hosts.length
@@ -108,18 +206,12 @@ export const Integrations = screen(
                   h.button
                     .class("primary")
                     .disabled(busy || !data.hosts.length || !(url ?? data.url))
-                    .on(
-                      "click",
-                      handle(() => save(url ?? data.url)),
-                    )
+                    .on("click", IntegrationsMessage.ClickedSave())
                     .children(data.url ? "Save and rotate secret" : "Create webhook"),
                   data.url &&
                     h.button
                       .disabled(busy)
-                      .on(
-                        "click",
-                        handle(() => save("")),
-                      )
+                      .on("click", IntegrationsMessage.ClickedRemove())
                       .children("Remove webhook"),
                 ),
                 h.details(
@@ -152,10 +244,7 @@ export const Integrations = screen(
                                   : d.attempt >= 6 && d.status !== -1 && (!d.status || d.status >= 300)
                                     ? h.button
                                         .disabled(busy)
-                                        .on(
-                                          "click",
-                                          handle(() => save("", d.version)),
-                                        )
+                                        .on("click", IntegrationsMessage.ClickedRetry({ version: d.version }))
                                         .children("Retry")
                                     : "—",
                               ),
@@ -179,6 +268,6 @@ Waystone.Server (.NET)`),
           ),
         ),
       )
-    }
-  },
-)
+    },
+  })
+  .pipe(Component.provide([GetHooks.layer, SaveHook.layer, RetryDelivery.layer]))

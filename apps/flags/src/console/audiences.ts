@@ -1,227 +1,316 @@
-import { css, group, type DomEvent, handle } from "./view"
-import { Effect } from "effect"
-import { screen } from "./screen"
-import type { FormEvent } from "./view"
+import { Command, Component, Query, UiSchema } from "@effect/ui"
+import { Html } from "@effect/ui/html"
+import { Effect, Redacted, Result, Schema } from "effect"
+import { AsyncResult } from "effect/reactivity"
+import { ConfigSchema, ConsoleApi, RequestError, Session } from "./api"
+import { failureMessage } from "./effects"
+import { css, group } from "./view"
 import { Calculator, GitCompareArrows, ListPlus, Plus, RefreshCw, Search, Snowflake, Users } from "./icons"
 import { validateConfig } from "../core/engine.js"
 import { gatesFor } from "../core/measurement.js"
-import type { Config, Experiment, Metric } from "../core/types.js"
-import { request, getResource, type Session } from "./api"
+import type { Experiment, Metric } from "../core/types.js"
 import { Alert, Heading, Modal, ResourceState, count, errorText, percent } from "./ui"
 import "./audiences.css"
 
-type Audience = {
-  key: string
-  ref: string
-  kind: "static" | "rolling" | "frozen"
-  minCount: number | null
-  windowHours: number | null
-  event: string | null
-  source: string | null
-  members: number
-  ready: boolean
-  expiresAt: string
-}
-type Listing = { audiences: Audience[]; sampleSize: number }
-type Report = {
-  version: number
-  total: number
-  affected: number
-  eligible?: number
-  flags: { key: string; changed: number; entering: number; leaving: number }[]
-  baselines?: {
-    subjects: number
-    windowHours: number
-    dailyEligible: number
-    means: Record<string, number>
-  } | null
-  plan?: { perArm: number; total: number; power: number } | null
-  daysAtSampleRate?: number | null
-}
-type Props = { session: Session; config: Config; admin: boolean; update: (config: Config) => void }
-type Rates = Record<string, { control?: number; treatment: number }>
-const post = <T>(session: Session, body: unknown) => request<T>(session, "audiences", body, "POST")
+const Membership = Schema.Literals(["static", "rolling", "frozen"])
+const Audience = Schema.Struct({
+  key: Schema.String,
+  ref: Schema.String,
+  kind: Membership,
+  minCount: Schema.NullOr(Schema.Int),
+  windowHours: Schema.NullOr(Schema.Number),
+  event: Schema.NullOr(Schema.String),
+  source: Schema.NullOr(Schema.String),
+  members: Schema.Int,
+  ready: Schema.Boolean,
+  expiresAt: Schema.String,
+})
+const Listing = Schema.Struct({ audiences: Schema.Array(Audience), sampleSize: Schema.Int })
+const Report = Schema.Struct({
+  version: Schema.Int,
+  total: Schema.Int,
+  affected: Schema.Int,
+  eligible: Schema.optionalKey(Schema.Int),
+  flags: Schema.Array(
+    Schema.Struct({ key: Schema.String, changed: Schema.Int, entering: Schema.Int, leaving: Schema.Int }),
+  ),
+  baselines: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        subjects: Schema.Int,
+        windowHours: Schema.Number,
+        dailyEligible: Schema.Number,
+        means: Schema.Record(Schema.String, Schema.Number),
+      }),
+    ),
+  ),
+  plan: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ perArm: Schema.Int, total: Schema.Int, power: Schema.Number })),
+  ),
+  daysAtSampleRate: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+})
+const Rates = Schema.Record(
+  Schema.String,
+  Schema.Struct({ control: Schema.optionalKey(Schema.Number), treatment: Schema.Number }),
+)
+const sourceProps = { session: Session, config: ConfigSchema }
 
-const NewAudience = screen(
-  "NewAudience",
-  ({
-    source,
-  }: Pick<Props, "session" | "config"> & {
-    source?: Audience
-    close: () => void
-    created: (ref: string) => void
-  }) => ({ kind: source ? "frozen" : "rolling" }),
-  (ui, { session, config, source, close, created }) => {
-    const [kind, setKind] = ui.bind("kind")
-    const { busy, error, run } = ui.action()
-    function submit(e: FormEvent<HTMLFormElement>) {
-      e.preventDefault()
-      const form = new FormData(e.currentTarget)
-      const members = String(form.get("members") ?? "")
-        .split(/\r?\n/)
-        .map((x) => x.trim())
-        .filter(Boolean)
-      if (kind === "static" && !members.length)
-        return run(Effect.fail(new Error("Supply at least one user ID.")))
-      const rule =
-        kind === "rolling"
-          ? {
-              event: form.get("event"),
-              minCount: Number(form.get("minCount")),
-              windowHours: Number(form.get("windowHours")),
-            }
-          : kind === "static"
-            ? { members }
-            : { source: source!.ref }
-      run(
+class GetAudiences extends Query.Service<GetAudiences>()("audiences/GetAudiences", {
+  args: { session: Session },
+  success: Listing,
+  error: RequestError,
+  staleTime: 0,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const { request } = yield* ConsoleApi
+      return ({ session }) => request<typeof Listing.Type>(session, "audiences")
+    }),
+  )
+}
+const RefreshAudiences = Command.make("audiences/RefreshAudiences", { args: { session: Session } }, (args) =>
+  GetAudiences.invalidate(args).pipe(Effect.as(Component.noop)),
+)
+
+const MemberList = Schema.Redacted(Schema.String, { disallowJsonEncode: true })
+const AudienceForm = Schema.Struct({
+  key: Schema.String,
+  ttlDays: Schema.Int,
+  event: Schema.String,
+  minCount: Schema.Int,
+  windowHours: Schema.Int,
+  members: MemberList,
+})
+const NewAudienceMessage = UiSchema.TaggedEnum({
+  RequestedClose: {},
+  ChangedMembership: { kind: Membership },
+  SubmittedAudience: { form: AudienceForm },
+  SucceededCreateAudience: { ref: Schema.String },
+  FailedCreateAudience: { reason: Schema.String },
+})
+const NewAudienceEvents = UiSchema.TaggedEnum({ RequestedClose: {}, Created: { ref: Schema.String } })
+class CreateAudience extends Command.Service<CreateAudience>()("audiences/CreateAudience", {
+  args: { session: Session, kind: Membership, source: Schema.NullOr(Schema.String), form: AudienceForm },
+  success: NewAudienceMessage,
+  invalidates: ({ session }) => [GetAudiences.entry({ session })],
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const { request } = yield* ConsoleApi
+      return ({ session, kind, source, form }) =>
         Effect.gen(function* () {
-          const result = yield* post<{ ref: string }>(session, {
-            op: "create",
-            kind,
-            key: form.get("key"),
-            ttlDays: Number(form.get("ttlDays")),
-            ...rule,
-          })
-          created(result.ref)
-        }),
-      )
-    }
-    return (h) => {
+          const { key, ttlDays, event, minCount, windowHours } = form
+          const members = Redacted.value(form.members)
+            .split(/\r?\n/)
+            .map((id) => id.trim())
+            .filter(Boolean)
+          if (kind === "static" && !members.length)
+            return NewAudienceMessage.FailedCreateAudience({ reason: "Supply at least one user ID." })
+          const rule =
+            kind === "rolling"
+              ? { event, minCount, windowHours }
+              : kind === "static"
+                ? { members }
+                : { source }
+          const { ref } = yield* request<{ ref: string }>(
+            session,
+            "audiences",
+            { op: "create", kind, key, ttlDays, ...rule },
+            "POST",
+          )
+          return NewAudienceMessage.SucceededCreateAudience({ ref })
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.succeed(NewAudienceMessage.FailedCreateAudience({ reason: failureMessage(cause) })),
+          ),
+        )
+    }),
+  )
+}
+
+const NewAudience = Html.component({
+  name: "NewAudience",
+  props: Schema.Struct({ ...sourceProps, source: Schema.NullOr(Audience) }),
+  model: Schema.Struct({ kind: Membership, busy: Schema.Boolean, error: Schema.String }),
+  message: NewAudienceMessage,
+  events: NewAudienceEvents,
+  restore: false,
+})
+  .make({
+    init: ({ props }) => ({
+      kind: props.source ? ("frozen" as const) : ("rolling" as const),
+      busy: false,
+      error: "",
+    }),
+    update: {
+      RequestedClose: ($) => ($.model.busy ? $.model : $.emit(NewAudienceEvents.RequestedClose())),
+      ChangedMembership: ($, { kind }) => $.evolve({ kind, error: "" }),
+      SubmittedAudience: ($, { form }) =>
+        $.model.busy
+          ? $.model
+          : $.evolve({ busy: true, error: "" }).run(
+              CreateAudience.make({
+                session: $.props.session,
+                kind: $.model.kind,
+                source: $.props.source?.ref ?? null,
+                form,
+              }),
+            ),
+      SucceededCreateAudience: ($, { ref }) =>
+        $.evolve({ busy: false }).emit(NewAudienceEvents.Created({ ref })),
+      FailedCreateAudience: ($, { reason }) => $.evolve({ busy: false, error: reason }),
+    },
+    view: (h, { kind, busy, error }) => {
+      const { session, config, source } = h.props
+      const close = NewAudienceMessage.RequestedClose()
       return Modal(h, {
         title: source ? "Freeze audience" : "New audience",
-        close: () => {
-          if (!busy) close()
-        },
+        close,
         label: session.env,
-        children: h.form.prop("onsubmit", submit).children(
-          h.div.class("modal-body stack").children(
-            source
-              ? h.p(
-                  "Copy current members of ",
-                  h.strong(source.ref),
-                  " into a new version. Its membership stays fixed until expiry.",
-                )
-              : h.label(
-                  "Membership",
-                  h.select
-                    .value(kind)
-                    .on(
-                      "change",
-                      handle((e) => setKind(e.value)),
-                    )
-                    .children(
-                      h.option.attr("value", "rolling").children("Rolling event count"),
-                      h.option.attr("value", "static").children("Static user list"),
-                    ),
-                ),
-            h.div
-              .class("columns")
-              .children(
-                h.label(
-                  "Audience key",
-                  h.input
-                    .attr("name", "key")
-                    .attr("required", "")
-                    .attr("pattern", "[a-z][a-z0-9_\\-]{0,47}")
-                    .attr("maxlength", "48")
-                    .attr("placeholder", "active-readers")
-                    .prop("defaultValue", source?.key)
-                    .attr("autocomplete", "off")
-                    .attr(
-                      "title",
-                      "Start with a lowercase letter. Use lowercase letters, digits, hyphens and underscores.",
-                    ),
-                ),
-                h.label(
-                  "Lifetime (days)",
-                  h.input
-                    .attr("name", "ttlDays")
-                    .attr("required", "")
-                    .attr("type", "number")
-                    .attr("min", "1")
-                    .attr("max", "365")
-                    .prop("defaultValue", "90"),
-                ),
-              ),
-            kind === "rolling" &&
-              group(
-                h.label(
-                  "Event name",
-                  h.input
-                    .attr("required", "")
-                    .attr("name", "event")
-                    .attr("list", "audience-events")
-                    .attr("maxlength", "200")
-                    .attr("placeholder", "article_opened")
-                    .attr("autocomplete", "off"),
-                ),
-                h.datalist.attr("id", "audience-events").children(
-                  [
-                    ...new Set(
-                      Object.values(config.events ?? {})
-                        .filter((rule) => rule.source !== "browser")
-                        .map((rule) => rule.event),
-                    ),
-                  ].map((name) => h.option.attr("value", name).key(name)),
-                ),
-                h.div
-                  .class("columns")
-                  .children(
-                    h.label(
-                      "Minimum events",
-                      h.input
-                        .attr("required", "")
-                        .attr("type", "number")
-                        .attr("name", "minCount")
-                        .attr("min", "1")
-                        .attr("max", "1000")
-                        .prop("defaultValue", "3"),
-                    ),
-                    h.label(
-                      "Window (hours)",
-                      h.input
-                        .attr("required", "")
-                        .attr("type", "number")
-                        .attr("name", "windowHours")
-                        .attr("min", "1")
-                        .attr("max", "2160")
-                        .prop("defaultValue", "168"),
-                    ),
+        children: h.form
+          .on("submit", ({ fields }) =>
+            NewAudienceMessage.SubmittedAudience({
+              form: {
+                key: fields.key,
+                ttlDays: Number(fields.ttlDays),
+                event: fields.event ?? "",
+                minCount: Number(fields.minCount ?? 0),
+                windowHours: Number(fields.windowHours ?? 0),
+                members: Redacted.make(fields.members ?? ""),
+              },
+            }),
+          )
+          .children(
+            h.div.class("modal-body stack").children(
+              source
+                ? h.p(
+                    "Copy current members of ",
+                    h.strong(source.ref),
+                    " into a new version. Its membership stays fixed until expiry.",
+                  )
+                : h.label(
+                    "Membership",
+                    h.select
+                      .disabled(busy)
+                      .value(kind)
+                      .on("change", ({ value }) =>
+                        NewAudienceMessage.ChangedMembership({
+                          kind: value === "static" ? "static" : "rolling",
+                        }),
+                      )
+                      .children(
+                        h.option.attr("value", "rolling").children("Rolling event count"),
+                        h.option.attr("value", "static").children("Static user list"),
+                      ),
                   ),
-                h.small(
-                  "Counts start at creation. Only server captures with this exact event name count. Freeze the audience before using it in an experiment.",
+              h.div
+                .class("columns")
+                .children(
+                  h.label(
+                    "Audience key",
+                    h.input
+                      .attr("name", "key")
+                      .attr("required", "")
+                      .attr("pattern", "[a-z][a-z0-9_\\-]{0,47}")
+                      .attr("maxlength", "48")
+                      .attr("placeholder", "active-readers")
+                      .prop("defaultValue", source?.key)
+                      .attr("autocomplete", "off")
+                      .attr(
+                        "title",
+                        "Start with a lowercase letter. Use lowercase letters, digits, hyphens and underscores.",
+                      ),
+                  ),
+                  h.label(
+                    "Lifetime (days)",
+                    h.input
+                      .attr("name", "ttlDays")
+                      .attr("required", "")
+                      .attr("type", "number")
+                      .attr("min", "1")
+                      .attr("max", "365")
+                      .prop("defaultValue", "90"),
+                  ),
                 ),
-              ),
-            kind === "static" &&
-              h.label(
-                "User IDs",
-                h.textarea
-                  .attr("name", "members")
-                  .attr("rows", "5")
-                  .attr("required", "")
-                  .attr("maxlength", "260000")
-                  .attr("spellcheck", "false")
-                  .attr("autocomplete", "off")
-                  .attr("placeholder", "One opaque user ID per line"),
-                h.small(
-                  "Up to 1,000 IDs. Membership is stored as keyed hashes. Keep personal details out of this list.",
+              kind === "rolling" &&
+                group(
+                  h.label(
+                    "Event name",
+                    h.input
+                      .attr("required", "")
+                      .attr("name", "event")
+                      .attr("list", "audience-events")
+                      .attr("maxlength", "200")
+                      .attr("placeholder", "article_opened")
+                      .attr("autocomplete", "off"),
+                  ),
+                  h.datalist.attr("id", "audience-events").children(
+                    [
+                      ...new Set(
+                        Object.values(config.events ?? {})
+                          .filter((rule) => rule.source !== "browser")
+                          .map((rule) => rule.event),
+                      ),
+                    ].map((name) => h.option.attr("value", name).key(name)),
+                  ),
+                  h.div
+                    .class("columns")
+                    .children(
+                      h.label(
+                        "Minimum events",
+                        h.input
+                          .attr("required", "")
+                          .attr("type", "number")
+                          .attr("name", "minCount")
+                          .attr("min", "1")
+                          .attr("max", "1000")
+                          .prop("defaultValue", "3"),
+                      ),
+                      h.label(
+                        "Window (hours)",
+                        h.input
+                          .attr("required", "")
+                          .attr("type", "number")
+                          .attr("name", "windowHours")
+                          .attr("min", "1")
+                          .attr("max", "2160")
+                          .prop("defaultValue", "168"),
+                      ),
+                    ),
+                  h.small(
+                    "Counts start at creation. Only server captures with this exact event name count. Freeze the audience before using it in an experiment.",
+                  ),
                 ),
-              ),
-            h.small("Reusing a key creates another version. Existing targeting stays pinned."),
-            error && Alert(h, { children: error }),
+              kind === "static" &&
+                h.label(
+                  "User IDs",
+                  h.textarea
+                    .attr("name", "members")
+                    .attr("rows", "5")
+                    .attr("required", "")
+                    .attr("maxlength", "260000")
+                    .attr("spellcheck", "false")
+                    .attr("autocomplete", "off")
+                    .attr("placeholder", "One opaque user ID per line"),
+                  h.small(
+                    "Up to 1,000 IDs. Membership is stored as keyed hashes. Keep personal details out of this list.",
+                  ),
+                ),
+              h.small("Reusing a key creates another version. Existing targeting stays pinned."),
+              error && Alert(h, { children: error }),
+            ),
+            h.footer(
+              h.button.attr("type", "button").disabled(busy).on("click", close).children("Cancel"),
+              h.button
+                .class("primary")
+                .disabled(busy)
+                .children(source ? "Create snapshot" : "Create audience"),
+            ),
           ),
-          h.footer(
-            h.button.attr("type", "button").disabled(busy).on("click", handle(close)).children("Cancel"),
-            h.button
-              .class("primary")
-              .disabled(busy)
-              .children(source ? "Create snapshot" : "Create audience"),
-          ),
-        ),
       })
-    }
-  },
-)
+    },
+  })
+  .pipe(Component.provide([CreateAudience.layer]))
 
 function unit(m: Metric) {
   return m.aggregation === "sum" || m.aggregation === "average"
@@ -229,346 +318,419 @@ function unit(m: Metric) {
     : { scale: 100, min: 0, max: 100, label: "%" }
 }
 
-const Traffic = screen(
-  "Traffic",
-  (_: { study: Experiment; report: Report; busy: boolean; calculate: (rates: Rates) => void }) => ({
-    edited: false,
+const PreviewMessage = UiSchema.TaggedEnum({
+  ChangedAudience: { value: Schema.String },
+  ChangedExperiment: { value: Schema.String },
+  UpdatedLimit: { value: Schema.String },
+  SubmittedComparison: {},
+  UpdatedAssumptions: {},
+  SubmittedAssumptions: { fields: Schema.Record(Schema.String, Schema.String) },
+  SucceededCompareDraft: { report: Report },
+  FailedCompareDraft: { reason: Schema.String },
+})
+
+class CompareDraft extends Command.Service<CompareDraft>()("audiences/CompareDraft", {
+  args: {
+    ...sourceProps,
+    audience: Schema.String,
+    experiment: Schema.String,
+    limit: Schema.Int,
+    rates: Schema.NullOr(Rates),
+  },
+  success: PreviewMessage,
+  mode: "switch",
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const { request } = yield* ConsoleApi
+      return ({ session, config, audience, experiment, limit, rates }) =>
+        request<typeof Report.Type>(
+          session,
+          "audiences",
+          {
+            op: "preview",
+            config,
+            audience: audience || undefined,
+            experiment: experiment || undefined,
+            limit,
+            rates: rates ?? undefined,
+          },
+          "POST",
+        ).pipe(
+          Effect.matchCause({
+            onSuccess: (report) => PreviewMessage.SucceededCompareDraft({ report }),
+            onFailure: (cause) => PreviewMessage.FailedCompareDraft({ reason: failureMessage(cause) }),
+          }),
+        )
+    }),
+  )
+}
+
+const PreviewDef = Html.component({
+  name: "Preview",
+  props: Schema.Struct({ ...sourceProps, data: Listing }),
+  model: Schema.Struct({
+    audience: Schema.String,
+    experiment: Schema.String,
+    limit: Schema.String,
+    report: Schema.NullOr(Report),
+    edited: Schema.Boolean,
+    error: Schema.String,
   }),
-  (ui, { study, report, busy, calculate }) => {
-    const [edited, setEdited] = ui.bind("edited")
-    const metrics = gatesFor(study)
-    const { baselines, plan } = report
-    ui.observe("reset-edits", () => setEdited(false), [report])
-    return (h) => {
-      return h.form
-        .class("stack audience-traffic")
-        .prop("oninput", () => setEdited(true))
-        .prop("onsubmit", (e: DomEvent<HTMLFormElement, globalThis.SubmitEvent>) => {
-          e.preventDefault()
-          const form = new FormData(e.currentTarget)
-          calculate(
-            Object.fromEntries(
-              metrics.map((m, i) => [
-                m.key,
-                {
-                  control: form.get("c" + i) === "" ? undefined : Number(form.get("c" + i)) / unit(m).scale,
-                  treatment: Number(form.get("t" + i)) / unit(m).scale,
-                },
-              ]),
+  message: PreviewMessage,
+})
+
+const traffic = PreviewDef.fragment((h, study: Experiment, report: typeof Report.Type, edited: boolean) => {
+  const metrics = gatesFor(study)
+  const { baselines, plan } = report
+  const busy = h.isRunning(CompareDraft)
+  return h.form
+    .class("stack audience-traffic")
+    .on("submit", ({ fields }) => PreviewMessage.SubmittedAssumptions({ fields }))
+    .children(
+      h.div(
+        h.h3("Plan sample size"),
+        baselines
+          ? h.small(
+              "Control defaults use ",
+              count(baselines.subjects),
+              " mature sampled users and a",
+              " ",
+              String(baselines.windowHours),
+              "-hour outcome window. Enter an override or leave it blank to use the observed rate.",
+            )
+          : h.small(
+              "No supported, complete event windows in this sample. Supply both assumptions to estimate traffic at 80% power.",
+            ),
+      ),
+      metrics.map((m, i) => {
+        const { min, max, scale, label } = unit(m)
+        const baseline = baselines?.means[m.key]
+        return h.div
+          .class("triple")
+          .key(m.key)
+          .children(
+            h.div(h.strong(m.key), h.small(i ? "Guardrail" : "Primary", " · ", m.direction)),
+            h.label(
+              "Control (",
+              label,
+              ")",
+              h.input
+                .attr("aria-label", m.key + " control")
+                .attr("name", "c" + i)
+                .attr("type", "number")
+                .disabled(busy)
+                .on("input", PreviewMessage.UpdatedAssumptions())
+                .attr("required", baseline === undefined ? "" : undefined)
+                .attr("min", String(min))
+                .attr("max", String(max))
+                .attr("step", "any")
+                .attr(
+                  "placeholder",
+                  baseline === undefined ? "" : String(Number((baseline * scale).toFixed(4))),
+                ),
+            ),
+            h.label(
+              "Challenger (",
+              label,
+              ")",
+              h.input
+                .attr("aria-label", m.key + " challenger")
+                .attr("required", "")
+                .attr("name", "t" + i)
+                .attr("type", "number")
+                .disabled(busy)
+                .on("input", PreviewMessage.UpdatedAssumptions())
+                .attr("min", String(min))
+                .attr("max", String(max))
+                .attr("step", "any"),
             ),
           )
-        })
-        .children(
-          h.div(
-            h.h3("Plan sample size"),
-            baselines
-              ? h.small(
-                  "Control defaults use ",
-                  count(baselines.subjects),
-                  " mature sampled users and a",
-                  " ",
-                  String(baselines.windowHours),
-                  "-hour outcome window. Enter an override or leave it blank to use the observed rate.",
-                )
-              : h.small(
-                  "No supported, complete event windows in this sample. Supply both assumptions to estimate traffic at 80% power.",
-                ),
-          ),
-          metrics.map((m, i) => {
-            const { min, max, scale, label } = unit(m)
-            const baseline = baselines?.means[m.key]
-            return h.div
-              .class("triple")
-              .key(m.key)
-              .children(
-                h.div(h.strong(m.key), h.small(i ? "Guardrail" : "Primary", " · ", m.direction)),
-                h.label(
-                  "Control (",
-                  label,
-                  ")",
-                  h.input
-                    .attr("aria-label", m.key + " control")
-                    .attr("name", "c" + i)
-                    .attr("type", "number")
-                    .attr("required", baseline === undefined ? "" : undefined)
-                    .attr("min", String(min))
-                    .attr("max", String(max))
-                    .attr("step", "any")
-                    .attr(
-                      "placeholder",
-                      baseline === undefined ? "" : String(Number((baseline * scale).toFixed(4))),
-                    ),
-                ),
-                h.label(
-                  "Challenger (",
-                  label,
-                  ")",
-                  h.input
-                    .attr("aria-label", m.key + " challenger")
-                    .attr("required", "")
-                    .attr("name", "t" + i)
-                    .attr("type", "number")
-                    .attr("min", String(min))
-                    .attr("max", String(max))
-                    .attr("step", "any"),
-                ),
-              )
-          }),
-          h.button.class("start").disabled(busy).children(Calculator(h), "Estimate traffic"),
-          !edited &&
-            plan === null &&
-            Alert(h, {
-              children:
-                "These assumptions do not clear the primary goal and all guardrails by enough to estimate traffic.",
-            }),
-          !edited &&
-            plan &&
-            h.div
-              .class("audience-estimate")
-              .children(
-                h.h3(count(plan.perArm), " mature units per arm"),
-                h.p(
-                  "Allow about ",
-                  count(plan.total),
-                  " eligible units at this split for ",
-                  percent(plan.power),
-                  " power.",
-                ),
-                report.daysAtSampleRate != null &&
-                  h.small(
-                    "About ",
-                    count(report.daysAtSampleRate),
-                    " days at the sampled rate, including the outcome window and grace period. Partial sampling can overstate duration.",
-                  ),
+      }),
+      h.button.class("start").disabled(busy).children(Calculator(h), "Estimate traffic"),
+      !edited &&
+        plan === null &&
+        Alert(h, {
+          children:
+            "These assumptions do not clear the primary goal and all guardrails by enough to estimate traffic.",
+        }),
+      !edited &&
+        plan &&
+        h.div
+          .class("audience-estimate")
+          .children(
+            h.h3(count(plan.perArm), " mature units per arm"),
+            h.p(
+              "Allow about ",
+              count(plan.total),
+              " eligible units at this split for ",
+              percent(plan.power),
+              " power.",
+            ),
+            report.daysAtSampleRate != null &&
+              h.small(
+                "About ",
+                count(report.daysAtSampleRate),
+                " days at the sampled rate, including the outcome window and grace period. Partial sampling can overstate duration.",
               ),
-        )
-    }
-  },
-)
-
-const Preview = screen(
-  "Preview",
-  (_: Pick<Props, "session" | "config"> & { data: Listing }) => ({
-    audience: "",
-    experiment: "",
-    limit: "100",
-    report: undefined as Report | undefined,
-  }),
-  (ui, { session, config, data }) => {
-    const [audience, setAudience] = ui.bind("audience")
-    const [experiment, setExperiment] = ui.bind("experiment")
-    const [limit, setLimit] = ui.bind("limit")
-    const { busy, error, run, clearError } = ui.action()
-    const [report, setReport] = ui.bind("report")
-    const studies = config.flags.flatMap((f) => (f.experiment ? [f.experiment] : []))
-    const study = studies.find((s) => s.id === experiment)
-    ui.observe(
-      "preview-membership",
-      () => {
-        setReport(undefined)
-        clearError()
-      },
-      [audience, experiment, limit, config, data],
+          ),
     )
-    function compare(rates?: Rates) {
-      run(
-        Effect.gen(function* () {
-          setReport(
-            yield* post<Report>(session, {
-              op: "preview",
-              config,
-              audience: audience || undefined,
-              limit: Number(limit),
-              experiment: experiment || undefined,
-              rates,
-            }),
-          )
+})
+const blank = { report: null, edited: false, error: "" }
+const Preview = PreviewDef.make({
+  init: () => ({ audience: "", experiment: "", limit: "100", ...blank }),
+  update: ($, message) => {
+    const { session, config } = $.props
+    const { audience, experiment, limit } = $.model
+    const compare = (rates: typeof Rates.Type | null) =>
+      $.evolve({ error: "" }).run(
+        CompareDraft.make({
+          session,
+          config,
+          audience,
+          experiment,
+          limit: Number(limit),
+          rates,
         }),
       )
-    }
-    return (h) => {
-      return h.section.class("card pad stack").children(
-        h.div
-          .class("between audience-row")
-          .children(
-            h.h2("Release preview"),
-            h.span.class("badge").children(count(data.sampleSize), " sampled · last 7 days"),
+    return PreviewMessage.match(message, {
+      ChangedAudience: ({ value }) => $.evolve({ ...blank, audience: value }),
+      ChangedExperiment: ({ value }) => $.evolve({ ...blank, experiment: value }),
+      UpdatedLimit: ({ value }) => $.evolve({ ...blank, limit: value }),
+      SubmittedComparison: () => compare(null),
+      UpdatedAssumptions: () => $.evolve({ edited: true }),
+      SubmittedAssumptions: ({ fields }) => {
+        const study = config.flags.find((f) => f.experiment?.id === experiment)?.experiment
+        if (!study) return $.model
+        return compare(
+          Object.fromEntries(
+            gatesFor(study).map((metric, i) => {
+              const { scale } = unit(metric)
+              const control = fields["c" + i]
+              return [
+                metric.key,
+                {
+                  ...(control ? { control: Number(control) / scale } : {}),
+                  treatment: Number(fields["t" + i]) / scale,
+                },
+              ]
+            }),
           ),
-        h.p(
-          data.sampleSize
-            ? "Compare this draft with the live release using opted-in server contexts. Each user counts once."
-            : "No recent samples. Enable sampling on trusted server captures or plan an experiment with your own assumptions.",
+        )
+      },
+      SucceededCompareDraft: ({ report }) => $.evolve({ report, edited: false }),
+      FailedCompareDraft: ({ reason }) => $.evolve({ error: reason }),
+    })
+  },
+  view: (h, { audience, experiment, limit, report, error, edited }) => {
+    const { config, data } = h.props
+    const busy = h.isRunning(CompareDraft)
+    const studies = config.flags.flatMap((f) => (f.experiment ? [f.experiment] : []))
+    const study = studies.find((s) => s.id === experiment)
+    return h.section.class("card pad stack").children(
+      h.div
+        .class("between audience-row")
+        .children(
+          h.h2("Release preview"),
+          h.span.class("badge").children(count(data.sampleSize), " sampled · last 7 days"),
         ),
-        h.form
-          .class("stack")
-          .prop("onsubmit", (e: DomEvent<HTMLFormElement, globalThis.SubmitEvent>) => {
-            e.preventDefault()
-            compare()
-          })
-          .children(
-            h.div.class("triple").children(
-              h.label(
-                "Preview audience",
-                h.select
-                  .disabled(busy)
-                  .value(audience)
-                  .on(
-                    "change",
-                    handle((e) => setAudience(e.value)),
-                  )
-                  .children(
-                    h.option.attr("value", "").children("All sampled users"),
-                    data.audiences.filter((a) => a.ready).map((a) => h.option.key(a.ref).children(a.ref)),
-                  ),
+      h.p(
+        data.sampleSize
+          ? "Compare this draft with the live release using opted-in server contexts. Each user counts once."
+          : "No recent samples. Enable sampling on trusted server captures or plan an experiment with your own assumptions.",
+      ),
+      h.form
+        .class("stack")
+        .on("submit", PreviewMessage.SubmittedComparison())
+        .children(
+          h.div.class("triple").children(
+            h.label(
+              "Preview audience",
+              h.select
+                .disabled(busy)
+                .value(audience)
+                .on("change", ({ value }) => PreviewMessage.ChangedAudience({ value }))
+                .children(
+                  h.option.attr("value", "").children("All sampled users"),
+                  data.audiences.filter((a) => a.ready).map((a) => h.option.key(a.ref).children(a.ref)),
+                ),
+            ),
+            h.label(
+              "Experiment",
+              h.select
+                .disabled(busy)
+                .value(experiment)
+                .on("change", ({ value }) => PreviewMessage.ChangedExperiment({ value }))
+                .children(
+                  h.option.attr("value", "").children("Impact only"),
+                  studies.map((s) => h.option.key(s.id).children(s.id)),
+                ),
+            ),
+            h.label(
+              "Sample limit",
+              h.input
+                .disabled(busy)
+                .attr("type", "number")
+                .attr("min", "1")
+                .attr("max", "1000")
+                .attr("required", "")
+                .value(limit)
+                .on("input", ({ value }) => PreviewMessage.UpdatedLimit({ value })),
+            ),
+          ),
+          h.button.class("start").disabled(busy).children(GitCompareArrows(h), "Compare draft"),
+        ),
+      error && Alert(h, { children: error }),
+      report &&
+        group(
+          h.div
+            .attr("aria-live", "polite")
+            .children(
+              h.h3(
+                report.total
+                  ? count(report.affected) + " of " + count(report.total) + " sampled users affected"
+                  : "No matching samples",
               ),
-              h.label(
-                "Experiment",
-                h.select
-                  .disabled(busy)
-                  .value(experiment)
-                  .on(
-                    "change",
-                    handle((e) => setExperiment(e.value)),
-                  )
-                  .children(
-                    h.option.attr("value", "").children("Impact only"),
-                    studies.map((s) => h.option.key(s.id).children(s.id)),
-                  ),
-              ),
-              h.label(
-                "Sample limit",
-                h.input
-                  .disabled(busy)
-                  .attr("type", "number")
-                  .attr("min", "1")
-                  .attr("max", "1000")
-                  .attr("required", "")
-                  .value(limit)
-                  .on(
-                    "input",
-                    handle((e) => setLimit(e.value)),
-                  ),
+              h.small(
+                "Compared with v",
+                String(report.version),
+                study ? " · " + count(report.eligible ?? 0) + " eligible for " + study.id : "",
               ),
             ),
-            h.button.class("start").disabled(busy).children(GitCompareArrows(h), "Compare draft"),
-          ),
-        error && Alert(h, { children: error }),
-        report &&
-          group(
+          report.flags.length > 0 &&
             h.div
-              .attr("aria-live", "polite")
+              .class("audience-changes")
               .children(
-                h.h3(
-                  report.total
-                    ? count(report.affected) + " of " + count(report.total) + " sampled users affected"
-                    : "No matching samples",
-                ),
-                h.small(
-                  "Compared with v",
-                  String(report.version),
-                  study ? " · " + count(report.eligible ?? 0) + " eligible for " + study.id : "",
-                ),
-              ),
-            report.flags.length > 0 &&
-              h.div
-                .class("audience-changes")
-                .children(
-                  report.flags.map((f) =>
-                    h.div
-                      .key(f.key)
-                      .children(
-                        h.strong(f.key),
-                        h.div(
-                          h.div
-                            .class("audience-bar")
-                            .children(
-                              h.span.prop("style", css({ width: (100 * f.changed) / report.total + "%" })),
-                            ),
-                          h.small(
-                            count(f.changed),
-                            " changed · ",
-                            count(f.entering),
-                            " entering experiments ·",
-                            " ",
-                            count(f.leaving),
-                            " leaving",
+                report.flags.map((f) =>
+                  h.div
+                    .key(f.key)
+                    .children(
+                      h.strong(f.key),
+                      h.div(
+                        h.div
+                          .class("audience-bar")
+                          .children(
+                            h.span.prop("style", css({ width: (100 * f.changed) / report.total + "%" })),
                           ),
+                        h.small(
+                          count(f.changed),
+                          " changed · ",
+                          count(f.entering),
+                          " entering experiments ·",
+                          " ",
+                          count(f.leaving),
+                          " leaving",
                         ),
                       ),
-                  ),
+                    ),
                 ),
-            study && Traffic(h, { study, report, busy, calculate: compare }),
-          ),
-      )
-    }
-  },
-)
-
-export const Audiences = screen(
-  "Audiences",
-  (_: Props) => {
-    const resourceAttempt = 0
-    const resourceResult: { data?: Listing; error?: string } = {}
-    const modal = undefined as Audience | "new" | undefined
-    const filter = ""
-    const notice = undefined as { success: boolean; text: string } | undefined
-    return { resourceAttempt, resourceResult, modal, filter, notice }
-  },
-  (ui, { session, config, admin, update }) => {
-    const { data, error, retry } = getResource<Listing>(ui, session, "audiences")
-    const [modal, setModal] = ui.bind("modal")
-    const [filter, setFilter] = ui.bind("filter")
-    const [notice, setNotice] = ui.bind("notice")
-    const visible = data?.audiences.filter((a) =>
-      [a.ref, a.event, a.source].join(" ").toLowerCase().includes(filter.toLowerCase().trim()),
+              ),
+          study && traffic(h, study, report, edited),
+        ),
     )
-    const add = (item: Audience, key: string) => {
-      try {
+  },
+}).pipe(Component.provide([CompareDraft.layer]))
+
+const AudiencesMessage = UiSchema.TaggedEnum({
+  ClickedRefresh: {},
+  UpdatedFilter: { value: Schema.String },
+  ClickedNew: {},
+  ClickedFreeze: { audience: Audience },
+  ClickedAddSegment: { ref: Schema.String },
+  RequestedCloseNewAudience: {},
+  CreatedNewAudience: { ref: Schema.String },
+})
+const AudiencesEvents = UiSchema.TaggedEnum({ RequestedConfig: { config: ConfigSchema } })
+export const Audiences = Html.component({
+  name: "Audiences",
+  props: Schema.Struct({ ...sourceProps, admin: Schema.Boolean }),
+  model: Schema.Struct({
+    modal: Schema.NullOr(Schema.Union([Schema.Literal("new"), Audience])),
+    filter: Schema.String,
+    notice: Schema.NullOr(Schema.Struct({ success: Schema.Boolean, text: Schema.String })),
+  }),
+  message: AudiencesMessage,
+  events: AudiencesEvents,
+  queries: { listing: { query: GetAudiences, args: ({ props }) => ({ session: props.session }) } },
+})
+  .make({
+    init: () => ({ modal: null, filter: "", notice: null }),
+    update: {
+      ClickedRefresh: ($) => $.run(RefreshAudiences.make({ session: $.props.session })),
+      UpdatedFilter: ($, { value }) => $.evolve({ filter: value }),
+      ClickedNew: ($) => $.evolve({ modal: "new" }),
+      ClickedFreeze: ($, { audience }) => $.evolve({ modal: audience }),
+      RequestedCloseNewAudience: ($) => $.evolve({ modal: null }),
+      CreatedNewAudience: ($, { ref }) =>
+        $.evolve({
+          modal: null,
+          filter: "",
+          notice: { success: true, text: "Created " + ref + ". Existing flags are unchanged." },
+        }),
+      ClickedAddSegment: ($, { ref }) => {
+        const { config } = $.props
+        const key = ref.replace("@", "-v")
         if (Object.hasOwn(config.segments, key))
-          throw Error("A different segment already uses " + key + ". Rename it in Configuration first.")
-        update(
-          validateConfig({
-            ...config,
-            segments: {
-              ...config.segments,
-              [key]: { path: "attributes.audiences", op: "contains", value: item.ref },
+          return $.evolve({
+            notice: {
+              success: false,
+              text: "A different segment already uses " + key + ". Rename it in Configuration first.",
             },
-          }),
-        )
-        setNotice({
-          success: true,
-          text: "Added " + key + " to the draft. Select this segment in a flag’s targeting rules.",
+          })
+        const proposed = Result.try({
+          try: () =>
+            validateConfig({
+              ...config,
+              segments: {
+                ...config.segments,
+                [key]: { path: "attributes.audiences", op: "contains", value: ref },
+              },
+            }),
+          catch: errorText,
         })
-      } catch (err) {
-        setNotice({ success: false, text: errorText(err) })
-      }
-    }
-    return (h) => {
-      return group(
+        return Result.isFailure(proposed)
+          ? $.evolve({ notice: { success: false, text: proposed.failure } })
+          : $.evolve({
+              notice: {
+                success: true,
+                text: "Added " + key + " to the draft. Select this segment in a flag’s targeting rules.",
+              },
+            }).emit(AudiencesEvents.RequestedConfig({ config: proposed.success }))
+      },
+    },
+    view: (h, { modal, filter, notice }) => {
+      const { session, config, admin } = h.props
+      const { listing } = h.queries
+      const data = AsyncResult.isSuccess(listing) ? listing.value : undefined
+      const error = AsyncResult.isFailure(listing) ? failureMessage(listing.cause) : undefined
+      const retry = AudiencesMessage.ClickedRefresh()
+      const visible = data?.audiences.filter((a) =>
+        [a.ref, a.event, a.source].join(" ").toLowerCase().includes(filter.toLowerCase().trim()),
+      )
+      return h.div.class("view-fragment").children(
         Heading(h, {
           title: "Audiences",
           subtitle: "Use product behavior and imported lists to target releases.",
-          children: h.div.class("inline").children(
-            h.button
-              .on("click", handle(retry))
-              .attr("aria-label", "Refresh audiences")
-              .attr("title", "Refresh audiences")
-              .children(RefreshCw(h)),
-            admin &&
+          children: h.div
+            .class("inline")
+            .children(
               h.button
-                .class("primary")
-                .on(
-                  "click",
-                  handle(() => setModal("new")),
-                )
-                .children(Plus(h), "New audience"),
-          ),
+                .on("click", retry)
+                .attr("aria-label", "Refresh audiences")
+                .attr("title", "Refresh audiences")
+                .children(RefreshCw(h)),
+              admin &&
+                h.button
+                  .class("primary")
+                  .on("click", AudiencesMessage.ClickedNew())
+                  .children(Plus(h), "New audience"),
+            ),
         }),
         h.div.class("audience-page stack").children(
           notice && Alert(h, { success: notice.success, children: notice.text }),
           !data
             ? ResourceState(h, { error, retry })
-            : group(
+            : [
                 h.section.class("card").children(
                   h.div.class("toolbar audience-row").children(
                     h.h2("Audience versions"),
@@ -578,10 +740,7 @@ export const Audiences = screen(
                         .attr("aria-label", "Filter audience versions")
                         .attr("placeholder", "Find a key or event")
                         .value(filter)
-                        .on(
-                          "input",
-                          handle((e) => setFilter(e.value)),
-                        ),
+                        .on("input", ({ value }) => AudiencesMessage.UpdatedFilter({ value })),
                     ),
                   ),
                   !visible?.length &&
@@ -597,7 +756,6 @@ export const Audiences = screen(
                         ),
                       ),
                   visible?.map((a) => {
-                    const key = a.ref.replace("@", "-v")
                     const existing = Object.values(config.segments).some(
                       (c) =>
                         "path" in c &&
@@ -641,39 +799,34 @@ export const Audiences = screen(
                           h.div.class("inline audience-row").children(
                             a.kind === "rolling" &&
                               h.button
-                                .on(
-                                  "click",
-                                  handle(() => setModal(a)),
-                                )
+                                .on("click", AudiencesMessage.ClickedFreeze({ audience: a }))
                                 .children(Snowflake(h), "Freeze"),
                             h.button
                               .disabled(existing)
-                              .on(
-                                "click",
-                                handle(() => add(a, key)),
-                              )
+                              .on("click", AudiencesMessage.ClickedAddSegment({ ref: a.ref }))
                               .children(ListPlus(h), existing ? "In draft" : "Add segment"),
                           ),
                       )
                   }),
                 ),
-                admin && Preview(h, { session, config, data }),
-              ),
+
+                admin &&
+                  AsyncResult.isSuccess(listing) &&
+                  Preview(h, {
+                    key: listing.timestamp + "-" + Object.keys(config.segments).length,
+                    props: { session, config, data },
+                  }),
+              ],
           modal &&
             NewAudience(h, {
-              session,
-              config,
-              source: modal === "new" ? undefined : modal,
-              close: () => setModal(undefined),
-              created: (ref) => {
-                setModal(undefined)
-                setFilter("")
-                setNotice({ success: true, text: "Created " + ref + ". Existing flags are unchanged." })
-                retry()
+              props: { session, config, source: modal === "new" ? null : modal },
+              onEmit: {
+                RequestedClose: () => AudiencesMessage.RequestedCloseNewAudience(),
+                Created: ({ ref }) => AudiencesMessage.CreatedNewAudience({ ref }),
               },
             }),
         ),
       )
-    }
-  },
-)
+    },
+  })
+  .pipe(Component.provide([GetAudiences.layer]))
