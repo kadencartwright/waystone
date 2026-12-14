@@ -198,7 +198,22 @@ export const privacy = (request: Request, env: Env, name: string, actor: Actor) 
           audit,
         ]),
       )
-      const ids = bridge ? yield* journal(bridge, name, id, "prepare") : [id]
+      const ids = bridge
+        ? yield* journal(bridge, name, id, "prepare").pipe(
+            // A rejected device ID has no job to reconcile. Keep the audit
+            // entry and fail closed on uncertain delivery or a failed purge.
+            Effect.tapError((error) =>
+              error.status === 409
+                ? dbCall(() =>
+                    db
+                      .prepare("DELETE FROM erasures WHERE env=? AND subject=? AND operational IS NULL")
+                      .bind(name, subject)
+                      .run(),
+                  )
+                : Effect.void,
+            ),
+          )
+        : [id]
       yield* dbCall(() => purge(env, name, ids))
       if (bridge) yield* journal(bridge, name, id, "purge")
       yield* dbCall(() =>

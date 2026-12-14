@@ -21,6 +21,7 @@ test("consent, identity authority and erasure across local Workers", async (t) =
   const cwd = process.cwd()
   let flags,
     ingest,
+    failPrepare = false,
     failPurge = false
   try {
     change("ingest")
@@ -38,6 +39,7 @@ test("consent, identity authority and erasure across local Workers", async (t) =
         handler: async (req) => {
           assert.equal(new URL(req.url).origin, bridgeOrigin)
           const body = await req.text()
+          if (failPrepare && JSON.parse(body).op === "prepare") throw Error("simulated outage")
           if (failPurge && JSON.parse(body).op === "purge") throw Error("simulated outage")
           return ingest.mf.dispatchFetch(req.url, {
             headers: Object.fromEntries(req.headers),
@@ -185,7 +187,14 @@ test("consent, identity authority and erasure across local Workers", async (t) =
       const status = { op: "status", id: unit }
       await call("privacy", op, 401, key)
       await call("privacy", { ...op, confirmed: false }, 400)
+      // An ambiguous failure keeps the safety block. A definitive rejection
+      // must release it, even if the first attempt could not reach the journal.
+      failPrepare = true
+      await call("privacy", { ...op, id: alias }, 503)
+      assert.equal(await count("erasures"), 1)
+      failPrepare = false
       await call("privacy", { ...op, id: alias }, 409)
+      assert.equal(await count("erasures"), 0)
       const forbidden = await ingest.mf.dispatchFetch(
         "https://journal.invalid/internal/" + name + "/erasure",
         {

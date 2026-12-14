@@ -25,6 +25,8 @@ Apply consent to all IDs currently used by the application. The browser option a
 
 ## Erase a verified account
 
+The current endpoint clears operational data. [Historical event deletion](historical-erasure.md) is in MVP scope. The Iceberg writer has only been tested on synthetic local tables and is not connected to this endpoint.
+
 New paired configurations generate a separate random `erasureKey` for each project. For older installations add the same independent key to the project in `PROJECTS` and its entry in `WAYSTONE_BRIDGES`. The ordinary bridge credential cannot perform this operation. Keep both credentials server-side.
 
 1. Verify the canonical account ID. Stop collection in the application, identify upstream and external copies and record the verified IDs needed for external deletion in your protected case-management system.
