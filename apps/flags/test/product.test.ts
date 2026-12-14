@@ -4,6 +4,7 @@ import { local } from "../scripts/local.ts"
 import pilot from "../examples/share.json"
 import type { Config, Context } from "../src/core/types.ts"
 import { validateConfig } from "../src/core/validation.ts"
+import { evaluate } from "../src/core/engine.ts"
 
 const study = () => structuredClone(pilot) as Config
 const admin = "test-owner".repeat(5)
@@ -259,9 +260,18 @@ it("allows a single outcome to feed multiple studies with independent enrollment
   config.flags.push(other)
   const name = "overlap"
   const { capture, rendered, token } = await setup(name, config)
-  const { decisions } = await call(name, "evaluate", { context }, token)
-  rendered.push({ key: other.key, version: 1, variant: decisions[other.key].variant })
+  await publish(name, config, 1)
+  const { decisions, version } = await call(name, "evaluate", { context }, token)
+  rendered.push({ key: other.key, version, variant: decisions[other.key].variant })
   expect((await capture({ ...view, uuid: "views", rendered })).enrolled).toHaveLength(2)
+  const batch = await db
+    .prepare("SELECT payload FROM exports WHERE env=? AND lane='batch'")
+    .bind(name)
+    .first<string>("payload")
+  expect(JSON.parse(batch!).properties).toMatchObject({
+    $waystone_version: 2,
+    $waystone_versions: { [key]: 1, [other.key]: 2 },
+  })
   expect((await capture({ ...order, uuid: "one" })).credited.sort()).toEqual([
     "another-trial/link-created",
     "share-v1/link-created",
@@ -375,4 +385,61 @@ it("excludes units whose activation window has closed", async () => {
   expect(() => validateConfig(config)).toThrow(/Activation and outcome/)
   config.events!.activated = { event: view.event, source: "server" }
   expect(() => validateConfig(config)).toThrow(/Exposure and activation/)
+})
+
+it("accepts a verified render across unrelated releases and keeps the served release on both facts", async () => {
+  const name = "open-page"
+  const { capture, rendered, token } = await setup(name)
+  const config = study()
+  config.flags.push({
+    key: "unrelated",
+    enabled: true,
+    fallback: "off",
+    variants: [{ key: "off", weight: 10000, value: false }],
+    rules: [],
+  })
+  await publish(name, config, 1)
+  await publish(name, config, 2)
+  const session = await call(
+    name,
+    "sessiontoken",
+    { keys: [key], origin: host, context, allowEvents: true },
+    token,
+  )
+  const shown = await call(name, "browser/capture", { ...view, uuid: "shown-v1", rendered }, session.token)
+  expect(shown).toMatchObject({ enrolled: ["share-v1"], warnings: [] })
+  expect((await capture({ ...order, uuid: "success" })).credited).toEqual(["share-v1/link-created"])
+  const { results } = await db.prepare("SELECT payload FROM exports WHERE env=? ORDER BY id").bind(name).all()
+  const payloads = results.map((r) => JSON.parse(String(r.payload)))
+  expect(payloads.find((r) => r.uuid === "shown-v1").properties).toMatchObject({
+    $waystone_version: 1,
+    $waystone_flags: { [key]: rendered[0].variant },
+  })
+  const exposure = payloads.find((r) => r.kind === "exposure")
+  expect(exposure.version).toBe(1)
+  expect(JSON.parse(exposure.detail).validatedVersion).toBe(3)
+  expect(payloads.find((r) => r.kind === "outcome").version).toBe(1)
+})
+
+it("rejects stale renders from disabled or different studies and rechecks current targeting", async () => {
+  const name = "ineligible"
+  const config = study()
+  const { capture, rendered } = await setup(name, config)
+  const reject = async (uuid: string, version = 1, who: Context = context) => {
+    const receipt = await capture({ ...view, uuid, context: who, rendered: [{ ...rendered[0], version }] })
+    expect(receipt).toMatchObject({ enrolled: [], warnings: ["Unverified assignment for " + key] })
+  }
+  config.flags[0].enabled = false
+  await publish(name, config, 1)
+  await reject("paused")
+  config.flags[0].enabled = true
+  await publish(name, config, 2)
+  await reject("never-served", 2)
+  await reject("lost-eligibility", 1, { id: context.id })
+  config.flags[0].experiment!.id = "replacement"
+  await publish(name, config, 3)
+  // Use the current variant even if the new study independently changed the assignment.
+  const { variant } = evaluate(config, context)[key]
+  rendered[0].variant = variant
+  await reject("different-study")
 })

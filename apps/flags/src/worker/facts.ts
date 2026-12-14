@@ -63,13 +63,14 @@ export function admission(
   variant: string,
   version: number,
   evidence: Evidence,
+  servedVersion = version,
 ) {
   const common = fact(env, name, study, raw, evidence)
   const row: Fact = {
     ...common,
     kind: "exposure",
     fact_id: mac(env.UNIT_SECRET, ["enrollment", common.unit]),
-    version,
+    version: servedVersion,
     variant,
     metric: "",
     design: "",

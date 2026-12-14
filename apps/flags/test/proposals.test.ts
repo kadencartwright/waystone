@@ -290,3 +290,56 @@ it("uses event-rule lateness at approval and requires a choice between qualifyin
     approvalEvidence: { report: { total: 1200 }, pending: 250 },
   })
 })
+
+it("rechecks only mature, activated units at rollout approval, including the outcome delivery grace", async () => {
+  const env = "activation-review"
+  const config = structuredClone(sampleConfig)
+  const study = config.flags[1].experiment!
+  study.minPerArm = 100
+  study.guardrails![0].threshold = 0.1
+  study.measurement = {
+    exposure: "seen",
+    activation: "opened",
+    outcomes: { "task-completed": "done", "search-error": "error" },
+    latenessMinutes: 120,
+  }
+  config.events = {
+    seen: { event: "search_seen", source: "server" },
+    opened: { event: "search_opened", source: "server" },
+    done: { event: "task_completed", source: "server" },
+    error: { event: "search_error", source: "server" },
+  }
+  const launch = await call(env, "config", { version: 0, config, message: "Two-step search" })
+  expect(launch.status, await launch.text()).toBe(200)
+  const db = await runtime.getD1Database("DB")
+  await cohort(env, "control", 0)
+  await cohort(env, "compact", 1)
+  await db.prepare("UPDATE enrollments SET activated_ms=first_ms WHERE env=?").bind(env).run()
+  // Exposed 30 hours ago, activated 25 hours ago. Outcomes can still arrive for an hour.
+  await cohort(env, "control", 0, 2, 30)
+  await db
+    .prepare("UPDATE enrollments SET activated_ms=first_ms+18000000 WHERE env=? AND activated_ms IS NULL")
+    .bind(env)
+    .run()
+  await cohort(env, "control", 0, 100) // expired without activating
+  await cohort(env, "control", 0, 5, 1) // still waiting for activation
+  const review = await queue(env)
+  const reviewer = await member(env, "reviewer")
+  const evidence = {
+    pending: 7,
+    report: {
+      total: 800,
+      activations: [
+        { variant: "control", exposed: 507, activated: 402, waiting: 5, expired: 100 },
+        { variant: "compact", exposed: 400, activated: 400, waiting: 0, expired: 0 },
+      ],
+    },
+  }
+  expect(await (await call(env, review)).json()).toMatchObject({ evidence })
+  const approval = await call(env, review, { decision: "approve" }, reviewer.token)
+  expect(approval.status, await approval.text()).toBe(200)
+  expect(await (await call(env, review)).json()).toMatchObject({
+    state: "approved",
+    approvalEvidence: evidence,
+  })
+})

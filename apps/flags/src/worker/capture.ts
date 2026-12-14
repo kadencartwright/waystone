@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect"
 import { validateCaptureRow } from "../../../../packages/protocol/validation.ts"
 import type { CaptureRow } from "../../../../packages/protocol/index.js"
 import type { CaptureResult, ProductEvent } from "../core/capture.js"
-import type { Context, Json } from "../core/types.js"
+import type { Context, Decision, Json } from "../core/types.js"
 import { activationKey, matches, metricsFor, isNumeric, type EventRule } from "../core/measurement.js"
 import { evaluate } from "../core/engine.js"
 import { admission, observation, subjectId, type Study } from "./facts.js"
@@ -84,6 +84,41 @@ function clean(row: CaptureRow, now: number) {
   return normalized.anonymousId ?? normalized.alias
 }
 
+// Publication locks the design, including prerequisites and event rules, by
+// experiment ID. An earlier release can share today's eligibility check only
+// if it actually enabled the same experiment on the same flag. Look up at most
+// 32 keys in one query, without pulling full snapshots across the D1 binding.
+const earlierAssignments = (
+  db: D1Database,
+  name: string,
+  version: number,
+  rendered: NonNullable<ProductEvent["rendered"]>,
+  decisions: Record<string, Decision>,
+) =>
+  Effect.gen(function* () {
+    const candidates = rendered.flatMap((shown) => {
+      const decision = decisions[shown.key]
+      return shown.version < version && decision?.experiment && decision.variant === shown.variant
+        ? [{ key: shown.key, version: shown.version, experiment: decision.experiment }]
+        : []
+    })
+    if (!candidates.length) return new Set<string>()
+    const rows = yield* dbCall(() =>
+      db
+        .prepare(
+          `SELECT json_extract(f.value,'$.key') AS key
+           FROM json_each(?) c CROSS JOIN releases r CROSS JOIN json_each(r.config,'$.flags') f
+           WHERE r.env=? AND r.version=json_extract(c.value,'$.version')
+             AND json_extract(f.value,'$.enabled')=1
+             AND json_extract(f.value,'$.key')=json_extract(c.value,'$.key')
+             AND json_extract(f.value,'$.experiment.id')=json_extract(c.value,'$.experiment')`,
+        )
+        .bind(JSON.stringify(candidates), name)
+        .all<{ key: string }>(),
+    )
+    return new Set(rows.results.map((row) => row.key))
+  })
+
 export const capture = (env: Env, name: string, context: Context, body: Input, keys?: string[]) =>
   Effect.gen(function* () {
     const now = Date.now()
@@ -127,14 +162,21 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
     const writes: D1PreparedStatement[] = []
     const evidence = { source, uuid, subject, at: timestamp } as const
     const credits = new Map<number, { list: string[]; label: string }>()
+    const flags = new Map(config.flags.map((flag) => [flag.key, flag]))
+    if (keys && rendered.some(({ key }) => !keys.includes(key) || !flags.get(key)?.browser))
+      return yield* fault(403, "Flag outside session scope")
     const hydrated = rendered.length ? yield* enrich(env, name, context) : context
-    const decisions = evaluate(config, hydrated, { keys: rendered.map((d) => d.key) })
+    const decisions = evaluate(config, hydrated, { keys: rendered.map((d) => d.key), now })
+    const earlier = yield* earlierAssignments(db, name, version, rendered, decisions)
     for (const shown of rendered) {
-      const flag = config.flags.find((f) => f.key === shown.key)
+      const flag = flags.get(shown.key)
       const decision = decisions[shown.key]
-      if (keys && (!keys.includes(shown.key) || !flag?.browser))
-        return yield* fault(403, "Flag outside session scope")
-      if (!flag || shown.version !== version || !decision?.rule || decision.variant !== shown.variant) {
+      if (
+        !flag ||
+        !decision?.rule ||
+        decision.variant !== shown.variant ||
+        (shown.version !== version && !earlier.has(shown.key))
+      ) {
         receipt.warnings.push("Unverified assignment for " + shown.key)
         continue
       }
@@ -152,7 +194,16 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
       if (flag.group) groupUnits[e.id] = unitHash(env, name, e.id, decision.unit)
       credits.set(writes.length, { list: receipt.enrolled, label: e.id })
       writes.push(
-        admission(env, name, { ...flag, experiment: e }, decision.unit, shown.variant, version, evidence),
+        admission(
+          env,
+          name,
+          { ...flag, experiment: e },
+          decision.unit,
+          shown.variant,
+          version,
+          evidence,
+          shown.version,
+        ),
       )
     }
 
@@ -224,7 +275,14 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
         )),
       )
     if (Object.keys(verified).length) {
-      row.properties = { ...properties, $waystone_flags: verified, $waystone_version: version }
+      const served = rendered.filter((d) => Object.hasOwn(verified, d.key))
+      const mixed = served.some((d) => d.version !== served[0].version)
+      row.properties = {
+        ...properties,
+        $waystone_flags: verified,
+        $waystone_version: mixed ? version : served[0].version,
+        ...(mixed && { $waystone_versions: Object.fromEntries(served.map((d) => [d.key, d.version])) }),
+      }
     }
     if (Object.keys(groupUnits).length) row.properties = { ...row.properties, $waystone_units: groupUnits }
     // Insert the receipt first so any fact accepted by the projection can
