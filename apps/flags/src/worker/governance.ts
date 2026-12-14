@@ -380,7 +380,7 @@ const review = (request: Request, env: Env, name: string, actor: Actor, id: stri
     yield* checkReleaseInputs(env, name, proposal.config)
     return json(
       yield* publish(
-        db,
+        env,
         name,
         proposal,
         actor.name,
@@ -468,7 +468,7 @@ export const govern = (
         if (route === "PUT reviews") return yield* queueReview(db, name, actor, proposal)
         return json(
           yield* publish(
-            db,
+            env,
             name,
             proposal,
             actor.name,

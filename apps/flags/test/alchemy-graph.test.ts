@@ -47,7 +47,12 @@ type Services = Effect.Services<typeof localResources | typeof deployed>
 
 // Never load a local secrets file, start the sidecar, run the seed command,
 // bootstrap state, or resolve a Cloudflare credential in a graph test.
-function register(stack: StackSpec, dev: boolean, program: Effect.Effect<unknown, unknown, Services>) {
+function register(
+  stack: StackSpec,
+  dev: boolean,
+  program: Effect.Effect<unknown, unknown, Services>,
+  observability?: string,
+) {
   return Effect.runPromise(
     program.pipe(
       Effect.provideService(Stack, stack),
@@ -75,6 +80,7 @@ function register(stack: StackSpec, dev: boolean, program: Effect.Effect<unknown
       Effect.provide(
         ConfigProvider.layer(
           ConfigProvider.fromUnknown({
+            ...(observability === undefined ? {} : { WAYSTONE_OBSERVABILITY: observability }),
             WAYSTONE_LAKE_BUCKET: "offline-bucket",
             BASIN_CATALOG_TOKEN: "offline",
           }),
@@ -136,6 +142,7 @@ it("keeps Worker sources, assets, schedules, storage and secret bindings identic
     expect(resolve(flags, dev.assets.directory)).toBe(resolve(root, cloud.assets.directory))
     expect(dev.compatibility).toEqual(cloud.compatibility)
     expect(dev.crons).toEqual(cloud.crons)
+    expect(dev.observability).toEqual(cloud.observability)
     const common = bindings(production, worker)
     const actual = bindings(local, worker)
     const extras = worker === "Ingest" ? [] : ["BASIN_SQL", "INGEST"]
@@ -179,4 +186,17 @@ it("refuses to initialize deployment state in dev mode", async () => {
   const dev = { dev: true, adopt: false, dotAlchemy: ".alchemy" }
   const build = deploymentOnly.pipe(Effect.provideService(AlchemyContext, dev))
   await expect(Effect.runPromise(build)).rejects.toThrow("Use npm run dev")
+})
+
+it("keeps invocation logs off and makes Worker diagnostics configurable through Alchemy", async () => {
+  for (const setting of [undefined, "false"]) {
+    const stack = graph()
+    await register(stack, false, deployed, setting)
+    const enabled = setting === undefined
+    expect(stack.resources.Waystone.Props.observability).toEqual({
+      enabled,
+      logs: { enabled, invocationLogs: false },
+    })
+  }
+  await expect(register(graph(), false, deployed, "invalid")).rejects.toThrow()
 })

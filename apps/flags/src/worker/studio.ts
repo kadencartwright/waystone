@@ -13,7 +13,18 @@ import { identifier, revision } from "./studioSql.js"
 import type { RemoteSpecs } from "./dashboards.js"
 import type { Task, RemoteTile } from "./warehouse.js"
 
-export const send = <T>(env: Env, name: string, task: Task) =>
+// Each scheduled refresh, delivery run or freeze owns a finite input set.
+// AUTOINCREMENT means a capture committed later cannot enter this set. Read
+// the D1 acknowledgement again after the report to catch concurrent drains.
+export const projectionBoundary = Effect.fn("Studio.projectionBoundary")(function* (env: Env) {
+  const id = yield* dbCall(() =>
+    env.DB.prepare("SELECT coalesce(max(id),0) AS id FROM studio_queue").first<number>("id"),
+  )
+  if (id === null) return yield* fault(503, "Unable to verify projection")
+  return id
+})
+
+export const send = <T>(env: Env, name: string, task: Task, boundary = Number.MAX_SAFE_INTEGER) =>
   Effect.gen(function* () {
     const warehouse = env.STUDIO
     if (!warehouse) return yield* fault(503, "Studio is not configured")
@@ -36,19 +47,19 @@ export const send = <T>(env: Env, name: string, task: Task) =>
     if (data && typeof data === "object" && "projected" in data && typeof data.projected === "number") {
       // Read *after* the warehouse snapshot. An event can be acknowledged while
       // the query is running, leaving no pending row but a newer D1 checkpoint.
-      const state = yield* projection(env, name)
+      const state = yield* projection(env, name, boundary)
       if (state.pending || state.projected > data.projected) Object.assign(data, { stale: true })
     }
     return data
   })
 
-const projection = Effect.fn("Studio.projection")(function* (env: Env, name: string) {
+const projection = Effect.fn("Studio.projection")(function* (env: Env, name: string, boundary: number) {
   const state = yield* dbCall(() =>
     env.DB.prepare(
-      `SELECT EXISTS(SELECT 1 FROM studio_queue WHERE env=?) AS pending,
+      `SELECT EXISTS(SELECT 1 FROM studio_queue WHERE env=? AND id<=?) AS pending,
             COALESCE((SELECT projected FROM studio_progress WHERE env=?),0) AS projected`,
     )
-      .bind(name, name)
+      .bind(name, boundary, name)
       .first<{ pending: number; projected: number }>(),
   )
   if (!state) return yield* fault(503, "Unable to verify projection")
@@ -57,21 +68,21 @@ const projection = Effect.fn("Studio.projection")(function* (env: Env, name: str
 
 // Re-delivery after a lost response is safe. The per-environment warehouse
 // deduplicates by source + UUID. Delete only the exact rows acknowledged.
-const project = Effect.fn("Studio.project")(function* (env: Env, name: string) {
+const project = Effect.fn("Studio.project")(function* (env: Env, name: string, boundary: number) {
   for (let page = 0; page < 12; page++) {
     const { results } = yield* dbCall(() =>
       env.DB.prepare(
         `SELECT id,payload FROM (
       SELECT id,payload,sum(length(CAST(payload AS BLOB))) OVER (ORDER BY id) AS bytes
-      FROM (SELECT id,payload FROM studio_queue WHERE env=? ORDER BY id LIMIT 200)
+      FROM (SELECT id,payload FROM studio_queue WHERE env=? AND id<=? ORDER BY id LIMIT 200)
     ) WHERE bytes<=1048576 ORDER BY id`,
       )
-        .bind(name)
+        .bind(name, boundary)
         .all<{ id: number; payload: string }>(),
     )
     if (!results.length) {
       if (page === 0) yield* send(env, name, { op: "project", entries: [] })
-      return !(yield* projection(env, name)).pending
+      return !(yield* projection(env, name, boundary)).pending
     }
     const through = results[results.length - 1].id
     yield* send(env, name, {
@@ -94,7 +105,7 @@ const project = Effect.fn("Studio.project")(function* (env: Env, name: string) {
       ]),
     )
   }
-  return !(yield* projection(env, name)).pending
+  return !(yield* projection(env, name, boundary)).pending
 })
 
 const sync = Effect.fn("Studio.sync")(function* (
@@ -120,8 +131,13 @@ const sync = Effect.fn("Studio.sync")(function* (
   )
 })
 
-const refresh = Effect.fn("Studio.refresh")(function* (env: Env, name: string, configured: boolean) {
-  const caughtUp = yield* project(env, name)
+const refresh = Effect.fn("Studio.refresh")(function* (
+  env: Env,
+  name: string,
+  configured: boolean,
+  boundary: number,
+) {
+  const caughtUp = yield* project(env, name, boundary)
   if (!configured) return
   const sources = yield* Effect.try({
     try: () => listSources(env.WAYSTONE_SOURCES, name),
@@ -133,7 +149,7 @@ const refresh = Effect.fn("Studio.refresh")(function* (env: Env, name: string, c
     return yield* fault(503, "Studio tick failed")
 })
 
-export const scheduledStudio = Effect.fn("Studio.scheduled")(function* (env: Env) {
+export const scheduledStudio = Effect.fn("Studio.scheduled")(function* (env: Env, boundary: number) {
   if (!env.STUDIO) return
   const registered = yield* dbCall(() =>
     env.DB.prepare("SELECT env FROM studio_environments").all<{ env: string }>(),
@@ -143,7 +159,7 @@ export const scheduledStudio = Effect.fn("Studio.scheduled")(function* (env: Env
   if (Outcome.isSuccess(configured)) for (const name of configured.success) environments.add(name)
   let failed = Outcome.isFailure(configured)
   for (const name of environments) {
-    if (yield* Effect.isFailure(refresh(env, name, Outcome.isSuccess(configured)))) failed = true
+    if (yield* Effect.isFailure(refresh(env, name, Outcome.isSuccess(configured), boundary))) failed = true
   }
   const registry = yield* Effect.try({
     try: () => lakes(env.WAYSTONE_LAKE),
@@ -288,14 +304,17 @@ export const studio = (request: Request, env: Env, name: string, actor: Actor) =
     if (task.op === "refresh") {
       const source = sources.find((s) => s.name === task.name)
       if (source || task.name === "events" || task.name === "experiment_facts") {
-        if ((task.name === "events" || task.name === "experiment_facts") && !(yield* project(env, name)))
+        if (
+          (task.name === "events" || task.name === "experiment_facts") &&
+          !(yield* project(env, name, yield* projectionBoundary(env)))
+        )
           return yield* fault(409, "Projection is still catching up. Retry refresh before publishing.")
         if (source) yield* sync(env, name, source, true)
         return json({ ok: true })
       }
     }
     if (task.op === "freeze") {
-      const result = yield* send<Result>(env, name, task)
+      const result = yield* send<Result>(env, name, task, yield* projectionBoundary(env))
       if (result.stale) return yield* fault(409, "Refresh stale inputs before freezing an audience")
       if (result.truncated || !result.columns.includes("user_id"))
         return yield* fault(400, "Return up to 1,000 rows with a user_id column")

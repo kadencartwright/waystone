@@ -1,6 +1,6 @@
 import * as Cloudflare from "@alchemy.run/cloudflare"
 import type * as Output from "alchemy/Output"
-import { Effect, type Redacted } from "effect"
+import { Config, Effect, type Redacted } from "effect"
 
 type Secret = Redacted.Redacted<string>
 
@@ -21,13 +21,14 @@ export const application = Effect.fn("WaystoneApplication")(function* (settings:
   const landing = settings.datasets
     ? yield* Cloudflare.R2.Bucket("WarehouseLanding", { forceDestroy: false })
     : undefined
+  const logging = yield* Config.Boolean("WAYSTONE_OBSERVABILITY").pipe(Config.withDefault(true))
   const app = yield* Cloudflare.Worker("Waystone", {
     main: "./src/worker/index.ts",
     compatibility: { date: "2026-10-01" },
     dev: { host: "127.0.0.1", port: 1337 },
     assets: { directory: "./dist" },
     crons: ["* * * * *"],
-    observability: { enabled: false },
+    observability: { enabled: logging, logs: { enabled: logging, invocationLogs: false } },
     tags: settings.tags,
     env: {
       ...(settings.datasets && landing

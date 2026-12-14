@@ -235,6 +235,7 @@ const sample = Effect.fn("Delivery.sample")(function* (
   spec: Subscription,
   board: Board,
   target: Destination,
+  boundary: number,
 ) {
   const lines = [singleLine(board.title) + " · " + job.env + " · v" + spec.version]
   let state = yield* Effect.try(() => JSON.parse(job.state) as AlertState)
@@ -243,13 +244,18 @@ const sample = Effect.fn("Delivery.sample")(function* (
   for (const index of spec.tiles) {
     const tile = board.tiles[index]
     const title = singleLine(tile.title || tile.name)
-    const result = yield* send<Result>(env, job.env, {
-      op: "tile",
-      dashboard: spec.dashboard,
-      version: spec.version,
-      index,
-      refresh: true,
-    })
+    const result = yield* send<Result>(
+      env,
+      job.env,
+      {
+        op: "tile",
+        dashboard: spec.dashboard,
+        version: spec.version,
+        index,
+        refresh: true,
+      },
+      boundary,
+    )
     if (result.stale || result.truncated) return yield* fault(503, "Incomplete report")
     if (result.ignored?.length) return yield* new IncompatibleFilters()
     const alert = spec.alert
@@ -313,7 +319,7 @@ const post = Effect.fn("Delivery.post")(function* (target: Destination, job: Job
   if (status < 200 || status >= 300) return yield* fault(503, "Delivery failed")
 })
 
-const runJob = Effect.fn("Delivery.run")(function* (env: Env, job: Job) {
+const runJob = Effect.fn("Delivery.run")(function* (env: Env, job: Job, boundary: number) {
   const db = env.DB
   const lease = crypto.randomUUID()
   const claimed = yield* dbCall(() =>
@@ -358,7 +364,7 @@ const runJob = Effect.fn("Delivery.run")(function* (env: Env, job: Job) {
     const pending = job.pending
     const snapshot: Snapshot = pending
       ? yield* Effect.try(() => JSON.parse(pending) as Snapshot)
-      : yield* sample(env, job, spec, board, target)
+      : yield* sample(env, job, spec, board, target, boundary)
     if (snapshot.payload) {
       // Persist the exact outbound body before crossing the network. On a
       // lost response, retries use the same id and payload. Consumers dedupe by id.
@@ -412,12 +418,15 @@ const runJob = Effect.fn("Delivery.run")(function* (env: Env, job: Job) {
   )
 })
 
-export const scheduledDashboardDelivery = Effect.fn("Delivery.scheduled")(function* (env: Env) {
+export const scheduledDashboardDelivery = Effect.fn("Delivery.scheduled")(function* (
+  env: Env,
+  boundary: number,
+) {
   if (!env.STUDIO) return
   const jobs = yield* dbCall(() =>
     env.DB.prepare(
       "SELECT * FROM dashboard_subscriptions WHERE due<=unixepoch() ORDER BY due LIMIT 4",
     ).all<Job>(),
   )
-  for (const job of jobs.results) yield* runJob(env, job)
+  for (const job of jobs.results) yield* runJob(env, job, boundary)
 })

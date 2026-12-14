@@ -13,6 +13,11 @@ export const bridges = (env: Env) =>
     catch: () => fault(503, "Invalid bridge configuration"),
   })
 
+// The standalone buffer is opt-in at write time. A broken registry must not
+// silently apply an expiry policy to a connected production environment.
+export const exportBuffer = (env: Env, name: string) =>
+  bridges(env).pipe(Effect.map((targets) => (targets.has(name) ? null : 0)))
+
 type Message =
   | { batch: unknown[] }
   | { facts: unknown[] }

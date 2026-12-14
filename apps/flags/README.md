@@ -110,7 +110,7 @@ npm run plan -- --stage prod
 npm run deploy -- --stage prod
 ```
 
-`npm run secrets` creates an ignored, owner-readable `.env` with two random keys and refuses to overwrite a file. Securely back up **both** values. The standalone script sets `WAYSTONE_BRIDGES={}`. A disconnected deployment accumulates queued event and release records in D1. Alchemy reads them as redacted Worker secrets. The production stack uses `Cloudflare.state()`, which may prompt to bootstrap an account-level state store. Check the target account and stage before accepting a plan. After deployment, use the returned Worker URL and the production `ADMIN_TOKEN`.
+`npm run secrets` creates an ignored, owner-readable `.env` with two random keys and refuses to overwrite a file. Securely back up **both** values. The standalone script sets `WAYSTONE_BRIDGES={}`. A disconnected deployment buffers up to 64 MiB of recent exports per environment in D1, with [72-hour expiry and eviction reporting](../../docs/deploy.md#acceptance-and-recovery). Alchemy reads them as redacted Worker secrets. The production stack uses `Cloudflare.state()`, which may prompt to bootstrap an account-level state store. Check the target account and stage before accepting a plan. After deployment, use the returned Worker URL and the production `ADMIN_TOKEN`.
 
 Optionally configure `WEBHOOK_HOSTS` as an allowlist of comma-separated HTTPS hostnames. The production stack provisions a one-minute cron to deliver queued webhooks and exports and purge expired evaluation, receipt and audience data. To manage flags declaratively, deploy the [separate Alchemy release stack](docs/alchemy.md). For upgrades, update local snapshot consumers to the 0.3 SDK before publishing configurations with 0.3 fields.
 

@@ -443,3 +443,55 @@ it("rejects stale renders from disabled or different studies and rechecks curren
   rendered[0].variant = variant
   await reject("different-study")
 })
+
+it("bounds standalone buffering without losing Studio projections, receipts or connected retries", async () => {
+  const name = "buffer"
+  const { capture, rendered } = await setup(name)
+  const row = { ...view, uuid: "one", rendered }
+  expect((await capture(row)).enrolled).toEqual(["share-v1"])
+  const status = () => call(name, "exports")
+  const initial = await status()
+  expect(initial.standaloneBuffer).toEqual({ maxBytes: 67108864, retentionSeconds: 259200, evicted: 0 })
+  expect(initial.lanes).toMatchObject([
+    { lane: "batch", pending: 1 },
+    { lane: "facts", pending: 2 },
+  ])
+  // Simulate a full window by advancing the byte position, without writing
+  // 64 MiB to D1. A previously connected row remains durable across disconnects.
+  await db.prepare("UPDATE exports SET buffer_offset=NULL WHERE env=? AND lane='batch'").bind(name).run()
+  await db
+    .prepare("UPDATE export_windows SET tail=tail+? WHERE env=?")
+    .bind(initial.standaloneBuffer.maxBytes, name)
+    .run()
+  await capture({ event: "order", uuid: "two" })
+  expect(await status()).toMatchObject({
+    standaloneBuffer: { evicted: 2 },
+    lanes: [{ lane: "batch", pending: 2 }],
+  })
+  expect(await db.prepare("SELECT count(*) AS n FROM studio_queue WHERE env=?").bind(name).first("n")).toBe(4)
+  await db.prepare("UPDATE exports SET created=unixepoch()-259201 WHERE env IN ('buffer','delivery')").run()
+  const worker = await runtime.getWorker()
+  expect((await worker.scheduled({ cron: "* * * * *" })).outcome).toBe("ok")
+  expect(await status()).toMatchObject({
+    standaloneBuffer: { evicted: 3 },
+    lanes: [{ lane: "batch", pending: 1 }],
+  })
+  expect((await capture(row)).duplicate).toBe(true)
+  expect((await call(name, "experiments/share-v1")).pending).toBe(1)
+  expect(
+    (
+      await call(name, "studio", {
+        op: "preview",
+        query: {
+          name: "purchases",
+          title: "Count",
+          ttlSeconds: 0,
+          chart: "number",
+          params: {},
+          sql: "SELECT count(*) AS n FROM events",
+        },
+        values: {},
+      })
+    ).rows,
+  ).toEqual([{ n: 2 }])
+})

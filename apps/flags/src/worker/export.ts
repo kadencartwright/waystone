@@ -72,7 +72,7 @@ const drain = Effect.fn("Exports.drain")(function* (
     const rows = yield* dbCall(() =>
       db
         .prepare(
-          `UPDATE exports SET due=unixepoch()+60,attempts=attempts+1 WHERE id IN (
+          `UPDATE exports SET due=unixepoch()+60,attempts=attempts+1,buffer_offset=NULL WHERE id IN (
       SELECT id FROM (
         SELECT id, SUM(length(CAST(payload AS BLOB))+1) OVER (ORDER BY due,id) AS bytes,
           ROW_NUMBER() OVER (ORDER BY due,id) AS position,
@@ -131,6 +131,29 @@ const drainLanes = (db: D1Database, name: string, target: Bridge, limit: number)
     Effect.mapError(([error]) => error),
   )
 
+const bufferSeconds = 72 * 3600
+const expireBuffer = Effect.fn("Exports.expireBuffer")(function* (
+  db: D1Database,
+  targets: Map<string, Bridge>,
+) {
+  // Both statements see the same candidates inside the atomic D1 batch.
+  const candidates = `SELECT id,env FROM exports WHERE buffer_offset IS NOT NULL AND created<?
+    AND env NOT IN (SELECT value FROM json_each(?)) ORDER BY created,id LIMIT 5000`
+  const parameters = [Math.floor(Date.now() / 1000) - bufferSeconds, JSON.stringify([...targets.keys()])]
+  yield* dbCall(() =>
+    db.batch([
+      db
+        .prepare(
+          `INSERT INTO export_windows(env,evicted)
+      SELECT env,count(*) FROM (${candidates}) GROUP BY env
+      ON CONFLICT(env) DO UPDATE SET evicted=evicted+excluded.evicted`,
+        )
+        .bind(...parameters),
+      db.prepare(`DELETE FROM exports WHERE id IN (SELECT id FROM (${candidates}))`).bind(...parameters),
+    ]),
+  )
+})
+
 export const scheduledExports = Effect.fn("Exports.scheduled")(function* (env: Env) {
   const db = env.DB
   yield* dbCall(() =>
@@ -141,7 +164,9 @@ export const scheduledExports = Effect.fn("Exports.scheduled")(function* (env: E
       )
       .run(),
   )
-  for (const [name, target] of yield* bridges(env)) yield* drainLanes(db, name, target, 32)
+  const targets = yield* bridges(env)
+  yield* expireBuffer(db, targets)
+  for (const [name, target] of targets) yield* drainLanes(db, name, target, 32)
 })
 
 export const exportsRoute = (request: Request, env: Env, name: string, actor: Actor) =>
@@ -171,5 +196,17 @@ export const exportsRoute = (request: Request, env: Env, name: string, actor: Ac
         .bind(name)
         .all(),
     )
-    return json({ connected: !!target, delivered, lanes: rows.results })
+    const evicted = yield* dbCall(() =>
+      env.DB.prepare("SELECT evicted FROM export_windows WHERE env=?").bind(name).first<number>("evicted"),
+    )
+    return json({
+      connected: !!target,
+      delivered,
+      lanes: rows.results,
+      standaloneBuffer: {
+        maxBytes: 64 * 1024 * 1024,
+        retentionSeconds: bufferSeconds,
+        evicted: evicted ?? 0,
+      },
+    })
   })

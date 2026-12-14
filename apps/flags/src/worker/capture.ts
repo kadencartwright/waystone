@@ -9,7 +9,7 @@ import { admission, observation, subjectId, type Study } from "./facts.js"
 import { requireAdmin, type Actor } from "./governance.js"
 import { latest } from "./releases.js"
 import { dbCall, fault, mac, unitHash, validated, readBody, json, type Env } from "./common.js"
-import { parseBridges } from "../../../../packages/protocol/bridges.ts"
+import { exportBuffer } from "./ingestion.js"
 import { prepareProfile } from "./audienceProjection.js"
 import { enrich, observeStatements } from "./audiences.js"
 
@@ -160,7 +160,8 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
     // experiment-specific digest of the matched group in the analytical row.
     const groupUnits: Record<string, string> = Object.create(null)
     const writes: D1PreparedStatement[] = []
-    const evidence = { source, uuid, subject, at: timestamp } as const
+    const buffer = yield* exportBuffer(env, name)
+    const evidence = { source, uuid, subject, at: timestamp, buffer } as const
     const credits = new Map<number, { list: string[]; label: string }>()
     const flags = new Map(config.flags.map((flag) => [flag.key, flag]))
     if (keys && rendered.some(({ key }) => !keys.includes(key) || !flags.get(key)?.browser))
@@ -260,7 +261,7 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
       event === "$identify" &&
       (properties.$anon_distinct_id !== undefined ||
         properties.anon_distinct_id !== undefined ||
-        parseBridges(env.BRIDGES ?? "{}", [env.ADMIN_TOKEN, env.UNIT_SECRET]).has(name))
+        buffer === null)
     const pendingProfile = pendingIdentity
       ? prepareProfile(env, name, context, { event, uuid, timestamp, properties })
       : null
@@ -314,9 +315,15 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
         ),
       db
         .prepare(
-          "INSERT INTO exports(env,lane,payload,pending_profile,linked_subject) VALUES (?,'batch',?,?,?)",
+          "INSERT INTO exports(env,lane,payload,pending_profile,linked_subject,buffer_offset) VALUES (?,'batch',?,?,?,?)",
         )
-        .bind(name, JSON.stringify(row), pendingProfile, linkedId ? subjectId(env, name, linkedId) : null),
+        .bind(
+          name,
+          JSON.stringify(row),
+          pendingProfile,
+          linkedId ? subjectId(env, name, linkedId) : null,
+          buffer,
+        ),
     ]
     const result = yield* Effect.tryPromise({
       try: () => db.batch([...journal, ...writes]),

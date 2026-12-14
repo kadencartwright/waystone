@@ -1,5 +1,6 @@
 import { dashboardDelivery, scheduledDashboardDelivery } from "./dashboardDelivery.js"
-import { sharedDashboard, studio, scheduledStudio, queryEndpoint } from "./studio.js"
+import { requestFailure, scheduledJob } from "./diagnostics.js"
+import { projectionBoundary, sharedDashboard, studio, scheduledStudio, queryEndpoint } from "./studio.js"
 export { ListenerIndex } from "./listenerIndex.js"
 export { Warehouse } from "./warehouse.js"
 import * as Effect from "effect/Effect"
@@ -137,15 +138,24 @@ const route = (request: Request, env: Env) =>
 const scheduled = (env: Env) =>
   Effect.validate(
     [
-      drainHooks(env),
-      dbCall(() => purgeAudiences(env)).pipe(Effect.asVoid),
-      scheduledExports(env),
-      scheduledStudio(env).pipe(Effect.onExit(() => scheduledDashboardDelivery(env))),
-      dbCall(() =>
-        env.DB.prepare(
-          "DELETE FROM evaluations WHERE id IN (SELECT id FROM evaluations WHERE expires<=unixepoch() LIMIT 5000)",
-        ).run(),
-      ).pipe(Effect.asVoid),
+      scheduledJob("hooks", drainHooks(env)),
+      scheduledJob("audiences", dbCall(() => purgeAudiences(env)).pipe(Effect.asVoid)),
+      scheduledJob("exports", scheduledExports(env)),
+      Effect.gen(function* () {
+        if (!env.STUDIO) return
+        const through = yield* scheduledJob("studio", projectionBoundary(env))
+        yield* scheduledJob("studio", scheduledStudio(env, through)).pipe(
+          Effect.onExit(() => scheduledJob("delivery", scheduledDashboardDelivery(env, through))),
+        )
+      }),
+      scheduledJob(
+        "evaluations",
+        dbCall(() =>
+          env.DB.prepare(
+            "DELETE FROM evaluations WHERE id IN (SELECT id FROM evaluations WHERE expires<=unixepoch() LIMIT 5000)",
+          ).run(),
+        ).pipe(Effect.asVoid),
+      ),
     ],
     (job) => job,
     { concurrency: "unbounded", discard: true },
@@ -159,8 +169,7 @@ export default {
     return Effect.runPromise(
       route(request, env).pipe(
         Effect.provide(ingestionLayer(env.INGEST)),
-        Effect.catchTag("Fault", (error) => Effect.succeed(json({ error: error.message }, error.status))),
-        Effect.catchCause(() => Effect.succeed(json({ error: "Internal error" }, 500))),
+        Effect.catchCause((cause) => requestFailure(request, cause)),
         Effect.map((response) =>
           /^\/v1\/[^/]+\/browser(?:\/|$)/.test(new URL(request.url).pathname)
             ? cors(request, response)

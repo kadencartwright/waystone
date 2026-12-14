@@ -6,6 +6,7 @@ import { analyze, type StatRow } from "../core/stats.js"
 import { admission, observation, subjectId } from "./facts.js"
 import { enrich } from "./audiences.js"
 import { dbCall, fault, validated, type Env } from "./common.js"
+import { exportBuffer } from "./ingestion.js"
 import { latest } from "./releases.js"
 
 const design = (db: D1Database, name: string, id: string) =>
@@ -41,6 +42,7 @@ export const expose = (env: Env, name: string, body: Record<string, unknown>) =>
     const study = config.flags.find((f) => f.key === body.key)!
     if (!study.experiment || study.experiment.measurement)
       return yield* fault(409, "Use capture for this experiment")
+    const buffer = yield* exportBuffer(env, name)
     const result = yield* dbCall(() =>
       admission(
         env,
@@ -54,6 +56,7 @@ export const expose = (env: Env, name: string, body: Record<string, unknown>) =>
           uuid: "",
           at: Date.now(),
           source: "manual",
+          buffer,
         },
       ).all(),
     )
@@ -97,6 +100,7 @@ export const convert = (env: Env, name: string, body: Record<string, unknown>, a
     } else if (body.value !== undefined || body.eventId !== undefined) {
       return yield* fault(400, "Binary events do not accept a value or eventId")
     }
+    const buffer = yield* exportBuffer(env, name)
     const result = yield* dbCall(() =>
       observation(
         env,
@@ -109,6 +113,7 @@ export const convert = (env: Env, name: string, body: Record<string, unknown>, a
           uuid: "",
           at: Date.now(),
           source: "manual",
+          buffer,
         },
         body.value as number | undefined,
         body.eventId as string | undefined,

@@ -6,7 +6,8 @@ import { validateConfig } from "../core/engine.js"
 import { releaseFact } from "./facts.js"
 import { activationKey, bindings, metricsFor } from "../core/measurement.js"
 import { hookStatement } from "./hooks.js"
-import { conflict, dbCall, fault, validated } from "./common.js"
+import { exportBuffer } from "./ingestion.js"
+import { conflict, dbCall, fault, validated, type Env } from "./common.js"
 
 type Release = { version: number; config: Config }
 type Stored = { version: number; config: string }
@@ -249,7 +250,7 @@ export const writeBatch = (db: D1Database, statements: D1PreparedStatement[]) =>
 export type Proposal = Effect.Success<ReturnType<typeof prepareRelease>>
 
 export const publish = (
-  db: D1Database,
+  env: Env,
   name: string,
   proposal: Proposal,
   publisher: string,
@@ -257,6 +258,7 @@ export const publish = (
   review?: { id: string; decision: D1PreparedStatement; audit: D1PreparedStatement },
 ) =>
   Effect.gen(function* () {
+    const db = env.DB
     const { config, message } = proposal
     const version = proposal.version + 1
     const publishedAt = Date.now()
@@ -279,7 +281,7 @@ export const publish = (
       ...proposal.statements,
       audit,
       hookStatement(db, name, version),
-      releaseFact(db, name, version, publishedAt, !!review),
+      releaseFact(db, name, version, publishedAt, !!review, yield* exportBuffer(env, name)),
     ]
     // D1 batches are atomic. If two publishers saw version N, only one can insert N+1.
     yield* writeBatch(db, statements).pipe(

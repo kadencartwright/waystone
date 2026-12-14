@@ -9,12 +9,20 @@ export type Evidence = {
   subject: string
   uuid: string
   at: number
+  buffer: number | null
 }
 
 export const subjectId = (env: Env, name: string, id: string) =>
   mac(env.UNIT_SECRET, ["analytics-v1", name, id])
 
-export const releaseFact = (db: D1Database, name: string, version: number, at: number, reviewed: boolean) => {
+export const releaseFact = (
+  db: D1Database,
+  name: string,
+  version: number,
+  at: number,
+  reviewed: boolean,
+  buffer: number | null,
+) => {
   const row: Fact = {
     project_id: name,
     fact_id: "release-" + version,
@@ -34,8 +42,8 @@ export const releaseFact = (db: D1Database, name: string, version: number, at: n
     value: 0,
   }
   return db
-    .prepare("INSERT INTO exports(env,lane,payload) VALUES (?,'facts',?)")
-    .bind(name, JSON.stringify(row))
+    .prepare("INSERT INTO exports(env,lane,payload,buffer_offset) VALUES (?,'facts',?,?)")
+    .bind(name, JSON.stringify(row), buffer)
 }
 
 function fact(env: Env, name: string, study: Study, raw: string, evidence: Evidence) {
@@ -84,13 +92,13 @@ export function admission(
     }),
   }
   return env.DB.prepare(
-    `INSERT INTO exports(env,lane,payload)
-    SELECT d.env,'facts',json_set(?, '$.design',d.fingerprint)
+    `INSERT INTO exports(env,lane,payload,buffer_offset)
+    SELECT d.env,'facts',json_set(?, '$.design',d.fingerprint),?
       FROM experiments d WHERE d.env=? AND d.id=?
       AND ?=(SELECT max(version) FROM releases WHERE env=d.env)
       AND NOT EXISTS(SELECT 1 FROM enrollments WHERE env=d.env AND experiment=d.id AND unit=?)
     RETURNING id`,
-  ).bind(JSON.stringify(row), name, common.experiment, version, common.unit)
+  ).bind(JSON.stringify(row), evidence.buffer, name, common.experiment, version, common.unit)
 }
 
 export function observation(
@@ -142,13 +150,14 @@ export function observation(
     ? [evidence.at, evidence.at, window, window + (experiment.measurement.latenessMinutes ?? 0) * 60000]
     : [window / 1000]
   return env.DB.prepare(
-    `INSERT INTO exports(env,lane,payload)
-    SELECT e.env,'facts',json_set(?, '$.design',d.fingerprint, '$.version',e.served_version, '$.variant',e.variant)
+    `INSERT INTO exports(env,lane,payload,buffer_offset)
+    SELECT e.env,'facts',json_set(?, '$.design',d.fingerprint, '$.version',e.served_version, '$.variant',e.variant),?
     FROM enrollments e JOIN experiments d ON d.env=e.env AND d.id=e.experiment
     WHERE e.env=? AND e.experiment=? AND e.unit=? AND ${eligibility} AND ${guard}
     RETURNING id`,
   ).bind(
     JSON.stringify(row),
+    evidence.buffer,
     name,
     experiment.id,
     common.unit,

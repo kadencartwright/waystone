@@ -307,3 +307,69 @@ it("stops before sending unsupported filters, changed destinations or invalid nu
   })
   expect(sends).toHaveLength(count)
 })
+
+it("samples a complete projection while new captures keep arriving and still rejects a real backlog", async () => {
+  const db = await mf.getD1Database("DB")
+  const safe = (path: string, body?: unknown) => call(path, body, 200, admin, "safety")
+  await safe("studio", {
+    op: "save",
+    expected: 0,
+    query: {
+      name: "activity",
+      title: "Activity",
+      params: {},
+      chart: "number",
+      ttlSeconds: 0,
+      sql: "SELECT count(*) AS value FROM events",
+    },
+  })
+  await safe("studio", {
+    op: "dashboard",
+    expected: 0,
+    dashboard: { name: "counts", title: "Activity", tiles: [{ ...tile, name: "activity" }] },
+  })
+  const { id } = await safe("subscriptions", { ...create, dashboard: "counts", alert: rule })
+  const { key } = await safe("key")
+  await call("capture", { context: { id: "one" }, event: "purchase", uuid: "first" }, 200, key, "safety")
+  // Force the precise timing of a capture between acknowledgement and the
+  // subsequent sample. No sleeps or probabilistic traffic generator required.
+  await db
+    .prepare(
+      `CREATE TRIGGER next_capture AFTER DELETE ON studio_queue WHEN OLD.env='safety'
+    BEGIN
+      INSERT INTO studio_queue(env,payload)
+      VALUES (OLD.env,json_set(OLD.payload,'$.uuid',CAST(OLD.id AS TEXT)));
+    END`,
+    )
+    .run()
+  const subscription = async () =>
+    (await safe("subscriptions")).subscriptions.find((s: { id: string }) => s.id === id)
+  try {
+    for (let i = 1; i <= 6; i++) {
+      await due(id)
+      await run()
+      expect(await subscription()).toMatchObject({ paused: false, status: "In range", lastValue: i })
+      expect(await db.prepare("SELECT count(*) AS n FROM studio_queue WHERE env='safety'").first("n")).toBe(1)
+    }
+    expect((await safe("studio", { op: "run", name: "activity", version: 1, values: {} })).stale).toBe(true)
+  } finally {
+    await db.prepare("DROP TRIGGER next_capture").run()
+  }
+  await db
+    .prepare(
+      `INSERT INTO studio_queue(env,payload)
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2400)
+    SELECT env,payload FROM studio_queue,n WHERE env='safety'`,
+    )
+    .run()
+  await due(id)
+  await run()
+  expect(await subscription()).toMatchObject({
+    paused: false,
+    status: "Incomplete or unavailable data · retrying",
+    lastValue: 6,
+  })
+  await due(id)
+  await run()
+  expect(await subscription()).toMatchObject({ paused: false, status: "In range", lastValue: 7 })
+})
