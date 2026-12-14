@@ -1,5 +1,6 @@
 import { useState } from "react"
 import { Calculator, ChevronRight } from "lucide-react"
+import { gatesFor } from "../core/measurement.js"
 import { plan } from "../core/stats.js"
 import type { Flag, Metric } from "../core/types.js"
 import { Alert, count, errorText } from "./ui"
@@ -12,7 +13,7 @@ function units(m: Metric) {
 
 export function Planner({ flag }: { flag: Flag }) {
   const exp = flag.experiment!
-  const metrics = [exp.primary, ...(exp.guardrails ?? [])]
+  const metrics = gatesFor(exp)
   const [answer, setAnswer] = useState<ReturnType<typeof plan>>()
   const [error, setError] = useState("")
   return (
@@ -81,9 +82,9 @@ export function Planner({ flag }: { flag: Flag }) {
           <div className="stack">
             <h3>{count(answer.perArm)} mature units per arm</h3>
             <p>
-              Allow roughly {count(answer.total)} eligible units at this split, plus time for the{" "}
-              {exp.windowHours}-hour window. This conservative bound can substantially overestimate the
-              traffic needed.
+              Allow roughly {count(answer.total)} {exp.measurement?.activation ? "activated" : "eligible"}{" "}
+              units at this split, plus time for the {exp.windowHours}-hour window. This conservative bound
+              can substantially overestimate the traffic needed.
             </p>
           </div>
         )}

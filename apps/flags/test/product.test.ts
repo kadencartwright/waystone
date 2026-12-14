@@ -287,3 +287,92 @@ it("rejects missing or ambiguous mappings before publication", () => {
   config.events!["link-created-v1"] = { event: "checkout", source: "server", valueProperty: "amount" }
   expect(() => validateConfig(config)).toThrow(/numeric outcomes/)
 })
+
+it("locks the activation rule and starts the outcome window at the first matching activation", async () => {
+  const name = "triggered",
+    config = study()
+  const exp = config.flags[0].experiment!
+  exp.inference = "bayesian"
+  exp.measurement!.activation = "opened"
+  config.events!.opened = { event: "Opened", source: "server", where: { valid: true } }
+  exp.secondary = [{ key: "saved", threshold: 0, direction: "increase" }]
+  exp.measurement!.outcomes.saved = "saved-v1"
+  config.events!["saved-v1"] = { event: "Saved", source: "server" }
+  const { capture, rendered } = await setup(name, config)
+  const report = () => call(name, "experiments/share-v1")
+  const trigger = { event: "Opened", properties: { valid: true } }
+  await capture({ ...view, rendered, uuid: "exposed", timestamp: Date.now() - 5000 })
+  const waiting = (await report()).report
+  expect(waiting.total).toBe(0)
+  expect(waiting.activations.find((x: any) => x.exposed)).toMatchObject({ waiting: 1, activated: 0 })
+  expect((await capture({ ...order, uuid: "early" })).credited).toEqual([])
+  expect((await capture({ ...trigger, properties: { valid: false }, uuid: "wrong" })).credited).toEqual([])
+  const start = Date.now() - 1000
+  expect((await capture({ ...trigger, timestamp: start, uuid: "activation" })).credited).toEqual([
+    "share-v1/$activation",
+  ])
+  expect((await capture({ ...trigger, uuid: "repeat" })).credited).toEqual([])
+  expect((await capture({ ...order, timestamp: start - 1, uuid: "before" })).credited).toEqual([])
+  config.events!.opened.where = { valid: false }
+  await publish(name, config, 1, 409)
+  config.events!.opened.where = { valid: true }
+  exp.inference = "sequential"
+  await publish(name, config, 1, 409)
+  await publish(name, { segments: {}, flags: [] }, 1)
+  const hour = 3600000
+  // Move the exposure outside its original window. The activation still has
+  // almost its full window remaining and survives removal of the flag.
+  await age(name, 24 * hour)
+  expect((await capture({ ...order, uuid: "converted" })).credited).toEqual(["share-v1/link-created"])
+  expect((await capture({ event: "Saved", uuid: "secondary" })).credited).toEqual(["share-v1/saved"])
+  expect((await report()).pending).toBe(1)
+  await db
+    .prepare("UPDATE enrollments SET activated_ms=activated_ms-? WHERE env=?")
+    .bind(25 * hour, name)
+    .run()
+  const result = await report()
+  expect(result.pending).toBe(0)
+  expect(result.report).toMatchObject({ inference: "bayesian", total: 1 })
+  expect(result.report.activations.find((x: any) => x.exposed)).toMatchObject({
+    waiting: 0,
+    activated: 1,
+    expired: 0,
+  })
+  expect(result.report.arms.find((x: any) => x.n).metrics).toMatchObject([
+    { conversions: 1 },
+    { conversions: 0 },
+    { conversions: 1, secondary: true },
+  ])
+  expect(
+    await db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM exports WHERE env=? AND json_extract(payload,'$.metric')='$activation'",
+      )
+      .bind(name)
+      .first("n"),
+  ).toBe(1)
+})
+
+it("excludes units whose activation window has closed", async () => {
+  const name = "activation-expired",
+    config = study()
+  const exp = config.flags[0].experiment!
+  exp.measurement!.activation = "activated"
+  config.events!.activated = { event: "Activated", source: "server" }
+  const { capture, rendered } = await setup(name, config)
+  await capture({ ...view, rendered, uuid: "shown" })
+  await age(name, 25 * 3600000)
+  expect((await capture({ event: "Activated", uuid: "late" })).credited).toEqual([])
+  const { report, pending } = await call(name, "experiments/share-v1")
+  expect(pending).toBe(0)
+  expect(report.total).toBe(0)
+  expect(report.activations.find((x: any) => x.exposed)).toMatchObject({
+    expired: 1,
+    waiting: 0,
+    activated: 0,
+  })
+  config.events!.activated = { event: order.event, source: "server" }
+  expect(() => validateConfig(config)).toThrow(/Activation and outcome/)
+  config.events!.activated = { event: view.event, source: "server" }
+  expect(() => validateConfig(config)).toThrow(/Exposure and activation/)
+})

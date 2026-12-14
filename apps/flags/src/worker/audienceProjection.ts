@@ -40,7 +40,17 @@ export const measures = [
   "duration_ms",
   "latency_ms",
 ]
-export const dimensions = [...traits, "currency", "product", "status", "surface", "type", "success", "enabled", "outcome"]
+export const dimensions = [
+  ...traits,
+  "currency",
+  "product",
+  "status",
+  "surface",
+  "type",
+  "success",
+  "enabled",
+  "outcome",
+]
 export const businessIds = [
   "order_id",
   "orderId",
@@ -121,6 +131,42 @@ async function seal(env: Env, name: string, subject: string, context: Context) {
   return btoa(String.fromCharCode(...iv, ...new Uint8Array(data)))
 }
 
+export function prepareProfile(env: Env, name: string, context: Context, event: Event) {
+  const changes = profileUpdates(context, event.properties)
+  if (!changes.length) return null
+  return JSON.stringify({
+    subject: audienceSubject(env, name, context.id),
+    id: mac(env.UNIT_SECRET, ["audience-event-v1", name, event.uuid]),
+    at: event.timestamp,
+    expires: event.timestamp + PROFILE_TTL,
+    changes,
+  })
+}
+
+// One projection for standalone captures and acknowledged bridge exports. A
+// stopped or concurrently erased export has no row to promote. Respect expiry,
+// stale events and set-once semantics even if deliveries arrive out of order.
+function applyProfile(db: D1Database, source: string) {
+  return db.prepare(`INSERT INTO audience_traits(env,subject,trait,value,set_once,updated_at,event_id,expires_at)
+    SELECT p.env,json_extract(profile,'$.subject'),json_extract(c.value,'$.trait'),json_extract(c.value,'$.value'),
+      json_extract(c.value,'$.setOnce'),json_extract(profile,'$.at'),json_extract(profile,'$.id'),json_extract(profile,'$.expires')
+    FROM (${source}) p, json_each(p.profile, '$.changes') c
+    WHERE json_extract(profile,'$.expires')>unixepoch('subsec')*1000
+    AND NOT EXISTS (SELECT 1 FROM measurement_blocks b
+      WHERE b.env=p.env AND b.audience_subject=json_extract(p.profile,'$.subject'))
+    ORDER BY seq
+    ON CONFLICT(env,subject,trait) DO UPDATE SET value=excluded.value, set_once=excluded.set_once, updated_at=excluded.updated_at,
+      event_id=excluded.event_id, expires_at=excluded.expires_at
+    WHERE (excluded.updated_at,excluded.event_id)>(audience_traits.updated_at,audience_traits.event_id)
+      AND (NOT excluded.set_once OR audience_traits.value IS NULL OR audience_traits.expires_at<=unixepoch('subsec')*1000)`)
+}
+
+export const confirmedProfiles = (db: D1Database, ids: string) =>
+  applyProfile(
+    db,
+    "SELECT env,pending_profile AS profile,id AS seq FROM exports WHERE id IN (SELECT value FROM json_each(?)) AND pending_profile IS NOT NULL",
+  ).bind(ids)
+
 // Called only after the application authenticated a trusted server capture.
 // Each event and its projections commit together. Retries reuse the same UUID.
 export const observeStatements = (
@@ -165,21 +211,9 @@ export const observeStatements = (
     ]
     const identify = event.event === "$identify"
     if (identify && at + PROFILE_TTL > now) {
-      const updates = profileUpdates(context, event.properties)
-      if (updates.length)
-        statements.push(
-          db
-            .prepare(
-              `INSERT INTO audience_traits(env,subject,trait,value,set_once,updated_at,event_id,expires_at)
-           SELECT ?, ?, json_extract(value,'$.trait'), json_extract(value,'$.value'),json_extract(value,'$.setOnce'), ?, ?, ?
-           FROM json_each(?) WHERE true
-           ON CONFLICT(env,subject,trait) DO UPDATE SET value=excluded.value, set_once=excluded.set_once, updated_at=excluded.updated_at,
-             event_id=excluded.event_id, expires_at=excluded.expires_at
-           WHERE (excluded.updated_at,excluded.event_id)>(audience_traits.updated_at,audience_traits.event_id)
-           AND (NOT excluded.set_once OR audience_traits.value IS NULL OR audience_traits.expires_at<=?)`,
-            )
-            .bind(name, subject, at, id, at + PROFILE_TTL, JSON.stringify(updates), now),
-        )
+      const profile = prepareProfile(env, name, context, event)
+      if (profile)
+        statements.push(applyProfile(db, "SELECT ? AS env, ? AS profile, 1 AS seq").bind(name, profile))
     }
     if (sample && at + SAMPLE_TTL > now) {
       const encrypted = yield* dbCall(() => seal(env, name, subject, sampledContext(context, identify)))

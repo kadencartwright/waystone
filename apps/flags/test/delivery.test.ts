@@ -127,7 +127,13 @@ it("provides opt-in historical reach, subject lookup, release and source without
   const { client, options } = await setup("stats")
   await client.evaluate(sampleContext, { keys: ["checkout-offer"] })
   await client.evaluate({ id: "another" }, { keys: ["checkout-offer"] })
-  await createBrowserClient(options).start()
+  const session = () =>
+    client.browserSession(sampleContext, {
+      origin: app,
+      keys: ["search-layout", "checkout-offer"],
+      allowEvents: true,
+    })
+  await createBrowserClient({ ...options, session }).start()
   const data = await unpack(await call("stats/analytics"))
   expect(data.totals).toEqual({ calls: 3, decisions: 4, subjects: 2 })
   expect(data.timeline).toHaveLength(1)
@@ -207,4 +213,77 @@ it("signs a transactional webhook, rejects unapproved hosts and retries without 
   expect(settings.deliveries[0]).toMatchObject({ attempt: 2, status: 204, due: null })
   expect(settings.secret).toBeUndefined()
   expect((await call("hook/hooks/1", { retry: true })).status).toBe(409)
+})
+
+it("authorizes personal preview variants only in signed read-only loopback sessions", async () => {
+  const { key, config, client } = await setup("dev")
+  const previewApp = "http://localhost:5173"
+  const keys = ["checkout-offer", "search-layout"]
+  const developmentOverrides = { subject: sampleContext.id, variants: { "checkout-offer": "month" } }
+  const server = createClient({ origin, environment: "dev", key, developmentOverrides })
+  const sessionOptions = { origin: previewApp, keys }
+  const grant = await server.browserSession(sampleContext, sessionOptions)
+  expect(grant.development).toBe(true)
+  expect(JSON.stringify(grant)).not.toMatch(/visitor-42|checkout-offer|month/)
+  const read = (token: string, body = {}) => call("dev/browser", body, token, "POST", previewApp)
+  const send = vi.fn<typeof fetch>(async (url, init) =>
+    fetch(url, { ...init, headers: { ...init?.headers, Origin: previewApp } }),
+  )
+  const options = { origin, environment: "dev", session: async () => grant, fetch: send }
+  const web = createBrowserClient(options)
+  await web.start()
+  expect(web.snapshot()?.development).toBe(true)
+  expect(web.decision("checkout-offer")).toMatchObject({ variant: "month", overridden: true })
+  expect(web.variableValue("trial-days", 0)).toBe(30)
+  const layout = web.decision("search-layout")!
+  expect(layout.experiment).toBeUndefined()
+  expect(web.rendered(keys)).toEqual([])
+  expect(await web.capture({ event: "checkout" })).toBe(false)
+  expect(await web.expose("search-layout", layout)).toBe(false)
+  expect(await web.track("search-layout", layout, "task-completed")).toBe(false)
+  expect(send).toHaveBeenCalledOnce()
+  expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toEqual({ allowEvents: false })
+  const provider = new FlagstoneWebProvider(options)
+  await provider.initialize()
+  expect(provider.resolveNumberEvaluation("variable:trial-days", 0)).toMatchObject({
+    value: 30,
+    reason: "STATIC",
+    flagMetadata: { development: true, overridden: true },
+  })
+  await provider.onClose()
+  const ordinary = await client.browserSession(sampleContext, sessionOptions)
+  const normal = await unpack(await read(ordinary.token, { developmentOverrides }))
+  expect(normal.development).toBeUndefined()
+  expect(normal.decisions["checkout-offer"].variant).toBe("week")
+  const fixed = await unpack(await read(grant.token, { allowEvents: true, context: { id: "other" } }))
+  expect(fixed.decisions["checkout-offer"].variant).toBe("month")
+  expect(JSON.stringify(fixed)).not.toMatch(/visitor-42|Pro teams|search-layout-v1|North America/)
+  for (const path of ["capture", "exposures", "events"]) {
+    expect(
+      (await call("dev/browser/" + path, { allowEvents: true }, grant.token, "POST", previewApp)).status,
+    ).toBe(403)
+  }
+  expect((await unpack(await call("dev/analytics"))).totals.calls).toBe(0)
+  expect((await call("dev/browser", {}, grant.token, "POST", app)).status).toBe(401)
+  const standard = { ...sessionOptions, context: sampleContext, developmentOverrides }
+  const { key: productionKey } = await unpack(await call("production/key"))
+  expect((await call("production/sessiontoken", standard, productionKey, "POST")).status).toBe(400)
+  for (const input of [
+    { allowEvents: true },
+    { origin: "https://public.example" },
+    { context: { id: "other" } },
+    { keys: ["search-layout"] },
+    { developmentOverrides: { subject: sampleContext.id, variants: { "checkout-offer": "unknown" } } },
+    {
+      keys: ["command-menu"],
+      developmentOverrides: { subject: sampleContext.id, variants: { "command-menu": "on" } },
+    },
+  ]) {
+    expect((await call("dev/sessiontoken", { ...standard, ...input }, key, "POST")).status).toBe(400)
+  }
+  config.flags[3].browser = false
+  await unpack(await call("dev/config", { version: 1, config, message: "Make private" }))
+  await expect(web.refresh()).rejects.toMatchObject({ status: 401 })
+  expect(web.snapshot()).toBeUndefined()
+  web.close()
 })

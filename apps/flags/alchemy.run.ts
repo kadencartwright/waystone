@@ -1,3 +1,5 @@
+import * as Output from "alchemy/Output"
+import { lakeResources } from "./infra-lake.ts"
 import * as Cloudflare from "@alchemy.run/cloudflare"
 import * as Alchemy from "alchemy"
 import { Config, Effect, Redacted } from "effect"
@@ -11,13 +13,22 @@ export const stack = (local: boolean) =>
     },
     Effect.gen(function* () {
       const db = yield* Cloudflare.D1.Database("WaystoneDB", { migrations: "./migrations" })
+      const lake = local ? undefined : yield* lakeResources
       const app = yield* Cloudflare.Worker("Waystone", {
         main: "./src/worker/index.ts",
         compatibility: { date: "2026-10-01" },
         assets: { directory: "./dist" },
         crons: local ? [] : ["* * * * *"],
         observability: { enabled: false },
+        tags: lake ? [Output.interpolate`waystone:datasets:${lake.pipeline.pipelineId}`] : undefined,
         env: {
+          ...(lake
+            ? {
+                DATASETS: lake.stream,
+                LANDING: lake.landing,
+                WAYSTONE_LAKE: Config.Redacted("WAYSTONE_LAKE"),
+              }
+            : {}),
           DB: db,
           STUDIO: Cloudflare.DurableObject("Warehouse", { storage: "sqlite" }),
           WAYSTONE_SOURCES: local

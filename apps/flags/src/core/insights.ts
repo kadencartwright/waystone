@@ -5,7 +5,10 @@ export type Insight = {
   events: string[]
   /** An event-shaped warehouse table or model. The default is captured events. */
   source?: string
-  /** UTC calendar dates through and including today. */
+  timezone?: "UTC" | "America/Chicago"
+  /** A funnel can also span the entire available source history. */
+  allHistory?: boolean
+  /** Calendar dates through and including today. */
   days: number
   interval?: "day" | "week"
   measure?: "people" | "events"
@@ -48,6 +51,13 @@ function check(spec: Insight) {
       /^(ws_|sqlite_|pragma_|constructor$|prototype$)/.test(spec.source))
   )
     throw Error("Use the name of an event table or model")
+  if (spec.timezone !== undefined && !["UTC", "America/Chicago"].includes(spec.timezone))
+    throw Error("Unsupported reporting time zone")
+  if (
+    spec.allHistory !== undefined &&
+    (typeof spec.allHistory !== "boolean" || (spec.allHistory && spec.kind !== "funnel"))
+  )
+    throw Error("All history is available for funnels")
   if (!Number.isInteger(spec.days) || spec.days < 1 || spec.days > 90) throw Error("Use 1–90 days")
   if (spec.interval !== undefined && !["day", "week"].includes(spec.interval)) throw Error("Use day or week")
   if (spec.measure !== undefined && !["people", "events"].includes(spec.measure))
@@ -89,15 +99,44 @@ export function compileInsight(spec: Insight): string {
   const series = spec.breakdown === undefined ? "''" : `coalesce(${property(spec.breakdown)}, '(missing)')`
   const projection = by ? "series, " : ""
   const now = spec.asOf ?? "CAST(unixepoch('now','subsec')*1000 AS INTEGER)"
-  const first = `unixepoch(${now}/1000,'unixepoch','start of day','-${spec.days - 1} days')*1000`
   const step = spec.interval === "week" ? 7 : 1
-  const period = (ms: string | number) =>
-    `date(${ms}/1000,'unixepoch'${step === 7 ? ",'-6 days','weekday 0'" : ""})`
+  const week = step === 7 ? ",'-6 days','weekday 0'" : ""
+  let first = `unixepoch(${now}/1000,'unixepoch','start of day','-${spec.days - 1} days')*1000`
+  let period = (ms: string | number) => `date(${ms}/1000,'unixepoch'${week})`
+  if (spec.timezone === "America/Chicago" && !spec.allHistory) {
+    // Resolve local midnights with the runtime's timezone database. Each day can
+    // last 23, 24 or 25 hours. Generate boundaries once per execution.
+    const end = spec.asOf ?? Date.now()
+    const day = 86400000
+    const calendar = new Intl.DateTimeFormat("en-CA", {
+      timeZone: spec.timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    })
+    const dateKey = (time: number) => {
+      const parts = Object.fromEntries(calendar.formatToParts(time).map((part) => [part.type, part.value]))
+      return parts.year + "-" + parts.month + "-" + parts.day
+    }
+    const today = Date.parse(dateKey(end) + "T00:00:00Z")
+    const dates = Array.from({ length: spec.days }, (_, i) => {
+      const date = today - i * day
+      const label = new Date(date).toISOString().slice(0, 10)
+      const midnight = date + (dateKey(date + 5 * 3600000) === label ? 5 : 6) * 3600000
+      return { midnight, label }
+    })
+    first = String(dates[dates.length - 1].midnight)
+    period = (ms) => {
+      if (ms === now) return `date('${dates[0].label}'${week})`
+      if (ms === "(" + first + ")") return `date('${dates[dates.length - 1].label}'${week})`
+      return `date(CASE ${dates.map((d) => "WHEN " + ms + ">=" + d.midnight + " THEN '" + d.label + "'").join(" ")} END${week})`
+    }
+  }
   // Prefix compiler-owned CTE names to avoid shadowing a selected table.
   const data = `WITH _filtered AS (
     SELECT user_id, event, timestamp, ${series} AS series, ${period("timestamp")} AS bucket
     FROM "${spec.source ?? "events"}"
-    WHERE timestamp >= ${first} AND timestamp <= ${now}
+    WHERE ${spec.allHistory ? "" : "timestamp >= " + first + " AND "}timestamp <= ${now}
       AND event IN (${events.join(", ")})
       ${spec.kind === "trend" && spec.measure === "events" ? "" : "AND user_id IS NOT NULL AND user_id <> ''"}
       ${filters.join("\n      ")}

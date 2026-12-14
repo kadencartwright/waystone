@@ -1,3 +1,4 @@
+import { Privacy } from "./privacy.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { Pipeline } from "cloudflare:pipelines";
 import { Effect } from "effect";
@@ -88,6 +89,7 @@ function send<T extends Record<string, unknown>>(
 
 export class Journal extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
+  private privacy = new Privacy(this.sql, this.ctx.storage.kv);
   private day = -1;
   private receipts!: ReturnType<typeof openReceipts>;
   private failures = 0;
@@ -118,6 +120,8 @@ export class Journal extends DurableObject<Env> {
       this.receipts = openReceipts(this.sql, day);
       this.day = day;
     }
+    if (events.some((event) => this.privacy.blocked(event)))
+      return { status: 422, message: "Suppressed identity" };
     if (this.sql.databaseSize > 9_000_000_000) {
       return { status: 503, message: "Journal storage pressure" };
     }
@@ -195,6 +199,16 @@ export class Journal extends DurableObject<Env> {
     }
   }
 
+  consent(id: string, allowEvents: boolean, revision: number) {
+    return this.ctx.storage.transactionSync(() =>
+      this.privacy.consent(id, allowEvents, revision),
+    );
+  }
+
+  erase(id: string, op: "prepare" | "purge") {
+    return this.ctx.storage.transactionSync(() => this.privacy.erase(id, op));
+  }
+
   resolve(id: string) {
     return resolve(this.sql, id);
   }
@@ -252,7 +266,7 @@ export class Journal extends DurableObject<Env> {
           Effect.gen(function* () {
             if (delivery.identities.length)
               yield* send(IDENTITIES, delivery.identities);
-            yield* send(EVENTS, delivery.events);
+            if (delivery.events.length) yield* send(EVENTS, delivery.events);
           }),
         );
         this.ctx.storage.transactionSync(() => {

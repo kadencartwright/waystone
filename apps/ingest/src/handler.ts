@@ -1,6 +1,7 @@
 import { Data, Effect } from "effect";
 import { parseProjects, type Project } from "./config.ts";
-import { decode } from "./decode.ts";
+import type { ErasureResponse } from "./privacy.ts";
+import { read, decode } from "./decode.ts";
 import { explicitMutation } from "./identity.ts";
 import type { Capture, FactRow } from "./contract.ts";
 import { authenticated, decodeBridge } from "./bridge.ts";
@@ -26,6 +27,12 @@ export interface Collector {
       status(): Promise<unknown>;
       resolve(id: string): Promise<unknown>;
       retry(): Promise<void>;
+      consent?(
+        id: string,
+        allowEvents: boolean,
+        revision: number,
+      ): Promise<ErasureResponse>;
+      erase?(id: string, op: "prepare" | "purge"): Promise<ErasureResponse>;
     };
   };
 }
@@ -142,6 +149,62 @@ function handle(request: Request, env: Collector) {
       try: () => parseProjects(env.PROJECTS),
       catch: unavailable,
     });
+    const erasure =
+      /^\/internal\/([a-zA-Z0-9_-]{1,64})\/(erasure|consent)$/.exec(path);
+    if (erasure) {
+      const project = projects.find((p) => p.id === erasure[1]);
+      if (!project || !authenticated(request, project.erasureKey))
+        return yield* Effect.fail(denied());
+      const input = yield* Effect.tryPromise({
+        try: async () => {
+          if (
+            !request.body ||
+            request.headers.get("content-type") !== "application/json"
+          )
+            throw Error();
+          const { id, op, allowEvents, revision } = JSON.parse(
+            new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
+              await read(request.body),
+            ),
+          ) as {
+            id: string;
+            op: "prepare" | "purge";
+            allowEvents: boolean;
+            revision: number;
+          };
+          if (
+            typeof id !== "string" ||
+            !id ||
+            id !== id.trim() ||
+            id.length > 400 ||
+            (erasure[2] === "consent"
+              ? typeof allowEvents !== "boolean" ||
+                !Number.isSafeInteger(revision) ||
+                revision < 1
+              : op !== "prepare" && op !== "purge")
+          )
+            throw Error();
+          return { id, op, allowEvents, revision };
+        },
+        catch: () =>
+          new HttpError({ status: 400, message: "Invalid erasure request" }),
+      });
+      const result = yield* Effect.tryPromise({
+        try: () =>
+          erasure[2] === "consent"
+            ? env.JOURNALS.getByName(project.id).consent!(
+                input.id,
+                input.allowEvents,
+                input.revision,
+              )
+            : env.JOURNALS.getByName(project.id).erase!(input.id, input.op),
+        catch: unavailable,
+      });
+      if ("status" in result) return yield* Effect.fail(new HttpError(result));
+      return Response.json(result, {
+        headers: { "cache-control": "no-store" },
+      });
+    }
     const internal = /^\/internal\/([a-zA-Z0-9_-]{1,64})\/(batch|facts)$/.exec(
       path,
     );

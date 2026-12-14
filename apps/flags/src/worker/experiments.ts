@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect"
 import type { Experiment, Flag } from "../core/types.js"
 import { evaluate, validateContext } from "../core/engine.js"
+import { metricsFor } from "../core/measurement.js"
 import { analyze, type StatRow } from "../core/stats.js"
 import { admission, observation, subjectId } from "./facts.js"
 import { enrich } from "./audiences.js"
@@ -61,7 +62,7 @@ export const expose = (env: Env, name: string, body: Record<string, unknown>) =>
     return { recorded: result.results.length === 1 }
   })
 
-export const convert = (env: Env, name: string, body: Record<string, unknown>) =>
+export const convert = (env: Env, name: string, body: Record<string, unknown>, actorId?: string) =>
   Effect.gen(function* () {
     if (
       typeof body.experiment !== "string" ||
@@ -74,7 +75,7 @@ export const convert = (env: Env, name: string, body: Record<string, unknown>) =
     const study = yield* design(env.DB, name, body.experiment)
     const { experiment } = study
     if (experiment.measurement) return yield* fault(409, "Use capture for this experiment")
-    const metrics = [experiment.primary, ...(experiment.guardrails ?? [])]
+    const metrics = metricsFor(experiment)
     const index = metrics.findIndex((m) => m.key === body.metric)
     if (index < 0) return yield* fault(400, "Unknown metric")
     const raw = body.unit
@@ -104,7 +105,7 @@ export const convert = (env: Env, name: string, body: Record<string, unknown>) =
         raw,
         index,
         {
-          subject: study.group ? "" : subjectId(env, name, raw),
+          subject: actorId ? subjectId(env, name, actorId) : study.group ? "" : subjectId(env, name, raw),
           uuid: "",
           at: Date.now(),
           source: "manual",
@@ -119,17 +120,20 @@ export const convert = (env: Env, name: string, body: Record<string, unknown>) =
 export const results = (db: D1Database, name: string, id: string) =>
   Effect.gen(function* () {
     const { experiment, variants } = yield* design(db, name, id)
-    const metrics = [experiment.primary, ...(experiment.guardrails ?? [])]
+    const metrics = metricsFor(experiment)
     // Aggregate every metric in one D1 snapshot. Only server-generated column
     // indices and aggregate names are interpolated. All values use bindings.
-    const params = [
-      (experiment.windowHours * 3600 + (experiment.measurement?.latenessMinutes ?? 0) * 60) * 1000,
-      name,
-      id,
-    ]
-    const maturity = experiment.measurement
-      ? "first_ms + ? <= unixepoch('subsec')*1000"
-      : "enrolled*1000 + ? <= unixepoch()*1000"
+    const activation = !!experiment.measurement?.activation
+    const elapsed =
+      (experiment.windowHours * 3600 + (experiment.measurement?.latenessMinutes ?? 0) * 60) * 1000
+    const params = [elapsed, name, id]
+    // Bucket 0 is pending and 1 is mature. For a two-step design add buckets
+    // 2 (still eligible to activate) and 3 (expired without activation).
+    const maturity = activation
+      ? "(CASE WHEN activated_ms IS NULL THEN 2 ELSE 0 END) + (COALESCE(activated_ms,first_ms) + ? <= unixepoch('subsec')*1000)"
+      : experiment.measurement
+        ? "first_ms + ? <= unixepoch('subsec')*1000"
+        : "enrolled*1000 + ? <= unixepoch()*1000"
     const unitColumns: string[] = []
     const totals = metrics
       .map((metric, i) => {
@@ -173,9 +177,24 @@ export const results = (db: D1Database, name: string, id: string) =>
         }>(),
     )
     let pending = 0
+    const activations = variants.map(({ key }) => ({
+      variant: key,
+      exposed: 0,
+      activated: 0,
+      expired: 0,
+      waiting: 0,
+    }))
     const rows: StatRow[] = []
     for (const row of groups.results) {
-      if (!row.mature) pending += row.n
+      if (activation) {
+        const arm = activations.find((a) => a.variant === row.variant)!
+        arm.exposed += row.n
+        if (row.mature < 2) arm.activated += row.n
+        if (row.mature === 2) arm.waiting += row.n
+        if (row.mature === 3) arm.expired += row.n
+      }
+      if (row.mature === 3) continue
+      if (row.mature !== 1) pending += row.n
       else
         metrics.forEach((m, i) =>
           rows.push({
@@ -188,5 +207,9 @@ export const results = (db: D1Database, name: string, id: string) =>
           }),
         )
     }
-    return { experiment, pending, report: analyze(experiment, variants, rows) }
+    return {
+      experiment,
+      pending,
+      report: { ...analyze(experiment, variants, rows), ...(activation && { activations }) },
+    }
   })

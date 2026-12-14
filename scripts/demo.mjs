@@ -81,6 +81,8 @@ try {
     await api.identify(ctx, { anonymousId: "device-" + ctx.id, set: { plan: "member_plus" } })
     await api.capture(ctx, { event: "Listen", sample: true })
   }
+  // Targeting traits become eligible only after the identity journal acknowledges them.
+  assert.deepEqual((await manage("exports", { op: "flush" })).lanes, [])
   const audience = await manage("audiences", {
     op: "create",
     key: "pilot",
@@ -199,8 +201,41 @@ try {
   assert.equal((await tile("year_in_review", 2)).rows[0].value, 62.5)
   assert.equal((await tile("year_in_review", 4)).rows[0].value, 80)
   assert((await tile("year_in_review", 5)).rows.length)
-  const conversions = await manage("studio", { op: "metric", name: "recap_completions", version: 1 })
-  assert.deepEqual(conversions.rule, { event: "Recap Completed", source: "either" })
+  const followup = await tile("year_in_review", 6)
+  assert.deepEqual(
+    followup.rows.map((row) => [row.Mature_participants, row.Listened]),
+    [
+      [4, 4],
+      [2, 1],
+    ],
+  )
+  const checkout = (await tile("year_in_review", 7)).rows[0]
+  assert.deepEqual(
+    [checkout.Participants, checkout.Upgraded, checkout.Gift_checkouts, checkout.Gifts_purchased],
+    [6, 1, 1, 3],
+  )
+  const conversions = await manage("studio", {
+    op: "defineMetric",
+    expected: 0,
+    metric: {
+      kind: "people",
+      key: "recap_completed",
+      title: "Year in Review completions over ten days",
+      windowHours: 240,
+      rule: {
+        event: "Year in Review Completed",
+        source: "either",
+        where: { year: 2026, $host: "app.example.com" },
+      },
+    },
+  })
+  const completions = await manage("studio", {
+    op: "run",
+    name: "metric_recap_completed",
+    version: conversions.revision,
+    values: {},
+  })
+  assert.equal(completions.rows[0].value, 4)
   const evidence = await manage("studio", {
     op: "preview",
     query: {
@@ -227,7 +262,7 @@ try {
   assert((await api.context(users[0])).attributes.audiences.includes(frozen.ref))
   assert(!(await api.context(users[2])).attributes.audiences.includes(frozen.ref))
   console.log(
-    "Studio verified 4 Series Analytics cards, Year in Review funnel and retention, and a query-backed audience.",
+    "Studio verified 4 Series Analytics cards, Year in Review funnel, listening, retention and checkout, and a query-backed audience.",
   )
   if (serve) {
     console.log(

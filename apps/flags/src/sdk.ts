@@ -1,4 +1,21 @@
+export {
+  createSeriesAnalyticsAdapter,
+  seriesEndpoints,
+  type SeriesEndpoint,
+  type SeriesCredentials,
+  type SeriesRequest,
+  type SeriesResponse,
+} from "./series-analytics.ts"
+export {
+  metricQueries,
+  metricBinding,
+  type MetricRef,
+  type PublishedMetric,
+  type MetricSpec,
+} from "./core/metrics.ts"
 export { createQueryClient, type QueryInputs, type QueryResult } from "./queries.ts"
+import { developmentScope, type DevelopmentOverrides } from "./development.ts"
+export type { DevelopmentOverrides }
 import { evaluate, validateConfig, validateContext } from "./core/engine.ts"
 import type { Config, Context, Decision, Json } from "./core/types.ts"
 import {
@@ -13,10 +30,11 @@ export type * from "./collection.ts"
 export type * from "./core/types.ts"
 export { evaluate, validateConfig, validateContext }
 
-export type Evaluation = { version: number; decisions: Record<string, Decision> }
+export type Evaluation = { version: number; decisions: Record<string, Decision>; development?: true }
 
 /** Only call for the keys actually shown. A raw fallback may have the same key as control. */
 export function renderedFlags(evaluation: Evaluation, keys: readonly string[]): RenderedFlag[] {
+  if (evaluation.development) return []
   const rendered: RenderedFlag[] = []
   for (const key of new Set(keys)) {
     if (!Object.hasOwn(evaluation.decisions, key)) continue
@@ -98,7 +116,7 @@ export function variablesFor(evaluation: Evaluation | undefined) {
 }
 
 export type Options = { keys?: string[]; explain?: boolean }
-export type EvaluateOptions = Options & { fresh?: boolean }
+export type EvaluateOptions = Options & { fresh?: boolean; allowEvents?: boolean }
 export type LocalOptions = Options & { maxAgeMs?: number }
 export type Measurement = { value?: number; eventId?: string }
 export type BrowserSessionOptions = {
@@ -107,13 +125,15 @@ export type BrowserSessionOptions = {
   ttlSeconds?: number
   allowEvents?: boolean
 }
-export type BrowserSession = { token: string; expiresAt: number }
+export type BrowserSession = { token: string; expiresAt: number; development?: true }
 export type ClientOptions = {
   origin: string
   environment: string
   key: string
   fetch?: typeof globalThis.fetch
   timeoutMs?: number
+  /** Select variants for one subject in a dedicated read-only development client. */
+  developmentOverrides?: DevelopmentOverrides
 }
 
 export class FlagstoneError extends Error {
@@ -135,6 +155,10 @@ export function createClient(options: ClientOptions) {
     throw new Error("Use HTTPS outside local development")
   if (!/^[a-z][a-z0-9-]{0,47}$/.test(options.environment) || !options.key.startsWith("fs_"))
     throw new Error("Expected an environment and its server SDK key")
+  const development =
+    options.developmentOverrides === undefined
+      ? undefined
+      : developmentScope(options.environment, options.developmentOverrides)
   const base = url.origin + "/v1/" + options.environment + "/"
   const authorization = "Bearer " + options.key
   const send = options.fetch ?? ((url, init) => globalThis.fetch(url, init))
@@ -142,7 +166,14 @@ export function createClient(options: ClientOptions) {
   if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2147483647)
     throw new Error("timeoutMs must be an integer between 1 and 2147483647")
   let snapshot:
-    | { config: Config; owners: Map<string, string>; version: number; etag: string; checked: number }
+    | {
+        config: Config
+        preview?: Config
+        owners: Map<string, string>
+        version: number
+        etag: string
+        checked: number
+      }
     | undefined
 
   function current(maxAgeMs = 30_000) {
@@ -155,11 +186,15 @@ export function createClient(options: ClientOptions) {
     if (!release) return variablesFor(undefined)
     const owner = key === undefined ? undefined : release.owners.get(key)
     const keys = key === undefined ? undefined : owner ? [owner] : []
-    const decisions = evaluate(release.config, validateContext(context), { keys })
+    const subject = validateContext(context)
+    const config = development?.subject === subject.id ? release.preview! : release.config
+    const decisions = evaluate(config, subject, { keys })
     return variablesFor({ version: release.version, decisions })
   }
 
   async function request(path: string, body?: unknown, tag?: string, signal?: AbortSignal) {
+    if (development && path !== "snapshot" && path !== "context" && path !== "sessiontoken")
+      throw new FlagstoneError(403, "Development override clients are read-only")
     const deadline = AbortSignal.timeout(timeout)
     const response = await send(base + path, {
       headers: {
@@ -179,6 +214,7 @@ export function createClient(options: ClientOptions) {
   }
 
   async function record(path: string, body: unknown, signal?: AbortSignal) {
+    if (development) return false
     const result = (await (await request(path, body, undefined, signal)).json()) as { recorded: boolean }
     if (typeof result.recorded !== "boolean") throw new Error("Invalid measurement response")
     return result.recorded
@@ -190,8 +226,15 @@ export function createClient(options: ClientOptions) {
     return captureResult(await response.json(), event.uuid)
   }
 
-  return {
+  const client = {
     capture,
+    /** Apply your application's verified consent decision to this environment and distinct ID. */
+    async setConsent(id: string, allowEvents: boolean, signal?: AbortSignal) {
+      const response = await request("consent", { id, allowEvents }, undefined, signal)
+      const result = (await response.json()) as { allowEvents: boolean }
+      if (result.allowEvents !== allowEvents) throw new Error("Invalid consent response")
+      return allowEvents
+    },
     /** Link a verified account to its previous anonymous ID without trusting browser-supplied traits. */
     identify(context: Context, input: IdentityInput = {}, signal?: AbortSignal) {
       const { uuid, anonymousId, set, setOnce } = input
@@ -214,6 +257,10 @@ export function createClient(options: ClientOptions) {
       options: EvaluateOptions = {},
       signal?: AbortSignal,
     ): Promise<Evaluation> {
+      if (development) {
+        if (options.fresh || !current()) await client.refresh(signal)
+        return client.local(context, { keys: options.keys, explain: options.explain })
+      }
       const response = await request("evaluate", { ...options, context }, undefined, signal)
       const evaluation = (await response.json()) as Evaluation
       if (
@@ -232,10 +279,18 @@ export function createClient(options: ClientOptions) {
       options: BrowserSessionOptions,
       signal?: AbortSignal,
     ): Promise<BrowserSession> {
-      const response = await request("sessiontoken", { ...options, context }, undefined, signal)
+      const developmentOverrides = development?.browserGrant(context.id, options.origin, options.allowEvents)
+      const response = await request(
+        "sessiontoken",
+        { ...options, context, developmentOverrides },
+        undefined,
+        signal,
+      )
       const session = (await response.json()) as BrowserSession
       if (!session?.token || typeof session.token !== "string" || !Number.isSafeInteger(session.expiresAt))
         throw new Error("Invalid browser session response")
+      if (development && session.development !== true)
+        throw new Error("The Worker did not confirm a development grant")
       return session
     },
     /** Revalidate the private snapshot. An older overlapping request cannot overwrite a newer release. */
@@ -260,6 +315,7 @@ export function createClient(options: ClientOptions) {
           }
           snapshot = {
             config: validated,
+            preview: development?.preview(validated),
             owners,
             version,
             checked,
@@ -277,7 +333,18 @@ export function createClient(options: ClientOptions) {
     local(context: Context, options: LocalOptions = {}): Evaluation {
       const release = current(options.maxAgeMs)
       if (!release) throw new Error("Missing or expired flag snapshot. Call refresh() first.")
-      const decisions = evaluate(release.config, validateContext(context), options)
+      const subject = validateContext(context)
+      const personal = development?.subject === subject.id
+      const decisions = evaluate(personal ? release.preview! : release.config, subject, options)
+      if (development) {
+        // Even an unmodified experiment can depend on a forced prerequisite.
+        for (const [key, decision] of Object.entries(decisions)) {
+          delete decision.experiment
+          delete decision.unit
+          if (personal && development.overrides(key)) decision.reason = "override"
+        }
+        return { version: release.version, decisions: structuredClone(decisions), development: true }
+      }
       // Return copies so an application mutating JSON payloads cannot corrupt later assignments.
       return { version: release.version, decisions: structuredClone(decisions) }
     },
@@ -312,4 +379,5 @@ export function createClient(options: ClientOptions) {
       return record("events", { experiment, metric, unit, value, eventId }, signal)
     },
   }
+  return client
 }

@@ -4,7 +4,7 @@ import { build } from "esbuild"
 import { chromium } from "playwright"
 import type { BrowserClient, BrowserEvaluation, WaymarkIdentity } from "../src/browser.ts"
 import { sampleConfig, sampleContext } from "../src/core/sample.ts"
-import { createClient } from "../src/sdk.ts"
+import { createClient, type BrowserSession } from "../src/sdk.ts"
 import { local } from "./local.ts"
 
 // Playwright serves only the example application and its authenticated session endpoint.
@@ -23,6 +23,7 @@ declare global {
     fixture: {
       flags: BrowserClient
       updates: number[]
+      preview: (grant: BrowserSession) => Promise<{ days: number; capture: false | object; rendered: number }>
       unsubscribe: () => void
       openFeature: () => Promise<{ value: number; variant?: string }>
     }
@@ -47,8 +48,8 @@ try {
     variants: [{ key: "base", weight: 10000, value: "other-audience-only" }],
     rules: [{ name: "Everyone", when: { all: [] } }],
   })
-  async function publish(version: number) {
-    const response = await fetch(endpoint + "config", {
+  async function publish(version: number, target = endpoint) {
+    const response = await fetch(target + "config", {
       method: "PUT",
       headers,
       body: JSON.stringify({ version, config, message: "Browser test " + (version + 1) }),
@@ -94,6 +95,19 @@ try {
         window.fixture = {
           flags, updates,
           unsubscribe: flags.subscribe(result => updates.push(result.version)),
+          async preview(grant) {
+            const testing = createBrowserClient({ ...options, environment: "local", session: async () => grant })
+            try {
+              await testing.start()
+              return {
+                days: testing.variableValue("trial-days", 0),
+                rendered: testing.rendered(["checkout-offer"]).length,
+                capture: await testing.capture({ event: "preview" }),
+              }
+            } finally {
+              testing.close()
+            }
+          },
           async openFeature() {
             await OpenFeature.setProviderAndWait(new FlagstoneWebProvider(options))
             const client = OpenFeature.getClient()
@@ -231,6 +245,24 @@ try {
   assert.deepEqual(await page.evaluate(() => window.fixture.openFeature()), { value: 30, variant: "month" })
   assert.equal(issued, 2)
 
+  // A separately authenticated local profile can override this developer's copy only.
+  const previewEndpoint = origin + "/v1/local/"
+  await publish(0, previewEndpoint)
+  const developmentKey = (await (await fetch(previewEndpoint + "key", { headers })).json()) as { key: string }
+  const previewServer = createClient({
+    origin,
+    environment: "local",
+    key: developmentKey.key,
+    developmentOverrides: { subject: sampleContext.id, variants: { "checkout-offer": "week" } },
+  })
+  const grant = await previewServer.browserSession(sampleContext, { origin: app, keys: ["checkout-offer"] })
+  assertPublic(JSON.stringify(grant))
+  assert.deepEqual(await page.evaluate((session) => window.fixture.preview(session), grant), {
+    days: 7,
+    rendered: 0,
+    capture: false,
+  })
+  assert.equal(await page.evaluate(() => window.fixture.flags.variableValue("trial-days", 0)), 30)
   offer.browser = false
   await publish(2)
   assert.deepEqual(
@@ -266,7 +298,7 @@ try {
   assert.equal(rejected, 401)
   assert.deepEqual(problems, [])
   console.log(
-    "Browser SDK passed real Chromium CORS, scoped delivery, measurements, updates, revocation and OpenFeature.",
+    "Browser SDK passed real Chromium CORS, scoped delivery, personal previews, measurements, updates, revocation and OpenFeature.",
   )
 } finally {
   await browser.close()

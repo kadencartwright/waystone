@@ -36,7 +36,7 @@ export function createQueryClient<const P extends Params, R = Row>(options: {
     throw Error("Expected an environment, named query, positive version and query key")
   const path = url.origin + "/v1/" + environment + "/queries/" + name
   const send = options.fetch ?? globalThis.fetch
-  return async (values: QueryInputs<P>, signal?: AbortSignal): Promise<QueryResult<R>> => {
+  return async (values: QueryInputs<P>, signal?: AbortSignal, refresh = false): Promise<QueryResult<R>> => {
     if (
       Object.keys(values).length !== Object.keys(params).length ||
       Object.entries(params).some(
@@ -53,7 +53,7 @@ export function createQueryClient<const P extends Params, R = Row>(options: {
       redirect: "error",
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
       headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-      body: JSON.stringify({ version, values }),
+      body: JSON.stringify({ version, values, ...(refresh && { refresh: true }) }),
     })
     if (!response.ok) throw Error("Query request failed with status " + response.status)
     const data = (await response.json()) as Result

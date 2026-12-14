@@ -78,14 +78,17 @@ export const checkAudiences = (env: Env, name: string, config: Config): Effect.E
     if (!references.size) return
     const current = yield* dbCall(() =>
       env.DB.prepare(
-        `SELECT ref,kind FROM audiences
+        `SELECT ref,kind,source,EXISTS(SELECT 1 FROM studio_audience_proof p
+      WHERE p.env=audiences.env AND p.ref=audiences.ref) proven FROM audiences
       WHERE env=? AND ref IN (SELECT value FROM json_each(?)) AND expires_at>?`,
       )
         .bind(name, JSON.stringify([...references]), Date.now())
-        .all<{ ref: string; kind: string }>(),
+        .all<{ ref: string; kind: string; source: string | null; proven: number }>(),
     )
     if (current.results.length !== references.size)
       return yield* fault(409, "An audience version is missing or expired")
+    if (current.results.some((row) => row.source?.startsWith("studio:") && !row.proven))
+      return yield* fault(409, "Rebuild this audience from a verified Studio snapshot before release")
     if (current.results.some((row) => row.kind === "rolling" && pinned.has(row.ref)))
       return yield* fault(409, "Freeze rolling audiences before using them in an experiment")
   })
@@ -108,7 +111,14 @@ type Body = Record<string, unknown>
 const bounded = (value: unknown, max: number): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max
 
-export const createAudience = (env: Env, name: string, actor: Actor, body: Body, provenance?: string) =>
+export const createAudience = (
+  env: Env,
+  name: string,
+  actor: Actor,
+  body: Body,
+  provenance?: string,
+  proof?: { projected: number; dataAt: number },
+) =>
   Effect.gen(function* () {
     const { key, kind, ttlDays = 90 } = body
     if (typeof key !== "string" || !/^[a-z][a-z0-9_-]{0,47}$/.test(key) || !bounded(ttlDays, 365))
@@ -163,6 +173,17 @@ export const createAudience = (env: Env, name: string, actor: Actor, body: Body,
       windowMs = body.windowHours * HOUR
     } else if (kind === "frozen") {
       source = yield* ready(env, name, body.source, now)
+      const unverified = yield* dbCall(() =>
+        db
+          .prepare(
+            `SELECT 1 FROM audiences a WHERE env=? AND ref=? AND
+        source LIKE 'studio:%' AND NOT EXISTS(SELECT 1 FROM studio_audience_proof p WHERE p.env=a.env AND p.ref=a.ref)`,
+          )
+          .bind(name, source)
+          .first(),
+      )
+      if (unverified)
+        return yield* fault(409, "Rebuild this audience from a verified Studio snapshot before freezing it")
       members.push(
         db
           .prepare(
@@ -172,6 +193,12 @@ export const createAudience = (env: Env, name: string, actor: Actor, body: Body,
           .bind(ref, expires, name, source, now),
       )
     } else return yield* fault(400, "Expected a static, rolling or frozen audience")
+    if (proof)
+      members.push(
+        db
+          .prepare("INSERT INTO studio_audience_proof VALUES(?,?,?,?)")
+          .bind(name, ref, proof.projected, proof.dataAt),
+      )
     // The version and its entire member set become visible in one transaction.
     // The unique key refuses racing imports rather than merging two versions.
     yield* writeBatch(db, [

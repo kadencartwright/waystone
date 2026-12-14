@@ -1,3 +1,4 @@
+import { lakes } from "./lake.js"
 import * as Effect from "effect/Effect"
 import type { CaptureRow, Fact } from "../../../../packages/protocol/index.js"
 import type { Result, StudioCatalog, StudioAction } from "../core/studio.js"
@@ -19,13 +20,32 @@ async function send<T>(env: Env, name: string, task: Task): Promise<T> {
   if (!env.STUDIO) throw new StudioError("Studio is not configured", 503)
   const res = await env.STUDIO.get(env.STUDIO.idFromName(name)).fetch("https://warehouse.internal/", {
     method: "POST",
+    headers: { "x-waystone-project": name },
     body: JSON.stringify(task),
   })
   if (!res.ok) {
     const info = await res.json<{ error: string }>()
     throw new StudioError(info.error, res.status)
   }
-  return res.json<T>()
+  const data = await res.json<T>()
+  if (data && typeof data === "object" && "projected" in data && typeof data.projected === "number") {
+    // Read *after* the warehouse snapshot. An event can be acknowledged while
+    // the query is running, leaving no pending row but a newer D1 checkpoint.
+    const state = await projection(env, name)
+    if (state.pending || state.projected > data.projected) Object.assign(data, { stale: true })
+  }
+  return data
+}
+
+async function projection(env: Env, name: string) {
+  const state = await env.DB.prepare(
+    `SELECT EXISTS(SELECT 1 FROM studio_queue WHERE env=?) AS pending,
+            COALESCE((SELECT projected FROM studio_progress WHERE env=?),0) AS projected`,
+  )
+    .bind(name, name)
+    .first<{ pending: number; projected: number }>()
+  if (!state) throw new StudioError("Unable to verify projection", 503)
+  return state
 }
 
 // Re-delivery after a lost response is safe. The per-environment warehouse
@@ -42,16 +62,26 @@ async function project(env: Env, name: string) {
       .all<{ id: number; payload: string }>()
     if (!results.length) {
       if (page === 0) await send(env, name, { op: "project", entries: [] })
-      return
+      return !(await projection(env, name)).pending
     }
+    const through = results[results.length - 1].id
     await send(env, name, {
       op: "project",
+      through,
       entries: results.map((r) => JSON.parse(r.payload) as CaptureRow | Fact),
     })
-    await env.DB.prepare("DELETE FROM studio_queue WHERE env=? AND id IN (SELECT value FROM json_each(?))")
-      .bind(name, JSON.stringify(results.map((r) => r.id)))
-      .run()
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM studio_queue WHERE env=? AND id IN (SELECT value FROM json_each(?))").bind(
+        name,
+        JSON.stringify(results.map((r) => r.id)),
+      ),
+      env.DB.prepare(
+        `INSERT INTO studio_progress(env,projected) VALUES(?,?)
+        ON CONFLICT(env) DO UPDATE SET projected=max(projected,excluded.projected)`,
+      ).bind(name, through),
+    ])
   }
+  return !(await projection(env, name)).pending
 }
 
 async function sync(env: Env, name: string, source: StudioCatalog["sources"][number], manual: boolean) {
@@ -88,8 +118,8 @@ export async function scheduledStudio(env: Env) {
   }
   for (const name of environments) {
     try {
-      await project(env, name)
-      let synced = sources === env.WAYSTONE_SOURCES
+      const caughtUp = await project(env, name)
+      let synced = caughtUp && sources === env.WAYSTONE_SOURCES
       for (const source of listSources(sources, name)) {
         try {
           await sync(env, name, source, false)
@@ -101,6 +131,15 @@ export async function scheduledStudio(env: Env) {
       if (synced && !(await send<{ ok: boolean }>(env, name, { op: "tick" })).ok) failed = true
     } catch {
       failed = true
+    }
+  }
+  for (const [name, config] of lakes(env.WAYSTONE_LAKE)) {
+    for (const dataset of Object.keys(config.datasets)) {
+      try {
+        await send(env, name, { op: "lakeTick", name: dataset })
+      } catch (e) {
+        if (!(e instanceof StudioError && e.status === 409)) failed = true
+      }
     }
   }
   if (failed) throw new Error("One or more Studio refreshes failed")
@@ -126,11 +165,21 @@ export const queryEndpoint = (request: Request, env: Env, name: string, query: s
     const key = yield* accessKey(env, name, query, version)
     if (!authenticated(request, key)) return yield* fault(401, "Invalid query credential")
     const values = (body.values ?? {}) as Extract<StudioAction, { op: "run" }>["values"]
-    const result = yield* call<Result>(env, name, { op: "run", name: query, version, values })
+    if (body.refresh !== undefined && typeof body.refresh !== "boolean")
+      return yield* fault(400, "Use a boolean refresh option")
+    const result = yield* call<Result>(env, name, {
+      op: "run",
+      name: query,
+      version,
+      values,
+      refresh: body.refresh === true,
+    })
     return json(result)
   })
 
 const publicActions = new Set([
+  "syncLake",
+  "defineMetric",
   "import",
   "model",
   "save",
@@ -179,7 +228,8 @@ export const studio = (request: Request, env: Env, name: string, actor: Actor) =
       if (source || task.name === "events" || task.name === "experiment_facts") {
         yield* Effect.tryPromise({
           try: async () => {
-            if (task.name === "events" || task.name === "experiment_facts") await project(env, name)
+            if ((task.name === "events" || task.name === "experiment_facts") && !(await project(env, name)))
+              throw new StudioError("Projection is still catching up. Retry refresh before publishing.", 409)
             if (source) await sync(env, name, source, true)
           },
           catch: (e) =>
@@ -199,6 +249,7 @@ export const studio = (request: Request, env: Env, name: string, actor: Actor) =
         actor,
         { kind: "static", key: task.key, members: result.rows.map((row) => row.user_id) },
         "studio:" + task.name + "@" + task.version,
+        { projected: result.projected ?? 0, dataAt: result.dataAt },
       )
     }
     if (task.op === "key" || task.op === "revoke") {

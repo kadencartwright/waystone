@@ -1,5 +1,6 @@
 import { useState } from "react"
 import { ArrowUp, FlaskConical, Plus, Trash2 } from "lucide-react"
+import { isNumeric, metricsFor } from "../core/measurement.js"
 import { validateConfig } from "../core/engine.js"
 import type { Condition, Config, Experiment, Flag, Metric, Operator, Rule, Variant } from "../core/types.js"
 import { Alert, Modal, Toggle, errorText, pretty } from "./ui"
@@ -89,6 +90,15 @@ function toFlag(form: Form): Flag {
     experiment: form.experiment && { ...form.experiment, control: key(form.experiment.control) },
     variants: form.variants.map((v) => buildVariant(v, form.variables)),
     rules: form.rules.map((r) => finalizeRule(ruleValue(r), form.variants)),
+  }
+  // A removed or renamed metric must not leave a stale route on a mapped draft.
+  const measurement = result.experiment?.measurement
+  if (result.experiment && measurement) {
+    const names = new Set(metricsFor(result.experiment).map((m) => m.key))
+    result.experiment.measurement = {
+      ...measurement,
+      outcomes: Object.fromEntries(Object.entries(measurement.outcomes).filter(([key]) => names.has(key))),
+    }
   }
   // Omit cleared optional fields. JSON would silently replace invalid numbers with null.
   return JSON.parse(
@@ -602,15 +612,17 @@ function MetricFields({
   metric,
   catalog,
   guard,
+  secondary,
   update,
 }: {
   metric: Metric
   catalog: CatalogMetric[]
   guard?: boolean
+  secondary?: boolean
   update: (m: Metric) => void
 }) {
   const numeric = metric.aggregation === "sum" || metric.aggregation === "average" ? metric : undefined
-  const role = guard ? "Guardrail" : "Primary"
+  const role = secondary ? "Secondary" : guard ? "Guardrail" : "Primary"
   const threshold = guard ? "Max harm" : "Min gain"
   function changeKind(mode: string) {
     const { key, direction } = metric
@@ -631,7 +643,7 @@ function MetricFields({
         <strong>{role} metric</strong>
         {catalog.length > 0 && (
           <select
-            aria-label={guard ? "Reuse guardrail metric" : "Reuse primary metric"}
+            aria-label={`Reuse ${role.toLowerCase()} metric`}
             value=""
             onChange={(e) => {
               if (e.target.value) update({ ...catalog[Number(e.target.value)].metric })
@@ -678,7 +690,9 @@ function MetricFields({
             <option value="decrease">Decrease</option>
           </select>
         </label>
-        {numeric ? (
+        {secondary ? (
+          <small>Reported for context. No impact on recommendations.</small>
+        ) : numeric ? (
           <Amount
             label={threshold + " (" + (numeric.currency || "units") + ")"}
             value={metric.threshold}
@@ -747,10 +761,10 @@ function ExperimentFields({
   update: (patch: Partial<Experiment>) => void
 }) {
   const guards = exp.guardrails ?? []
+  const secondary = exp.secondary ?? []
+  const measurement = exp.measurement
   const catalog = config.flags.flatMap(({ experiment: design }) =>
-    design
-      ? [design.primary, ...(design.guardrails ?? [])].map((metric) => ({ source: design.id, metric }))
-      : [],
+    design ? metricsFor(design).map((metric) => ({ source: design.id, metric })) : [],
   )
   return (
     <>
@@ -783,6 +797,22 @@ function ExperimentFields({
           change={(minPerArm) => update({ minPerArm })}
         />
       </div>
+      <label>
+        Inference method
+        <select
+          aria-label="Inference method"
+          value={exp.inference ?? "sequential"}
+          onChange={(e) => update({ inference: e.target.value as Experiment["inference"] })}
+        >
+          <option value="sequential">Sequential confidence intervals</option>
+          <option value="bayesian">Bayesian conversion rates</option>
+        </select>
+        <small>
+          {exp.inference === "bayesian"
+            ? "Use binary metrics only. Compare conversion rates with uniform priors and credible intervals."
+            : "Use binary or bounded numeric metrics. Confidence intervals account for repeated looks."}
+        </small>
+      </label>
       <h3>Success criteria</h3>
       <MetricFields catalog={catalog} metric={exp.primary} update={(primary) => update({ primary })} />
       {guards.map((metric, i) => (
@@ -810,6 +840,75 @@ function ExperimentFields({
         <Plus />
         Add guardrail
       </button>
+      {secondary.map((metric, i) => (
+        <div key={i} className="inline bottom">
+          <MetricFields
+            catalog={catalog}
+            secondary
+            metric={metric}
+            update={(m) => update({ secondary: secondary.with(i, m) })}
+          />
+          <button
+            aria-label="Remove secondary metric"
+            className="icon ghost"
+            onClick={() => update({ secondary: secondary.filter((g) => g !== metric) })}
+          >
+            <Trash2 />
+          </button>
+        </div>
+      ))}
+      <button
+        className="start"
+        onClick={() => update({ secondary: [...secondary, { ...emptyMetric(), threshold: 0 }] })}
+      >
+        <Plus />
+        Add secondary metric
+      </button>
+      {measurement && (
+        <section className="card pad stack">
+          <h3>Outcome definitions</h3>
+          <small>Add event definitions in the Event catalog before mapping new metrics.</small>
+          {metricsFor(exp).map(
+            (metric, i) =>
+              metric.key && (
+                <label key={i}>
+                  Outcome for {metric.key}
+                  <select
+                    value={measurement.outcomes[metric.key] ?? ""}
+                    onChange={(e) =>
+                      update({
+                        measurement: {
+                          ...measurement,
+                          outcomes: { ...measurement.outcomes, [metric.key]: e.target.value },
+                        },
+                      })
+                    }
+                  >
+                    <option value="">Choose a definition</option>
+                    {Object.entries(config.events ?? {})
+                      .filter(
+                        ([, rule]) =>
+                          !!rule.valueProperty === isNumeric(metric) &&
+                          rule.event !== config.events?.[measurement.exposure]?.event &&
+                          (!measurement.activation ||
+                            rule.event !== config.events?.[measurement.activation]?.event),
+                      )
+                      .map(([name]) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                  </select>
+                  {metric.definition && (
+                    <small>
+                      Pinned to {metric.definition.key} v{metric.definition.revision}
+                    </small>
+                  )}
+                </label>
+              ),
+          )}
+        </section>
+      )}
       <div className="between">
         <h3>Mutual exclusion layer</h3>
         <Toggle

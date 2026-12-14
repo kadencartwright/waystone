@@ -310,3 +310,222 @@ it("reuses a metric and audience in an actual experiment with immutable eligibil
     { kind: "release", metric: "" },
   ])
 })
+
+it("marks queued reports and dependent models stale until their own inputs have caught up", async () => {
+  const env = "progress"
+  const { key } = await call(env, "key")
+  const client = createClient({ origin, environment: env, key })
+  const capture = (id: string) => client.capture({ id }, { event: "Purchase" })
+  const sync = () => studio(env, { op: "refresh", name: "events" })
+  await capture("one")
+  await sync()
+  await studio(env, {
+    op: "model",
+    name: "buyers",
+    expected: 0,
+    everyMinutes: 15,
+    sql: "SELECT DISTINCT user_id FROM events WHERE event='Purchase'",
+  })
+  for (const name of ["buyers", "events"]) {
+    await studio(env, { op: "save", query: query("SELECT user_id FROM " + name, name), expected: 0 })
+    expect((await run(env, name)).stale).toBe(false)
+  }
+  await capture("two")
+  const freeze = { op: "freeze", name: "buyers", key: "paid", version: 1, values: {} }
+  for (const name of ["buyers", "events"]) {
+    expect(await run(env, name)).toMatchObject({ stale: true, cached: true })
+    await studio(env, { ...freeze, name }, 409)
+  }
+  await sync()
+  expect((await run(env, "events")).stale).toBe(false)
+  await studio(env, freeze, 409)
+  await studio(env, { op: "refresh", name: "buyers" })
+  await studio(env, freeze, 201)
+  expect((await call(env, "audiences")).audiences[0].members).toBe(2)
+})
+
+it("refuses to report successful refresh when a 2,401st row is still queued", async () => {
+  const env = "behind"
+  const db = await mf.getD1Database("DB")
+  const row = JSON.stringify({
+    event: "sale",
+    properties: {},
+    uuid: "a",
+    source: "server",
+    distinct_id: "one",
+    timestamp: Date.now(),
+  })
+  await db
+    .prepare(
+      `INSERT INTO studio_queue(env,payload)
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2401)
+    SELECT ?,? FROM n`,
+    )
+    .bind(env, row)
+    .run()
+  const refresh = { op: "refresh", name: "events" }
+  await studio(env, refresh, 409)
+  expect((await studio(env, preview("SELECT user_id FROM events"))).stale).toBe(true)
+  await studio(env, refresh)
+  expect((await studio(env, preview("SELECT user_id FROM events"))).stale).toBe(false)
+})
+
+it("pins metric revisions across reports, eligibility and governed measurement", async () => {
+  const env = "definitions"
+  const metric = {
+    key: "successful",
+    kind: "people",
+    title: "Links created",
+    windowHours: 24,
+    rule: pilot.events["link-created-v1"],
+  }
+  const define = { op: "defineMetric", metric, expected: 0 }
+  const published = await studio(env, define)
+  expect(published.revision).toBe(1)
+  await studio(env, define, 409)
+  await studio(env, {
+    ...define,
+    expected: 1,
+    metric: { ...metric, rule: pilot.events["creation-failed-v1"] },
+  })
+  const { key } = await call(env, "key")
+  const client = createClient({ origin, environment: env, key })
+  for (const outcome of ["created", "failed", "other"])
+    await client.capture({ id: outcome }, { event: metric.rule.event, properties: { outcome } })
+  await studio(env, { op: "refresh", name: "events" })
+  expect((await run(env, "members_successful")).rows).toEqual([{ user_id: "created" }])
+  expect((await run(env, "members_successful", {}, 2)).rows).toEqual([{ user_id: "failed" }])
+  expect((await run(env, "metric_successful")).rows).toEqual([{ value: 1 }])
+  await studio(env, { op: "save", expected: 2, query: query("SELECT 1", "metric_successful") }, 409)
+  await studio(
+    env,
+    { op: "freeze", name: "members_successful", version: 1, values: {}, key: "creators" },
+    201,
+  )
+  const config = structuredClone(pilot) as Config
+  const study = config.flags[0].experiment!
+  const publish = () => ({ config, version: 0, message: "Pinned" })
+  study.primary.definition = { key: metric.key, revision: 2 }
+  await call(env, "config", publish(), 409)
+  study.primary.definition.revision = 1
+  study.windowHours = 12
+  await call(env, "config", publish(), 409)
+  study.windowHours = 24
+  await call(env, "config", publish())
+})
+
+it("keeps a joined SQL metric pinned to its underlying model revision", async () => {
+  const env = "metricjoins"
+  await studio(env, source(2))
+  await studio(env, model(3))
+  const metric = {
+    key: "listeners",
+    kind: "sql",
+    title: "Listeners",
+    sql: "SELECT 'member' AS user_id FROM raw JOIN totals ON total=3*n",
+  }
+  await studio(env, { op: "defineMetric", metric, expected: 0 })
+  await studio(env, model(10, 1))
+  await studio(env, { op: "defineMetric", metric, expected: 1 })
+  expect((await run(env, "metric_listeners")).rows).toEqual([{ value: 1 }])
+  expect((await run(env, "metric_listeners", {}, 2)).rows).toEqual([{ value: 0 }])
+})
+
+it("runs an approved, project-scoped Iceberg query through the public Studio and dashboard routes", async () => {
+  let sent = false
+  const query = {
+    name: "revenue",
+    title: "Revenue",
+    engine: "basin",
+    chart: "number",
+    params: { plan: "text" },
+    ttlSeconds: 60,
+    sql: "SELECT SUM(total) AS value FROM orders WHERE plan=:plan",
+  }
+  const roster = "SELECT id AS user_id FROM orders"
+  const lake = JSON.stringify({
+    live: {
+      warehouse: "a".repeat(32) + "_test-bucket",
+      token: "private",
+      datasets: {
+        orders: {
+          kind: "cursor",
+          url: "https://upstream.invalid/",
+          columns: { id: "TEXT", plan: "TEXT", total: "REAL" },
+          key: "id",
+          everyMinutes: 15,
+        },
+      },
+      reports: {
+        revenue: { ...query, inputs: ["orders"] },
+        roster: { sql: roster, params: {}, inputs: ["orders"] },
+      },
+    },
+  })
+  const runtime = await local({
+    admin,
+    secret: crypto.randomUUID(),
+    lake,
+    outboundService: {
+      type: "fetcher",
+      handler: async (req) => {
+        if (req.method === "GET")
+          return Response.json({ snapshot: "one", rows: [{ id: "a", plan: "plus", total: 12 }] })
+        const { query } = (await req.json()) as { query: string }
+        expect(query).toContain("project_id='live'")
+        if (query.includes("COUNT(DISTINCT ordinal)"))
+          return Response.json({ success: true, result: { rows: [{ received: 1 }] } })
+        if (query.includes(roster))
+          return Response.json({
+            success: true,
+            result: { rows: query.includes("count(*)") ? [{ value: 1 }] : [{ user_id: "a" }] },
+          })
+        expect(query).toContain("plan='O''Brien'")
+        sent = true
+        return Response.json({ success: true, result: { rows: [{ value: 12 }] } })
+      },
+    },
+  })
+  try {
+    const endpoint = (await runtime.ready).origin + "/v1/live/studio"
+    const post = async (body?: unknown, status = 200) => {
+      const response = await fetch(endpoint, {
+        method: body ? "POST" : "GET",
+        headers: { Authorization: "Bearer " + admin, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      })
+      const result = await response.json()
+      expect(response.status, JSON.stringify(result)).toBe(status)
+      return result as any
+    }
+    expect(JSON.stringify(await post())).not.toContain("private")
+    await post(
+      { op: "save", expected: 0, query: { ...query, sql: "SELECT * FROM waymark.events WHERE plan=:plan" } },
+      403,
+    )
+    await post({ op: "save", expected: 0, query })
+    const read = { op: "run", name: "revenue", version: 1, values: { plan: "O'Brien" } }
+    await post(read, 409)
+    expect(await post({ op: "syncLake", name: "orders" })).toEqual({ status: "ready" })
+    expect((await post(read)).rows).toEqual([{ value: 12 }])
+    expect(sent).toBe(true)
+    const metric = { kind: "sql", key: "buyers", title: "Buyers", sql: roster, report: "roster" }
+    await post(
+      { op: "defineMetric", metric: { ...metric, sql: "SELECT * FROM waymark.datasets" }, expected: 0 },
+      403,
+    )
+    await post({ op: "defineMetric", metric, expected: 0 })
+    expect((await post({ op: "run", name: "metric_buyers", version: 1, values: {} })).rows).toEqual([
+      { value: 1 },
+    ])
+    await post({ op: "freeze", name: "members_buyers", version: 1, values: {}, key: "paid" }, 201)
+    await post({
+      op: "dashboard",
+      expected: 0,
+      dashboard: { name: "sales", title: "Sales", tiles: [{ ...read, chart: "number" }] },
+    })
+    expect((await post({ op: "tile", dashboard: "sales", version: 1, index: 0 })).cached).toBe(true)
+  } finally {
+    await runtime.dispose()
+  }
+})

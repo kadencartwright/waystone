@@ -18,10 +18,10 @@ The initializer creates `apps/ingest/.env` and `apps/flags/.env` with restricted
 | --- | --- | --- |
 | Both | `ALCHEMY_STAGE` | Stable infrastructure stage |
 | Ingestion | `BASIN_CATALOG_TOKEN` | R2 account token used to provision private catalog sinks |
-| Ingestion | `PROJECTS` | JSON array with `id`, public `key`, identity signing `adminKey`, independent `bridgeKey`, `requireSignedIdentity` and optional allowed browser `origins` |
+| Ingestion | `PROJECTS` | JSON array with `id`, public `key`, identity signing `adminKey`, independent `bridgeKey`, optional `erasureKey`, `requireSignedIdentity` and optional allowed browser `origins` |
 | Flags | `ADMIN_TOKEN` | Bootstrap owner credential. Rotation changes derived SDK keys and invalidates browser sessions. |
 | Flags | `UNIT_SECRET` | Stable pseudonymization and encryption key. Replacing it breaks attribution, audience lookup and stored preview decryption. |
-| Flags | `WAYSTONE_BRIDGES` | JSON object keyed by environment with `origin` and `key` matching that project's `bridgeKey` |
+| Flags | `WAYSTONE_BRIDGES` | JSON object keyed by environment with `origin` and `key` matching that project's `bridgeKey`, plus a matching `erasureKey` for operational deletion |
 | Flags | `WAYSTONE_SOURCES` | Optional [Studio source registry](sources.md) with per-environment read credentials. Keep it secret. |
 | Flags | `WEBHOOK_HOSTS` | Optional comma-separated HTTPS webhook host allowlist |
 
@@ -48,6 +48,8 @@ npm run deploy -w flagstone -- --stage staging
 
 ## Studio deployment
 
+For warehouse-scale exports, configure the [private Iceberg pipeline and readback checks](iceberg.md). The SQLite snapshot path below remains available for smaller datasets.
+
 The flags stack includes a SQLite Durable Object binding named `STUDIO`. D1 migration `0008_studio.sql` copies pending exports into a separate queue and captures new ones. For already delivered events use [a bounded lake backfill](sources.md). Direct ingestion reaches Studio only through configured sources.
 
 Every minute the Worker drains up to 12 pages of 200 rows or 1 MiB each per environment, then checks sources and models for scheduled refresh. Monitor `SELECT env, count(*) FROM studio_queue GROUP BY env`, scheduled job errors and the timestamps in **Studio → Warehouse**. A successful delivery to the lake does not confirm a successful Studio refresh. Check that a new synthetic capture appears once in `events` and an accepted exposure appears once in `experiment_facts`.
@@ -61,7 +63,7 @@ Studio expires built-in events and facts after 90 days during projection. Pendin
 - Cron drains up to 32 batches per lane per minute per connected environment. Each request carries at most 100 rows and roughly 768 KiB. Manual drains attempt eight batches per lane. The queue leases records for 60 seconds. Lost acknowledgements can produce duplicate physical deliveries. Readers deduplicate by source and event ID or by fact ID.
 - Transient failures use backoff and stop after 12 attempts. A rejected batch with HTTP 400, 409, 413 or 422 is retried one row at a time so unrelated records can progress. Individual permanent failures stay stopped in D1. Investigate disputed identities, payloads, credentials and destination configuration before choosing **Retry failed rows**. An identity conflict can be an accepted event with a refused relationship change. Review the [journal behavior](../apps/ingest/docs/identity.md) before replaying old writes.
 - A disconnected environment continues queueing records. Monitor oldest pending time, stops, D1 capacity, scheduled job errors, journal backlog and discrepancies in Basin. A lake outage has no synchronous dependency on flag evaluation. A full or unavailable D1 database can interrupt remote operations. Set capacity and retention alerts before a traffic ramp.
-- Product receipts are eligible for deletion after 72 hours. Preview samples expire after seven days, projected traits after 30 days and audience membership on its version or window deadline. Evaluation history is optional. Pending outbox payloads include actor identifiers and sanitized properties until acknowledged. Enrollment, review, release history and lake records have separate lifetimes. Limit database and warehouse access and establish retention and erasure across them before real customer use. This version has no coordinated cross-store deletion job.
+- Product receipts are eligible for deletion after 72 hours. Preview samples expire after seven days, projected traits after 30 days and audience membership on its version or window deadline. Evaluation history is optional. Pending outbox payloads include actor identifiers and sanitized properties until acknowledged. Enrollment, review, release history and lake records have separate lifetimes. Limit database and warehouse access and establish retention and erasure across them before real customer use. Use [operational erasure and reconciliation](privacy.md) for linked identities. External datasets, committed Iceberg history and backups require separate cleanup.
 
 ## Production boundaries
 

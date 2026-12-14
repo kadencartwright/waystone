@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect"
 import { dbCall, fault, json, readBody, type Env } from "./common.js"
+import { confirmedProfiles } from "./audienceProjection.js"
 import { requireAdmin, type Actor } from "./governance.js"
 
 import { parseBridges, type Bridge } from "../../../../packages/protocol/bridges.ts"
@@ -7,6 +8,24 @@ type Lane = "batch" | "facts"
 type Row = { id: number; payload: string; attempts: number }
 const lanes: Lane[] = ["batch", "facts"]
 const bridges = (env: Env) => parseBridges(env.BRIDGES ?? "{}", [env.ADMIN_TOKEN, env.UNIT_SECRET])
+
+// Acknowledged sign-ins advance analytical identity independently of flag
+// bucketing. The extra queue item is private to this worker and never captured
+// from SDK fields. A concurrent erasure removes the source row before this runs.
+const confirmedLinks = (db: D1Database, ids: string) =>
+  db
+    .prepare(
+      `
+  INSERT INTO studio_queue(env,payload)
+  SELECT env,json_object('confirmedLink',CAST(member AS TEXT),'distinct_id',person,'subject',subject)
+  FROM (
+    SELECT env,json_extract(payload,'$.distinct_id') person,json_extract(payload,'$.subject') subject,
+      coalesce(json_extract(payload,'$.properties.$anon_distinct_id'),json_extract(payload,'$.properties.anon_distinct_id')) member
+    FROM exports WHERE id IN (SELECT value FROM json_each(?))
+      AND json_extract(payload,'$.event')='$identify' AND json_extract(payload,'$.source')='server'
+  ) WHERE member IS NOT NULL AND CAST(member AS TEXT)<>person`,
+    )
+    .bind(ids)
 
 async function drain(db: D1Database, name: string, target: Bridge, lane: Lane, limit: number) {
   let delivered = 0
@@ -43,12 +62,20 @@ async function drain(db: D1Database, name: string, target: Bridge, lane: Lane, l
       if (res.ok) {
         const receipt = (await res.json()) as { accepted: number; duplicates?: number }
         if (receipt.accepted + (receipt.duplicates ?? 0) !== batch.length) status = 502
+        else if (
+          ("conflicts" in receipt && receipt.conflicts !== 0) ||
+          ("warnings" in receipt && (!Array.isArray(receipt.warnings) || receipt.warnings.length))
+        )
+          status = 409
       } else await res.body?.cancel()
     } catch {
       status = 0
     }
     if (status >= 200 && status < 300) {
-      await db.prepare("DELETE FROM exports WHERE id IN (SELECT value FROM json_each(?))").bind(ids).run()
+      const remove = db.prepare("DELETE FROM exports WHERE id IN (SELECT value FROM json_each(?))").bind(ids)
+      if (lane === "batch" && batch.some((r) => JSON.parse(r.payload).event === "$identify"))
+        await db.batch([confirmedProfiles(db, ids), confirmedLinks(db, ids), remove])
+      else await remove.run()
       delivered += batch.length
       continue
     }

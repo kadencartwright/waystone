@@ -3,6 +3,7 @@ export interface Project {
   key: string;
   adminKey?: string;
   bridgeKey?: string;
+  erasureKey?: string;
   origins?: string[];
   requireSignedIdentity?: boolean;
 }
@@ -28,7 +29,7 @@ export function parseProjects(raw: string): Project[] {
       p.key.length < 12 ||
       p.key.length > 512 ||
       !/^[!-~]+$/.test(p.key) ||
-      [p.adminKey, p.bridgeKey].some(
+      [p.adminKey, p.bridgeKey, p.erasureKey].some(
         (key) =>
           key !== undefined &&
           (typeof key !== "string" ||
@@ -49,13 +50,14 @@ export function parseProjects(raw: string): Project[] {
             "origins",
             "adminKey",
             "bridgeKey",
+            "erasureKey",
             "requireSignedIdentity",
           ].includes(k),
       )
     )
       throw invalid();
     names.add(p.id);
-    for (const key of [p.key, p.adminKey, p.bridgeKey]) {
+    for (const key of [p.key, p.adminKey, p.bridgeKey, p.erasureKey]) {
       if (key === undefined) continue;
       if (secrets.has(key)) throw invalid();
       secrets.add(key);

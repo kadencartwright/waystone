@@ -10,6 +10,8 @@ export type EventRule = {
 
 export type Measurement = {
   exposure: string
+  /** First accepted activation after exposure starts the outcome clock. */
+  activation?: string
   outcomes: Record<string, string>
   // Trusted outcomes can arrive after the event-time window. The report waits too.
   latenessMinutes?: number
@@ -22,11 +24,18 @@ export const matches = (rule: EventRule, name: string, properties: Record<string
     ([key, value]) => Object.hasOwn(properties, key) && properties[key] === value,
   )
 
-export const metricsFor = (e: Experiment) => [e.primary, ...(e.guardrails ?? [])]
+export const gatesFor = (e: Experiment) => [e.primary, ...(e.guardrails ?? [])]
+export const metricsFor = (e: Experiment) => [...gatesFor(e), ...(e.secondary ?? [])]
+// Deliberately outside the application metric key alphabet.
+export const activationKey = "$activation"
 export const isNumeric = (m: Experiment["primary"]) => m.aggregation === "sum" || m.aggregation === "average"
 
 export function bindings(e: Experiment, catalog: Record<string, EventRule>) {
   if (!e.measurement) return undefined
-  const { exposure, outcomes } = e.measurement
-  return { exposure: catalog[exposure], outcomes: metricsFor(e).map((m) => catalog[outcomes[m.key]]) }
+  const { exposure, activation, outcomes } = e.measurement
+  return {
+    exposure: catalog[exposure],
+    ...(activation && { activation: catalog[activation] }),
+    outcomes: metricsFor(e).map((m) => catalog[outcomes[m.key]]),
+  }
 }

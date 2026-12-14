@@ -18,6 +18,7 @@ See [governance](governance.md) for the role matrix and endpoints for session, m
 | GET | `history/7` | Read the immutable version 7, including versions outside the last 100 |
 | GET | `key` | `{ key }` for a trusted application in this environment |
 | GET | `experiments/search-layout-v1` | `{ experiment, pending, report }` for this ID even after the flag is removed |
+| POST | `privacy` | [Erasure request, status or operator reconciliation](../../../docs/privacy.md) for an owner or administrator. |
 | GET | `analytics` | Summarize the last seven UTC days of retained decisions |
 | POST | `analytics` | Filter with `{ days?, key?, subjectId? }` for 1–90 days. Returns totals, breakdown and timeline. Only admins and owners may filter by subject or see recent individual decisions. |
 | GET | `hooks` | HTTPS allowlist, endpoint and latest 30 deliveries |
@@ -33,7 +34,8 @@ Publication freezes the experiment design, including every transitively referenc
 | Method | Path after environment | Request and result |
 | --- | --- | --- |
 | GET | `snapshot` | `{ version, config }` and an ETag. Send `If-None-Match` to receive 304 when unchanged. |
-| POST | `evaluate` | `{ context, keys?, explain?, fresh? }` returns `{ version, decisions }` keyed by flag |
+| POST | `consent` | `{ id, allowEvents }` applies a verified app consent decision to this distinct ID. |
+| POST | `evaluate` | `{ context, keys?, explain?, fresh?, allowEvents? }` returns `{ version, decisions }` keyed by flag |
 | POST | `exposures` | `{ key, context, experiment, variant }` returns `{ recorded: boolean }` |
 | POST | `events` | `{ experiment, metric, unit, value?, eventId? }` returns `{ recorded: boolean }` |
 | POST | `sessiontoken` | `{ context, origin, keys, ttlSeconds?, allowEvents? }` returns `{ token, expiresAt }` for a browser |
@@ -48,7 +50,7 @@ Use a [scoped session](delivery.md) from a trusted backend. Send its bearer toke
 
 | Method | Path after environment | Request and result |
 | --- | --- | --- |
-| POST | `browser` | Send `{}` for `{ version, decisions, expiresAt }`. Each entry contains `variant`, `value` and optional `variableKeys` and `experiment`. |
+| POST | `browser` | Send `{ allowEvents: false }` to skip history or `{}` for `{ version, decisions, expiresAt }`. Each entry contains `variant`, `value` and optional `variableKeys` and `experiment`. |
 | POST | `browser/exposures` | `{ key, variant, experiment }` for the active assignment. Requires `allowEvents`. |
 | POST | `browser/events` | `{ key, variant, experiment, metric, value?, eventId? }` for the active assignment. Requires `allowEvents`. |
 

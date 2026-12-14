@@ -74,7 +74,7 @@ Use trusted, stable IDs. A group flag uses its group's ID by default. It returns
 4. If nothing succeeded, return the fallback. An empty rules array therefore enrolls nobody. Use `{ "all": [] }` for everyone.
 5. An experiment includes `experiment` and the raw randomization ID `unit` only on an enrolled decision. The fallback can have the same variant key as the control. Check the enrollment fields before recording an exposure. A dependency check alone records no exposure.
 
-Weights, rollouts and layer endpoints use integer basis points from 0 to 10,000. Weights must sum to 10,000. A zero-weight variant is available for forced delivery or fallback. Experiments require two or more positive-weight variants and disallow forced delivery. Use a separate flag for QA overrides.
+Weights, rollouts and layer endpoints use integer basis points from 0 to 10,000. Weights must sum to 10,000. A zero-weight variant is available for forced delivery or fallback. Experiments require two or more positive-weight variants and disallow forced delivery. Use [personal development overrides](sdks.md#personal-development-overrides) to preview a variant without affecting experiment data.
 
 A fixed `rollout` defaults to 10,000. Alternatively, a `ramp` linearly interpolates between the two basis-point counts, rounds down and clamps at both ends. Descending ramps are valid. Timestamps require a full calendar date, time and explicit UTC offset or `Z`. All rules on one flag with the same bucketing source share the rollout bucket. Two successive 25% rules using the same source target the same quarter. Variant draws use a separate bucket, so ramping the eligible population preserves the assignments of already eligible units.
 

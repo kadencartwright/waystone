@@ -2,6 +2,7 @@ import { Planner } from "./planner"
 import { useState } from "react"
 import { ChartNoAxesColumn, FlaskConical, Pencil, Plus, RefreshCw, Search } from "lucide-react"
 import type { Config, Experiment, Flag, Metric } from "../core/types.js"
+import { metricsFor } from "../core/measurement.js"
 import type { Report } from "../core/stats.js"
 import { request, useResource, type Session } from "./api"
 import { Alert, Heading, Modal, ResourceState, count, percent, errorText } from "./ui"
@@ -19,6 +20,8 @@ const pp = (n: number) =>
 
 export function MetricReport({ metric, index, report }: { metric: Metric; index: number; report: Report }) {
   const numeric = metric.aggregation === "sum" || metric.aggregation === "average" ? metric : undefined
+  const secondary = report.arms[0]?.metrics[index]?.secondary
+  const bayesian = report.inference === "bayesian"
   const amount = (value: number, signed = false) =>
     value.toLocaleString(undefined, {
       ...(numeric?.currency && { style: "currency", currency: numeric.currency, currencyDisplay: "code" }),
@@ -32,8 +35,11 @@ export function MetricReport({ metric, index, report }: { metric: Metric; index:
       <div>
         <h3>{metric.key}</h3>
         <small>
-          {index === 0 ? "Primary" : "Guardrail"} · {metric.direction} ·{" "}
-          {index === 0 ? "minimum gain" : "maximum harm"} {value(metric.threshold)} absolute
+          {secondary ? "Secondary" : index === 0 ? "Primary" : "Guardrail"} · {metric.direction} ·{" "}
+          {secondary
+            ? "Informational only"
+            : `${index === 0 ? "minimum gain" : "maximum harm"} ${value(metric.threshold)} absolute`}
+          {metric.definition && ` · ${metric.definition.key} v${metric.definition.revision}`}
         </small>
         {numeric && (
           <small>
@@ -49,14 +55,21 @@ export function MetricReport({ metric, index, report }: { metric: Metric; index:
               <th>Variant</th>
               <th>{numeric ? "Events" : "Conversions"}</th>
               {numeric?.aggregation === "sum" && <th>Bounded total</th>}
-              <th>{numeric ? "Mean and interval" : "Rate and interval"}</th>
+              <th>
+                {bayesian
+                  ? "Posterior mean and interval"
+                  : numeric
+                    ? "Mean and interval"
+                    : "Rate and interval"}
+              </th>
               <th>Difference vs control{numeric ? "" : " (pp)"}</th>
+              {bayesian && <th>Chance of improvement</th>}
             </tr>
           </thead>
           <tbody>
             {report.arms.map((arm) => {
               const cell = arm.metrics[index]
-              const point = "mean" in cell ? cell.mean : cell.rate
+              const point = cell.posteriorMean ?? ("mean" in cell ? cell.mean : cell.rate)
               return (
                 <tr key={arm.variant}>
                   <td>{arm.variant}</td>
@@ -71,6 +84,7 @@ export function MetricReport({ metric, index, report }: { metric: Metric; index:
                     ) : (
                       <>
                         {count(cell.conversions)} / {count(arm.n)}
+                        {bayesian && cell.rate !== null && <small>{percent(cell.rate)} observed</small>}
                       </>
                     )}
                   </td>
@@ -99,6 +113,17 @@ export function MetricReport({ metric, index, report }: { metric: Metric; index:
                       </>
                     )}
                   </td>
+                  {bayesian && (
+                    <td>
+                      {cell.probabilityBetter === undefined
+                        ? "—"
+                        : cell.probabilityBetter < 0.001
+                          ? "< 0.1%"
+                          : cell.probabilityBetter > 0.999
+                            ? "> 99.9%"
+                            : percent(cell.probabilityBetter)}
+                    </td>
+                  )}
                 </tr>
               )
             })}
@@ -186,9 +211,28 @@ function Results({
               {data.experiment.measurement?.latenessMinutes
                 ? ` plus ${data.experiment.measurement.latenessMinutes} minutes for late events`
                 : ""}{" "}
-              count. Each arm requires at least {count(data.experiment.minPerArm)} units. Intervals cover all
-              arms and metrics simultaneously at {percent(1 - data.report.alpha)} confidence.
+              count. Each arm requires at least {count(data.experiment.minPerArm)} units.{" "}
+              {data.report.inference === "bayesian"
+                ? "Bayesian credible intervals use a uniform prior. Chance of improvement compares each variant to control. Recommendations also require clearing the practical thresholds."
+                : "Sequential intervals cover the primary metric and guardrails across all arms and repeated looks."}{" "}
+              The decision intervals use a {percent(1 - data.report.alpha)} level. Secondary metrics are
+              descriptive.
             </p>
+            {data.report.activations && (
+              <section className="card pad stack">
+                <h3>Activation · {data.experiment.measurement?.activation}</h3>
+                <p>
+                  Windows start at activation. Check that the trigger is independent of treatment before
+                  drawing conclusions.
+                </p>
+                {data.report.activations.map((a) => (
+                  <small key={a.variant}>
+                    {a.variant} · {count(a.activated)} activated out of {count(a.exposed)} exposed ·{" "}
+                    {count(a.waiting)} waiting · {count(a.expired)} expired
+                  </small>
+                ))}
+              </section>
+            )}
             <div className="wrap">
               {data.report.arms.map((a) => (
                 <div key={a.variant} className="card pad grow">
@@ -241,7 +285,7 @@ function Results({
               )}
               {error && <Alert>{error}</Alert>}
             </section>
-            {[data.experiment.primary, ...(data.experiment.guardrails ?? [])].map((metric, i) => (
+            {metricsFor(data.experiment).map((metric, i) => (
               <MetricReport key={metric.key} metric={metric} index={i} report={data.report} />
             ))}
           </>
@@ -308,7 +352,9 @@ export function Experiments({
                     </span>
                     <div>
                       <h3>{exp.id}</h3>
-                      <small>{f.key}</small>
+                      <small>
+                        {f.key} · {exp.inference === "bayesian" ? "Bayesian" : "Sequential"}
+                      </small>
                     </div>
                   </div>
                   <span className={`badge ${live?.enabled ? "Added" : ""}`}>

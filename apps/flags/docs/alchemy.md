@@ -21,3 +21,19 @@ The resource validates the configuration, reads the current version, skips ident
 Removing the resource forgets its management. It leaves live flags, pending approvals, releases and experiments intact. To disable a flag, publish an explicit change. This retention behavior applies to the release resource only. Destroying the separate infrastructure stack can delete the database.
 
 For an application-specific TypeScript stack, use `releaseProvider()` as the providers layer and `yield* release("Environment", origin, spec)` in the stack program. The resource accepts the same typed `ReleaseSpec` as the JSON entry point. Combine providers via `Layer.merge` if needed. The configured origin must match the target. The [local integration test](../scripts/test-alchemy.ts) runs the real Alchemy CLI against an isolated Worker with local state.
+
+## Versioned Studio metrics
+
+The [metrics stack](../alchemy.metrics.ts) manages Studio definitions independently of flag releases. Each [declaration](../examples/metrics.json) specifies an environment, a target revision starting at 1, and a people or SQL metric. Set `FLAGSTONE_ORIGIN` and supply `FLAGSTONE_TOKEN` for a Studio admin. The credential stays out of resource properties. The definition, including any SQL and literal filters, appears in state.
+
+Run these commands from the flag workspace after preparing a declaration file for the target environment.
+
+```sh
+export WAYSTONE_METRICS=./examples/metrics.json
+npm exec -- alchemy plan alchemy.metrics.ts --stage staging
+npm exec -- alchemy deploy alchemy.metrics.ts --stage staging
+```
+
+Supply one entry per environment and metric key. Reapplying the same revision and definition reuses the published metric. Change the revision to the next integer when editing the definition or pinning updated model versions. Conflicting content for a published revision or a gap in the revision sequence fails the apply. Earlier revisions, model pins and both generated reports remain available after updates or resource removal.
+
+Use `metricProvider()` in a custom Alchemy stack and declare a resource with `yield* metric("Listeners", origin, declaration)` from [src/alchemy.ts](../src/alchemy.ts). The outputs include the metric key, revision, definition digest, model pins and versioned member and count queries. Publish the metric before releasing an experiment that references it.

@@ -63,7 +63,7 @@ export class FlagstoneProvider implements Provider {
     const variable = key.startsWith(variablePrefix) ? key.slice(variablePrefix.length) : undefined
     const flag = variable === undefined ? key : this.#client.variableOwner(variable)
     if (!flag) throw new FlagNotFoundError()
-    const { decisions, version } = this.#client.local(input, { keys: [flag] })
+    const { decisions, version, development } = this.#client.local(input, { keys: [flag] })
     if (!Object.hasOwn(decisions, flag)) throw new FlagNotFoundError()
     const decision = decisions[flag]
     const reason =
@@ -77,6 +77,7 @@ export class FlagstoneProvider implements Provider {
     const flagMetadata = {
       version,
       flag,
+      ...(development ? { development: true, overridden: decision.reason === "override" } : {}),
       ...(decision.experiment ? { experiment: decision.experiment } : {}),
     }
     let value = decision.value
@@ -85,7 +86,12 @@ export class FlagstoneProvider implements Provider {
       value = (value as Record<string, JsonValue>)[variable]
     }
     if (typeof value !== type) throw new TypeMismatchError()
-    return { value: value as T, variant: decision.variant, reason, flagMetadata }
+    return {
+      value: value as T,
+      variant: decision.variant,
+      reason: decision.reason === "override" ? "STATIC" : reason,
+      flagMetadata,
+    }
   }
 
   resolveBooleanEvaluation(key: string, fallback: boolean, context: EvaluationContext) {

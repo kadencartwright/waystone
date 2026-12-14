@@ -15,8 +15,11 @@ export async function init(root, id) {
       "Supply an environment such as staging. Use 1–48 lowercase letters, digits or hyphens, starting with a letter.",
     )
   const bridgeKey = secret()
-  const projects = [{ id, key: secret(), adminKey: secret(), bridgeKey, requireSignedIdentity: true }]
-  const bridges = { [id]: { origin: placeholder, key: bridgeKey } }
+  const erasureKey = secret()
+  const projects = [
+    { id, key: secret(), adminKey: secret(), bridgeKey, erasureKey, requireSignedIdentity: true },
+  ]
+  const bridges = { [id]: { origin: placeholder, key: bridgeKey, erasureKey } }
   const files = [
     ["ingest", `ALCHEMY_STAGE=${id}\nBASIN_CATALOG_TOKEN=\nPROJECTS='${JSON.stringify(projects)}'\n`],
     [
@@ -56,7 +59,7 @@ export function check(ingest, flags) {
   )
     throw Error("Provide independent deployment credentials")
   for (const p of projects)
-    if ([p.key, p.adminKey, p.bridgeKey].some((k) => reserved.includes(k)))
+    if ([p.key, p.adminKey, p.bridgeKey, p.erasureKey].some((k) => reserved.includes(k)))
       throw Error("Never reuse deployment credentials as project keys")
   const bridges = parseBridges(flags.WAYSTONE_BRIDGES, reserved)
   if (
@@ -69,7 +72,7 @@ export function check(ingest, flags) {
     if (new URL(b.origin).hostname.endsWith(".invalid"))
       throw Error("Replace the ingestion origin placeholder")
     const p = projects.find((p) => p.id === id)
-    if (!p?.requireSignedIdentity || p.bridgeKey !== b.key)
+    if (!p?.requireSignedIdentity || p.bridgeKey !== b.key || p.erasureKey !== b.erasureKey)
       throw Error("Each bridge needs a matching signed-identity project ID and key")
   }
   if (projects.some((p) => p.bridgeKey && !bridges.has(p.id)))

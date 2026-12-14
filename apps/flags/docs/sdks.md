@@ -70,6 +70,33 @@ By default, layer construction performs no I/O. Call `yield* flags.refresh()` be
 
 `local` fails after 30 seconds without successful revalidation unless given a different `maxAgeMs`. The convenience methods `variable`, `variableValue` and `allVariables` use the private snapshot and return code defaults or an empty map when it expires. Use `variablesFor(yield* flags.local(context))` to pin related reads to the same assignment. Local reads generate no evaluation history. For evaluation analytics use the remote `evaluate` path and enable sampling for the environment.
 
+## Personal development overrides
+
+Use a dedicated server client to preview complete variants for one subject. No flag edit, approval or published release is needed. The same option works with the Effect layer, Promise client and server OpenFeature provider.
+
+```ts
+import { createClient } from "@waystone/server"
+
+const flags = createClient({
+  origin: "http://localhost:8787",
+  environment: "development",
+  key: process.env.DEVELOPMENT_SDK_KEY!,
+  developmentOverrides: {
+    subject: "dev-alice",
+    variants: { "checkout-offer": "month", "command-menu": "on" },
+  },
+})
+
+const alice = { id: "dev-alice" }
+const evaluation = await flags.evaluate(alice)
+const days = flags.variableValue(alice, "trial-days", 0)
+```
+
+- Only environments named `local`, `dev` or `development` accept these options. Keep them in trusted local configuration. Recreate the client to change or clear the selections.
+- Each refresh checks that every selected flag and variant exists. The subject matches an exact context ID. Other users, including members of the same group, retain normal assignment. Selected variants override targeting, disabled state and experiment allocation for that developer. Prerequisites and grouped variables see the selection.
+- `evaluate` uses the private snapshot and refreshes it on demand. Use `fresh: true` for immediate revalidation. Call `refresh()` before using only synchronous methods. A forced decision has reason `override`. OpenFeature exposes `flagMetadata.overridden`.
+- The entire client is read-only, including decisions that depend on an overridden flag. Evaluations have `development: true` and omit experiment IDs and units. `renderedFlags` returns an empty list. `expose` and `track` return false. Capture, identification and consent writes fail locally. A [read-only browser preview](delivery.md#local-development-previews) is available on loopback for the selected developer. Keep regular application traffic on a separate client.
+
 ## Experiments and measurements
 
 After actually serving an assigned experience, log one exposure for each unit, including control. Persist the returned unit and experiment ID with the assignment. The unit can be a group ID. Reuse both values on conversion, even after the flag changes.
@@ -253,7 +280,11 @@ await browser.capture({ event: "search_displayed", rendered: layout.rendered })
 
 `flag` returns an empty rendered list with `isDefaulted: true` for a missing key or a type mismatch. For multiple confirmed assignments use `browser.rendered(["one", "two"])`. Keep the returned objects in memory until capture. Copies lose the session association. A disabled collector, missing session or stale render returns `false` without submitting the event. HTTP errors throw `BrowserError`. Browser timing is assigned by the Worker.
 
-Call `browser.reset()` at logout and `browser.adopt(verifiedAccountId)` on account switches. The client discards stale assignments and pending refreshes, including changes signaled by the collector across tabs. `optOut()` stops SDK measurement and clears local collector data. `optIn()` enables collection. Call `start()` again after these changes to get a new session. Flag reads can still work with SDK measurement disabled. When using a standalone client without Waymark, pass `optOut: true` to begin with capture disabled and persist consent in your application. Server-side sampling is a separate environment policy.
+Call `browser.reset()` at logout and `browser.adopt(verifiedAccountId)` on account switches. The client discards stale assignments and pending refreshes, including changes signaled by the collector across tabs. `optOut()` stops SDK measurement and clears local collector data. `optIn()` enables collection. Call `start()` again after these changes to get a new session. Flag reads can still work with SDK measurement disabled. When using a standalone client without Waymark, pass `optOut: true` to begin with capture disabled and persist consent in your application. Read-only sessions and opted-out SDK reads skip optional evaluation history even with 100% sampling. A browser cannot increase the permissions granted by the server.
+
+For backend capture, call `await client.setConsent(verifiedAccountId, false)` from the application's verified consent handler. This also suppresses new measurements from existing browser credentials for that ID. The Effect service exposes the same operation. Use `client.evaluate(context, { allowEvents: false })` to suppress history for one remote read. Re-enable server measurement only after a verified opt-in. Apply the decision to each distinct ID in use. See [consent and erasure](../../../docs/privacy.md) for the boundaries.
+
+The browser adds `location.pathname` when `$pathname` is absent, without query or fragment. The Worker supplies `$host` from the scoped origin and `is_internal` from the trusted boolean `context.attributes.is_internal`. Set that attribute on your backend before minting a session. Classify internal traffic on the server for server-originated events too.
 
 ### Legacy observations
 

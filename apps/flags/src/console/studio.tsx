@@ -7,12 +7,14 @@ import { Alert, Heading, ResourceState, errorText } from "./ui"
 import { Dashboards, DashboardEditor, type BoardDraft } from "./studio-dashboards"
 import { QueryEditor, type QuerySeed } from "./studio-query"
 import { Warehouse } from "./studio-warehouse"
+import { Metrics } from "./studio-metrics"
 import "./studio.css"
 
 const tabs = [
   ["Dashboards", LayoutDashboard],
   ["Insights", ChartNoAxesCombined],
   ["Queries", SquareTerminal],
+  ["Metrics", ChartNoAxesCombined],
   ["Warehouse", Database],
 ] as const
 type Tab = (typeof tabs)[number][0]
@@ -125,6 +127,21 @@ export function Studio({
               />
             </div>
           ))}
+          {tab === "Metrics" && (
+            <Metrics
+              {...props}
+              draft={draft}
+              update={update}
+              notify={setNotice}
+              inspect={({ name, version }) => {
+                const query = catalog.queries.find((q) => q.name === name && q.version === version)
+                if (query) {
+                  setSeed({ query, values: {} })
+                  open("Queries")
+                }
+              }}
+            />
+          )}
           {tab === "Warehouse" && (
             <Warehouse
               {...props}

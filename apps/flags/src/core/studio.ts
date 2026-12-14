@@ -1,3 +1,13 @@
+export type LakeInfo = {
+  name: string
+  kind: string
+  everyMinutes: number
+  updatedAt?: number
+  rowsStaged?: number
+  status: "ready" | "pending" | "staging" | "verifying" | "failed" | "stale"
+}
+
+import type { MetricSpec, PublishedMetric } from "./metrics.js"
 import type { Insight } from "./insights.js"
 
 export type Cell = string | number | null
@@ -8,6 +18,8 @@ export type Values = Record<string, string | number | boolean>
 export type Chart = "table" | "line" | "bar" | "number"
 export type QuerySpec = {
   name: string
+  engine?: "basin"
+  membershipReport?: string
   title: string
   params: Params
   ttlSeconds: number
@@ -29,6 +41,9 @@ export type TableInfo = {
 }
 export type StudioCatalog = {
   admin: boolean
+  metrics: PublishedMetric[]
+  lake?: LakeInfo[]
+  lakeReports?: QuerySpec[]
   tables: TableInfo[]
   sources: { name: string; kind: string; everyMinutes: number; error?: string }[]
   queries: (QuerySpec & Versioned)[]
@@ -40,11 +55,13 @@ export type Result = {
   truncated: boolean
   cached: boolean
   stale?: boolean
+  projected?: number
   executedAt: number
   dataAt: number
   version?: number
 }
 export type StudioWrite =
+  | { op: "defineMetric"; metric: MetricSpec; expected: number }
   | { op: "import"; name: string; columns: Columns; rows: Row[] }
   | { op: "model"; name: string; sql: string; everyMinutes: number; expected: number }
   | { op: "save"; query: QuerySpec; expected: number }
@@ -52,6 +69,7 @@ export type StudioWrite =
 export type StudioAction =
   | StudioWrite
   | { op: "key" | "metric" | "revoke"; name: string; version: number }
+  | { op: "syncLake"; name: string; reset?: boolean }
   | { op: "refresh"; name: string }
   | { op: "preview"; query: QuerySpec; values: Values }
   | { op: "run"; name: string; version: number; values: Values; refresh?: boolean }

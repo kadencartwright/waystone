@@ -85,6 +85,27 @@ describe("Worker and D1", () => {
     ).toBe(415)
   })
 
+  it("enforces Draft 2020-12 in the Worker and private SDK without publishing invalid variants", async () => {
+    const config = structuredClone(sampleConfig)
+    const offer = config.flags[3]
+    offer.variables![3].schema = {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      $defs: { tone: { type: "string", pattern: "^(blue|green)$" } },
+      properties: { tone: { $ref: "#/$defs/tone" } },
+      unevaluatedProperties: false,
+    }
+    expect((await release("contracts", 0, config)).status).toBe(200)
+    const sdk = await client("contracts")
+    expect(await sdk.refresh()).toBe(1)
+    const value = offer.variants[1].value as Record<string, unknown>
+    value["badge-style"] = { tone: "bad" }
+    const rejection = await release("contracts", 1, config)
+    expect(rejection.status).toBe(400)
+    expect(await rejection.text()).toContain("checkout-offer.week.badge-style")
+    expect(await sdk.refresh()).toBe(1)
+    expect(sdk.variableValue(sampleContext, "badge-style", {})).toEqual({ tone: "blue" })
+  })
+
   it("publishes atomically, rejects concurrent edits and supports rollback as a new release", async () => {
     const changed = structuredClone(sampleConfig)
     changed.flags[0].enabled = false

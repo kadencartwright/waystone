@@ -218,6 +218,7 @@ export function Events({ session, config, update, admin, readOnly }: Props) {
     if (study) {
       bind({
         exposure: field("exposure"),
+        ...(field("activation") && { activation: field("activation") }),
         latenessMinutes: Number(field("late")),
         outcomes: Object.fromEntries(metricsFor(study).map((m) => [m.key, field("outcome-" + m.key)])),
       })
@@ -236,8 +237,10 @@ export function Events({ session, config, update, admin, readOnly }: Props) {
   const select = (label: string, name: string, value?: string, numeric = false) => (
     <label key={name}>
       {label}
-      <select name={name} defaultValue={value ?? ""} required>
-        <option value="">Choose a definition</option>
+      <select name={name} defaultValue={value ?? ""} required={name !== "activation"}>
+        <option value="">
+          {name === "activation" ? "Start the window at exposure" : "Choose a definition"}
+        </option>
         {Object.entries(events)
           .filter(([, r]) => !!r.valueProperty === numeric)
           .map(([k, r]) => (
@@ -318,6 +321,7 @@ export function Events({ session, config, update, admin, readOnly }: Props) {
               {s.measurement ? (
                 <>
                   <p>Exposure · {s.measurement.exposure}</p>
+                  {s.measurement.activation && <p>Activation · {s.measurement.activation}</p>}
                   {metricsFor(s).map((m) => (
                     <p key={m.key}>
                       {m.key} · {s.measurement!.outcomes[m.key]}
@@ -350,6 +354,12 @@ export function Events({ session, config, update, admin, readOnly }: Props) {
             {study ? (
               <>
                 {select("Exposure", "exposure", study.measurement?.exposure)}
+                {select("Activation (optional)", "activation", study.measurement?.activation)}
+                <small>
+                  With activation, only units activating within {study.windowHours} hours of exposure enter
+                  the report. Their outcome window then runs for {study.windowHours} hours. Choose a trigger
+                  unaffected by the variant.
+                </small>
                 {metricsFor(study).map((m) =>
                   select(m.key, "outcome-" + m.key, study.measurement?.outcomes[m.key], isNumeric(m)),
                 )}

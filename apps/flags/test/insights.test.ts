@@ -178,3 +178,25 @@ it("rejects invalid dimensions, impossible intervals and unsafe or unbounded inp
   ])
     expect(() => compileInsight({ ...trend, ...patch } as Insight)).toThrow()
 })
+
+it("handles Chicago spring and fall transitions and all-history funnel entry", () => {
+  const { run, db } = fixture()
+  const insert = db.prepare("INSERT INTO events VALUES(?,?,?,'{}')")
+  const times = [
+    "2026-10-31T04:59:59Z",
+    "2026-10-31T05:00:00Z",
+    "2026-11-02T05:59:59Z",
+    "2026-11-02T06:00:00Z",
+    "2026-03-08T06:00:00Z",
+    "2026-03-09T04:59:59Z",
+    "2026-03-09T05:00:00Z",
+  ]
+  for (const t of times) insert.run(t, "Open", Date.parse(t))
+  const local = { ...trend, timezone: "America/Chicago" as const }
+  expect(run(local).map((r) => r.value)).toEqual([1, 1, 1])
+  expect(run({ ...local, asOf: Date.parse("2026-03-09T10:00:00Z") }).map((r) => r.value)).toEqual([0, 2, 1])
+  expect(run({ ...local, days: 90 })).toHaveLength(90)
+  expect(
+    run({ ...local, kind: "funnel", allHistory: true, events: ["Open", "Done"] }).map((r) => r.value),
+  ).toEqual([7, 0])
+})

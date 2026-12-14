@@ -1,3 +1,4 @@
+import type { MetricRef } from "./metrics.js"
 import type { EventRule, Measurement } from "./measurement.js"
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 export type Context = {
@@ -31,7 +32,7 @@ export type Condition =
 export type Variable = {
   key: string
   type: "boolean" | "number" | "string" | "json"
-  schema?: Record<string, Json>
+  schema?: boolean | Record<string, Json>
 }
 export type Variant = { key: string; name?: string; weight: number; value: Json }
 export type Rule = {
@@ -44,7 +45,13 @@ export type Rule = {
   steps?: { at: string; rollout: number }[]
   ramp?: { start: string; end: string; from: number; to: number }
 }
-type MetricBase = { key: string; direction: "increase" | "decrease"; threshold: number }
+type MetricBase = {
+  key: string
+  direction: "increase" | "decrease"
+  threshold: number
+  /** Pin a catalog revision alongside its measured event binding. */
+  definition?: MetricRef
+}
 export type NumericMetric = MetricBase & {
   aggregation: "sum" | "average"
   /** Clamp each unit's aggregate to [min, max] before comparing means. Missing events contribute zero. */
@@ -60,6 +67,10 @@ export type Experiment = {
   control: string
   primary: Metric
   guardrails?: Metric[]
+  /** Descriptive metrics. Never used for sample planning or rollouts. */
+  secondary?: Metric[]
+  /** Defaults to sequential. Bayesian designs require binary outcomes. */
+  inference?: "sequential" | "bayesian"
   windowHours: number
   minPerArm: number
   layer?: { key: string; start: number; end: number }

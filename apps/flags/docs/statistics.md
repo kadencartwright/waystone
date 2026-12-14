@@ -1,10 +1,21 @@
 # Running an experiment with binary and numeric outcomes
 
-Choose one primary outcome, any safety metrics, an attribution window and a minimum mature sample per arm **before launch**. Use a fresh experiment ID for a changed design. Each randomized unit gets one vote. When randomizing by organization, record a conversion if any member meets the criterion. Large organizations carry the same weight as small ones.
+Choose one primary outcome, any safety metrics, an attribution window, the inference method and a minimum mature sample per arm **before launch**. Use a fresh experiment ID for a changed design. Each randomized unit gets one vote. When randomizing by organization, record a conversion if any member meets the criterion. Large organizations carry the same weight as small ones.
+
+## Choose the inference method
+
+Under **Experiment → Inference method**, choose one method before publishing. The stored design and the event mappings are immutable for a given experiment ID.
+
+- **Sequential** is the default and accepts binary and bounded numeric outcomes. Its simultaneous confidence intervals account for repeated looks.
+- **Bayesian** accepts binary outcomes. It reports conversion-rate credible intervals and the posterior chance of an improvement against control in the selected direction. Its probabilities are conditional on the declared model and observed data. They have no time-uniform frequentist coverage guarantee.
+
+Use `"inference": "bayesian"` in a flag's experiment to opt in programmatically. The default is `"sequential"`. Numeric metrics in a Bayesian design fail validation. The inference method never changes the randomization hash for a study in progress. To run a new design use a fresh ID and review its assignment impact.
 
 ## Choose a metric
 
 In **Experiments**, create an experiment and open its **Experiment** tab. Choose an aggregation for the primary metric and each guardrail. **Copy a metric…** copies an existing definition from an experiment in this environment's draft. The copy is independent. Check the direction and threshold when moving a metric between primary and guardrail roles. A changed definition on a published study requires a new experiment ID.
+
+Use `secondary` for descriptive metrics such as engagement or downloads. These appear beside the primary and guardrails, with their own intervals across arms for each metric. They never change the primary or guardrail intervals, sample-size plan, minimum count, decision or review eligibility. The shared metric shape includes a threshold field, which is ignored for secondary results. Use zero when authoring a new secondary metric in JSON. Use up to 17 distinct metric keys across the three roles.
 
 | Aggregation | One unit contributes | Typical use |
 | --- | --- | --- |
@@ -68,7 +79,17 @@ D1 checks eligibility and the attribution window at insertion. Each accepted num
 
 Recommendations never change rollout. Several arms may qualify. Each comparison is against the same control, so qualifying arms have no implied ranking.
 
-## Repeated looks and simultaneous coverage
+## Bayesian binary outcomes
+
+With independent Bernoulli units and independent uniform priors across arms, a cell with `x` conversions and `n` mature units has a [Beta(x + 1, n − x + 1) posterior](https://www.evanmiller.org/bayesian-ab-testing.html). The observed `rate` is still `x/n`. The `posteriorMean` is `(x+1)/(n+2)`. An unobserved arm shows the original empty bounds and no probabilities.
+
+For each challenger, `probabilityBetter` estimates the chance that its true conversion rate exceeds control's for an increase metric, or is below control's for a decrease metric. This is a pairwise comparison against control. It ignores the practical threshold and does not rank all variants. A high value can coexist with rejection when a statistically convincing gain falls short of the required business target.
+
+For the decision, each arm and decision metric receives an equal-tailed interval with tail mass `0.05 / (2 × arms × decision metrics)`. Subtract opposite endpoints to bound the treatment difference. This conservative rule reserves uncertainty for all primary and guardrail rates. Use the same signed target, minimum sample size and allocation checks as in sequential mode. A new posterior is computed on each look. Never interpret a series of Bayesian looks as a 5% false-positive guarantee.
+
+The [implementation](../src/core/posterior.ts) integrates the beta density in standardized coordinates using Gauss–Legendre quadrature. It checks the integrated mass against a second log-factorial calculation. The numerical approximation uses a fixed 40-standard-deviation cutoff in each direction and requires no random seed. [Tests](../test/bayesian.test.ts) compare closed-form probabilities and endpoints through billion-unit samples. No equivalence to an external provider's prior, stopping rule or statistical output has been established.
+
+## Sequential repeated looks and simultaneous coverage
 
 ### Binary conversions
 
@@ -118,7 +139,9 @@ const estimate = plan(experiment, variants, {
 
 `perArm` is a conservative target for **every** arm. `total` projects the traffic needed for the smallest arm to reach this count in expectation. Allow extra time for random imbalance, targeting and the attribution window. An assumed effect that fails to clear a gate, or a count beyond the supported integer range, returns `null`.
 
-For `C = arms × metrics` and requested power `1-β`, a one-sided [Hoeffding bound](https://ai.stanford.edu/~gwthomas/notes/concentration.html) limits adverse sampling error in every cell at a planned look to `s = sqrt(log(C/β)/(2n))` with probability at least `1-β`. For binary metrics, the uniform mixture likelihood divided by the maximum likelihood is at least `1/(n+1)` because a binomial point probability cannot exceed one. [Pinsker's inequality](https://pages.cs.wisc.edu/~kandasamy/courses/24fall-cs861/lectures/lec08_estimation_testing.pdf) then bounds each confidence radius by `r = sqrt(log((n+1)C/0.05)/(2n))`. For numeric metrics, use the normal mixture radius above and divide the expected clearance by the outcome range. The planner finds the smallest `n ≥ minPerArm` where `2(s+r)` is below the corresponding normalized clearance for every metric. This bounds power for the metric gates at a planned look conditional on adequate counts and valid allocation. It can substantially overestimate traffic.
+The plan considers only decision metrics. Bayesian binary designs use a conservative credible radius `sqrt(log(2C/0.05)/(2(n+1)))`. The [incomplete beta identity](https://dlmf.nist.gov/8.17#E5) expresses each posterior tail as a binomial tail with `n+1` trials. Applying Hoeffding's bound to each tail gives this radius about the observed rate. The 80% power setting concerns the chance of passing the decision gates under the assumed data-generating scenario.
+
+For `C = arms × decision metrics` and requested power `1-β`, a one-sided [Hoeffding bound](https://ai.stanford.edu/~gwthomas/notes/concentration.html) limits adverse sampling error in every cell at a planned look to `s = sqrt(log(C/β)/(2n))` with probability at least `1-β`. For binary metrics, the uniform mixture likelihood divided by the maximum likelihood is at least `1/(n+1)` because a binomial point probability cannot exceed one. [Pinsker's inequality](https://pages.cs.wisc.edu/~kandasamy/courses/24fall-cs861/lectures/lec08_estimation_testing.pdf) then bounds each confidence radius by `r = sqrt(log((n+1)C/0.05)/(2n))`. For numeric metrics, use the normal mixture radius above and divide the expected clearance by the outcome range. The planner finds the smallest `n ≥ minPerArm` where `2(s+r)` is below the corresponding normalized clearance for every metric. This bounds power for the metric gates at a planned look conditional on adequate counts and valid allocation. It can substantially overestimate traffic.
 
 ## Assumptions to check
 

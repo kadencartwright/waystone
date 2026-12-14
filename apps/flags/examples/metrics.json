@@ -1,0 +1,13 @@
+[
+  {
+    "environment": "staging",
+    "revision": 1,
+    "metric": {
+      "key": "weekly_active_listeners",
+      "title": "Weekly active listeners",
+      "kind": "people",
+      "rule": { "event": "listened", "source": "server" },
+      "windowHours": 168
+    }
+  }
+]

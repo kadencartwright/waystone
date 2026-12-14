@@ -109,6 +109,14 @@ function compare(native, experiment, pending, report) {
   }
   compareField({}, "total", report.total, expected.total)
   if (native.pending !== undefined) compareField({}, "pending", pending, native.pending)
+  if (report.activations) {
+    for (const actual of report.activations) {
+      const ref = expected.activations?.find((a) => a.variant === actual.variant)
+      check(ref, message)
+      for (const field of ["exposed", "activated", "waiting", "expired"])
+        compareField({ variant: actual.variant }, field, actual[field], ref[field])
+    }
+  }
   for (const arm of report.arms) {
     const ref = expected.arms.find((a) => a.variant === arm.variant)
     check(Array.isArray(ref?.metrics) && ref.metrics.length === arm.metrics.length, message)
@@ -144,7 +152,7 @@ export function reduceShadow({
   const flag = config.flags.find((f) => f.experiment?.id === experiment)
   check(flag?.experiment.measurement, "Choose an experiment with event measurement")
   const study = flag.experiment
-  const { exposure, outcomes } = bindings(study, config.events)
+  const { exposure, activation, outcomes } = bindings(study, config.events)
   const metrics = metricsFor(study)
   const assignment = variantProperty ?? "$feature/" + flag.key
   check(text(assignment), "Missing variant property")
@@ -168,9 +176,11 @@ export function reduceShadow({
   const ordered = scopedEvents(events, project, cutoff, diagnostics)
   const enrolled = new Map()
   const eligibleEvents = new Set([exposure.event, ...outcomes.map((r) => r.event)])
+  if (activation) eligibleEvents.add(activation.event)
   // Collect exposures first so input order cannot hide a second arm or a
   // same-millisecond outcome. Conflicted units are excluded in their entirety.
   const candidates = []
+  const triggers = []
   for (const row of ordered) {
     if (!eligibleEvents.has(row.event)) continue
     // Outcomes need integrated provenance too, but need not render a flag.
@@ -181,7 +191,8 @@ export function reduceShadow({
     const props = properties(row)
     const match = (rule) => matches(rule, row.event, props, row.source ?? "public")
     const seen = match(exposure)
-    if (!seen && !outcomes.some(match)) continue
+    const trigger = activation && match(activation)
+    if (!seen && !trigger && !outcomes.some(match)) continue
     const unit = flag.group
       ? verified
         ? props.$waystone_units?.[study.id]
@@ -192,6 +203,10 @@ export function reduceShadow({
       continue
     }
     const at = row.occurred_at_ms
+    if (trigger) {
+      triggers.push({ unit, at })
+      continue
+    }
     if (!seen) {
       candidates.push({ unit, row, props })
       continue
@@ -221,9 +236,18 @@ export function reduceShadow({
     else if (current.variant !== variant) current.conflict = true
     else diagnostics.repeatExposures++
   }
+  // Event-time reconstruction. A trigger received after its conversion can
+  // reveal a difference against the live, receipt-ordered attribution path.
+  for (const { unit, at } of triggers) {
+    const p = enrolled.get(unit)
+    if (!p || p.activated || at < p.at || at >= p.end) continue
+    p.activated = true
+    p.at = at
+    p.end = at + windowMs
+  }
   for (const { unit, row, props } of candidates) {
     const participant = enrolled.get(unit)
-    if (!participant) {
+    if (!participant || (activation && !participant.activated)) {
       diagnostics.unenrolledOutcomes++
       continue
     }
@@ -257,10 +281,27 @@ export function reduceShadow({
   )
   const contributions = []
   let pending = 0
+  const activations = flag.variants.map(({ key }) => ({
+    variant: key,
+    exposed: 0,
+    activated: 0,
+    expired: 0,
+    waiting: 0,
+  }))
   for (const p of enrolled.values()) {
     if (p.conflict) {
       diagnostics.conflictingUnits++
       continue
+    }
+    if (activation) {
+      const tally = activations.find((a) => a.variant === p.variant)
+      tally.exposed++
+      if (p.activated) tally.activated++
+      else if (p.end + lagMs > cutoff) tally.waiting++
+      else {
+        tally.expired++
+        continue
+      }
     }
     if (p.end + lagMs > cutoff) {
       pending++
@@ -276,6 +317,7 @@ export function reduceShadow({
     if (units) contributions.push({ variant: p.variant, metrics: values })
   }
   const report = analyze(study, flag.variants, [...totals.values()].flat())
+  if (activation) report.activations = activations
   return {
     mode: "historical-shadow",
     verified,

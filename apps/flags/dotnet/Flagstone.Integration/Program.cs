@@ -32,6 +32,11 @@ Check(release.Variable("missing", "none") is { IsDefaulted: true, Reason: "not-s
 Check(release.Variable("trial-days", "wrong") is { IsDefaulted: true, Reason: "type-mismatch" }, "type mismatch");
 Check(release.AllVariables().Count == 4, "all variables from one decision");
 Check(!await flags.ExposeAsync("checkout-offer", visitor, release.Decisions["checkout-offer"]), "skip non-experiment");
+Check(!await flags.SetConsentAsync(visitor.Id, false), "withdraw consent");
+var essential = await flags.EvaluateEssentialAsync(visitor, ["search-layout"]);
+Check(essential.Decisions["search-layout"].Variant == search.Variant, "essential flag read");
+Check(!await flags.ExposeAsync("search-layout", visitor, search), "no exposure after withdrawal");
+Check(await flags.SetConsentAsync(visitor.Id, true), "verified opt-in");
 Check(await flags.ExposeAsync("search-layout", visitor, search), "exposure");
 Check(!await flags.ExposeAsync("search-layout", visitor, search), "duplicate exposure");
 Check(await flags.TrackAsync(search.Experiment!, "task-completed", search.Unit!), "binary conversion");

@@ -29,7 +29,7 @@ export class FlagstoneConfigError extends Data.TaggedError("FlagstoneConfigError
 
 export class FlagstoneRequestError extends Data.TaggedError("FlagstoneRequestError")<{
   operation:
-    "refresh" | "evaluate" | "expose" | "track" | "browserSession" | "context" | "capture" | "identify"
+    "refresh" | "evaluate" | "expose" | "track" | "browserSession" | "setConsent" | "context" | "capture" | "identify"
   status?: number
   message: string
 }> {}
@@ -64,6 +64,8 @@ const localRead = <A>(run: () => A) =>
 
 function service(client: ReturnType<typeof createClient>) {
   return {
+    setConsent: (id: string, allowEvents: boolean) =>
+      request("setConsent", (signal) => client.setConsent(id, allowEvents, signal)),
     context: (context: Subject) => request("context", (signal) => client.context(context, signal)),
     capture: (context: Subject, event: ServerEvent) =>
       request("capture", (signal) => client.capture(context, event, signal)),

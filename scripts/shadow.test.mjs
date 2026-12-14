@@ -243,3 +243,39 @@ test("CLI accepts JSON and JSONL with explicit cutoff, emits aggregate results o
   assert(!failed.stderr.includes(secret))
   assert.equal(failed.stdout, "")
 })
+
+test("activation starts a new window and reconciles the same population and secondary conversions", () => {
+  const copy = structuredClone(design)
+  const study = copy.flags[0].experiment
+  study.inference = "bayesian"
+  study.secondary = [{ key: "share-opened", direction: "increase", threshold: 0 }]
+  study.measurement.activation = "visited"
+  copy.events.visited = { event: "Opened section", source: "browser" }
+  copy.events.final = { event: "Opened link", source: "browser" }
+  study.measurement.outcomes["share-opened"] = "final"
+  const events = [
+    shown("exposure", "one", "test"),
+    shown("other", "two", "control"),
+    outcome("before", "one", "failed", 2),
+    row("activate", "one", "Opened section", 5, {}),
+    row("again", "one", "Opened section", 6, {}),
+    row("late", "two", "Opened section", day, {}),
+    row("open", "one", "Opened link", 5, {}),
+    outcome("after", "one", "created", day + 4),
+    outcome("closed", "one", "failed", day + 5),
+  ]
+  const input = { design: copy, events, cutoff: cutoff + 5 }
+  const native = { ...run(input), experiment: study }
+  assert.equal(native.report.total, 1)
+  assert.equal(native.pending, 0)
+  assert.equal(native.report.activations[0].expired, 1)
+  assert.equal(native.report.activations[1].activated, 1)
+  assert.deepEqual(
+    native.report.arms[1].metrics.map((m) => m.conversions),
+    [1, 0, 1],
+  )
+  assert.equal(run({ ...input, native }).comparison.countsMatch, true)
+  assert.equal(run({ ...input, cutoff: cutoff + 4 }).pending, 1)
+  native.report.activations[0].expired = 0
+  assert.equal(run({ ...input, native }).comparison.countsMatch, false)
+})

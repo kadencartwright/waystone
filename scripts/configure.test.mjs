@@ -32,6 +32,9 @@ test("generates paired credentials, rejects short or mismatched keys, insecure o
   })
   assert.equal(check(ingest, registry(staging)), 1)
   for (const bad of [
+    { erasureKey: staging.key },
+    { erasureKey: flags.UNIT_SECRET },
+    { erasureKey: "x".repeat(44) },
     { key: "short" },
     { key: "a".repeat(44) },
     { key: flags.UNIT_SECRET },

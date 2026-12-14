@@ -1,4 +1,6 @@
 import type { Experiment, Metric, NumericMetric, Variant } from "./types.ts"
+import { gatesFor, metricsFor } from "./measurement.ts"
+import { posterior, probabilityBetter, type Posterior } from "./posterior.ts"
 import { validateMetric } from "./validation.ts"
 
 type BinaryCounts = { conversions: number }
@@ -11,6 +13,9 @@ type Estimate =
 
 export type MetricResult = Estimate & {
   metric: string
+  secondary?: boolean
+  posteriorMean?: number
+  probabilityBetter?: number
   lower: number
   upper: number
   delta: number | null
@@ -28,11 +33,13 @@ export type Arm = {
 }
 
 export type Report = {
+  inference: NonNullable<Experiment["inference"]>
   control: string
   total: number
   alpha: number
   srm: { pValue: number; mismatch: boolean }
   arms: Arm[]
+  activations?: { variant: string; exposed: number; activated: number; waiting: number; expired: number }[]
 }
 
 const alpha = 0.05
@@ -143,9 +150,14 @@ function estimate(metric: Metric, row: StatRow | undefined, error: number) {
 const point = (estimate: Estimate) => ("rate" in estimate ? estimate.rate : estimate.mean)
 
 function design(experiment: Experiment, variants: Variant[]) {
-  const metrics = [experiment.primary, ...(experiment.guardrails ?? [])]
+  const metrics = metricsFor(experiment)
+  const gates = gatesFor(experiment)
   const controlIndex = variants.findIndex((v) => v.key === experiment.control)
   for (const metric of metrics) validateMetric(metric)
+  if (experiment.inference !== undefined && !["sequential", "bayesian"].includes(experiment.inference))
+    throw Error("Unknown inference method")
+  if (experiment.inference === "bayesian" && metrics.some(numeric))
+    throw Error("Bayesian inference requires binary metrics")
   if (
     !Number.isSafeInteger(experiment.minPerArm) ||
     experiment.minPerArm < 1 ||
@@ -157,7 +169,7 @@ function design(experiment: Experiment, variants: Variant[]) {
     variants.reduce((s, v) => s + v.weight, 0) !== 10_000
   )
     throw new Error("Invalid experiment design")
-  return { metrics, controlIndex, cells: variants.length * metrics.length }
+  return { metrics, gates, controlIndex, cells: variants.length * gates.length }
 }
 
 function groupRows(rows: StatRow[], variants: Variant[], metrics: Metric[]) {
@@ -216,7 +228,8 @@ function decide(arm: Arm, controlN: number, minPerArm: number, mismatch: boolean
 
 /** Rows count unique units whose entire attribution window has elapsed. */
 export function analyze(experiment: Experiment, variants: Variant[], rows: StatRow[]): Report {
-  const { metrics, controlIndex, cells } = design(experiment, variants)
+  const inference = experiment.inference ?? "sequential"
+  const { metrics, gates, controlIndex, cells } = design(experiment, variants)
   const groups = groupRows(rows, variants, metrics)
   const counts = groups.map((g) => g.n)
   const total = counts.reduce((a, b) => a + b, 0)
@@ -232,7 +245,20 @@ export function analyze(experiment: Experiment, variants: Variant[], rows: StatR
   const mismatch = pValue <= mismatchLevel
 
   const estimates = groups.map((group) =>
-    group.cells.map((row, i) => estimate(metrics[i], row, alpha / cells)),
+    group.cells.map((row, i): { value: Estimate & { lower: number; upper: number }; model?: Posterior } => {
+      // Descriptive cells get separate intervals and never dilute decision evidence.
+      const error = i < gates.length ? alpha / cells : alpha / variants.length
+      const value = estimate(metrics[i], row, error)
+      if (inference === "bayesian" && group.n && "conversions" in value) {
+        const x = value.conversions
+        const model = posterior(x, group.n, logMixtureAtMLE([x, group.n - x], group.n))
+        return {
+          value: { ...value, lower: model.quantile(error / 2), upper: model.quantile(1 - error / 2) },
+          model,
+        }
+      }
+      return { value }
+    }),
   )
   const arms = variants.map(({ key }, index): Arm => {
     const isControl = index === controlIndex
@@ -244,12 +270,19 @@ export function analyze(experiment: Experiment, variants: Variant[], rows: StatR
       decision: isControl ? "control" : "collect",
       reasons: [],
       metrics: metrics.map(({ key }, i) => {
-        const estimate = estimates[index][i]
-        const base = estimates[controlIndex][i]
+        const { value: estimate, model } = estimates[index][i]
+        const { value: base, model: referenceModel } = estimates[controlIndex][i]
         const value = point(estimate)
         const reference = point(base)
         return {
           metric: key,
+          ...(i >= gates.length && { secondary: true }),
+          ...(model && { posteriorMean: model.mean }),
+          ...(model &&
+            referenceModel &&
+            !isControl && {
+              probabilityBetter: probabilityBetter(model, referenceModel, metrics[i].direction),
+            }),
           ...estimate,
           delta: value === null || reference === null ? null : value - reference,
           deltaLower: isControl ? 0 : estimate.lower - base.upper,
@@ -257,13 +290,13 @@ export function analyze(experiment: Experiment, variants: Variant[], rows: StatR
         }
       }),
     }
-    if (!isControl) decide(arm, counts[controlIndex], experiment.minPerArm, mismatch, metrics)
+    if (!isControl) decide(arm, counts[controlIndex], experiment.minPerArm, mismatch, gates)
     return arm
   })
-  return { control: experiment.control, total, alpha, srm: { pValue, mismatch }, arms }
+  return { inference, control: experiment.control, total, alpha, srm: { pValue, mismatch }, arms }
 }
 
-/** Conservative per-arm design bound for the sequential gates, conditional on
+/** Conservative per-arm design bound for the decision gates, conditional on
  * mature counts and valid allocation. Assume the same scenario for each challenger. */
 export function plan(
   experiment: Experiment,
@@ -272,7 +305,7 @@ export function plan(
   power = 0.8,
 ): { perArm: number; total: number; power: number } | null {
   if (!(power > 0 && power < 1) || !Number.isFinite(power)) throw new Error("Invalid power")
-  const { metrics, cells } = design(experiment, variants)
+  const { gates: metrics, cells } = design(experiment, variants)
   const margins = metrics.map((metric, i) => {
     const scenario = rates[metric.key]
     const { min, max } = bounds(metric)
@@ -289,7 +322,12 @@ export function plan(
   // Normalize each margin to its own range. The confidence radius depends on the outcome type.
   const enough = (n: number) => {
     const sampling = Math.sqrt(Math.log(cells / (1 - power)) / (2 * n))
-    const binary = Math.sqrt(Math.log(((n + 1) * cells) / alpha) / (2 * n))
+    // Beta(x+1,n-x+1) tails equal binomial tails with n+1 trials. Apply
+    // Hoeffding to each, reserving half of the cell budget per tail.
+    const binary =
+      experiment.inference === "bayesian"
+        ? Math.sqrt(Math.log((2 * cells) / alpha) / (2 * (n + 1)))
+        : Math.sqrt(Math.log(((n + 1) * cells) / alpha) / (2 * n))
     const bounded = numericRadius(n, alpha / cells)
     return margins.every((margin, i) => 2 * (sampling + (numeric(metrics[i]) ? bounded : binary)) < margin)
   }

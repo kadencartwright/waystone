@@ -3,12 +3,14 @@ import { validateCaptureRow } from "../../../../packages/protocol/validation.ts"
 import type { CaptureRow } from "../../../../packages/protocol/index.js"
 import type { CaptureResult, ProductEvent } from "../core/capture.js"
 import type { Context, Json } from "../core/types.js"
-import { matches, metricsFor, isNumeric, type EventRule } from "../core/measurement.js"
+import { activationKey, matches, metricsFor, isNumeric, type EventRule } from "../core/measurement.js"
 import { evaluate } from "../core/engine.js"
 import { admission, observation, subjectId, type Study } from "./facts.js"
 import { requireAdmin, type Actor } from "./governance.js"
 import { latest } from "./releases.js"
 import { dbCall, fault, mac, unitHash, validated, readBody, json, type Env } from "./common.js"
+import { parseBridges } from "../../../../packages/protocol/bridges.ts"
+import { prepareProfile } from "./audienceProjection.js"
 import { enrich, observeStatements } from "./audiences.js"
 
 type Input = Record<string, unknown>
@@ -79,6 +81,7 @@ function clean(row: CaptureRow, now: number) {
   if (Object.keys(normalized.set).length) row.properties.$set = normalized.set
   if (Object.keys(normalized.setOnce).length) row.properties.$set_once = normalized.setOnce
   if (normalized.unset.length) row.properties.$unset = normalized.unset
+  return normalized.anonymousId ?? normalized.alias
 }
 
 export const capture = (env: Env, name: string, context: Context, body: Input, keys?: string[]) =>
@@ -88,7 +91,7 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
     const { uuid, event, properties, rendered, timestamp } = yield* validated(() => parse(body, !!keys, now))
     const subject = subjectId(env, name, context.id)
     const row: CaptureRow = { uuid, event, properties, distinct_id: context.id, timestamp, source, subject }
-    yield* validated(() => clean(row, now))
+    const linkedId = yield* validated(() => clean(row, now))
     const digest = mac(env.UNIT_SECRET, [
       "capture-v1",
       name,
@@ -173,6 +176,14 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
       const unit = study.group ? context.groups?.[study.group]?.id : context.id
       if (!unit) continue
       if (study.group) groupUnits[study.experiment.id] = unitHash(env, name, study.experiment.id, unit)
+      if (route.metric === activationKey) {
+        credits.set(writes.length, {
+          list: receipt.credited,
+          label: study.experiment.id + "/" + activationKey,
+        })
+        writes.push(observation(env, name, study, unit, activationKey, evidence))
+        continue
+      }
       const metrics = metricsFor(study.experiment)
       const slot = metrics.findIndex((m) => m.key === route.metric)
       const value = rule.valueProperty ? properties[rule.valueProperty] : 1
@@ -192,7 +203,17 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
       credits.set(writes.length, { list: receipt.credited, label: study.experiment.id + "/" + route.metric })
       writes.push(observation(env, name, study, unit, slot, evidence, value as number, id as string))
     }
-    if (!keys)
+    // Never let a pending anonymous association change targeting. A standalone
+    // deployment can still apply a trusted account-only update immediately.
+    const pendingIdentity =
+      event === "$identify" &&
+      (properties.$anon_distinct_id !== undefined ||
+        properties.anon_distinct_id !== undefined ||
+        parseBridges(env.BRIDGES ?? "{}", [env.ADMIN_TOKEN, env.UNIT_SECRET]).has(name))
+    const pendingProfile = pendingIdentity
+      ? prepareProfile(env, name, context, { event, uuid, timestamp, properties })
+      : null
+    if (!keys && !pendingIdentity)
       writes.push(
         ...(yield* observeStatements(
           env,
@@ -234,15 +255,19 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
           JSON.stringify(receipt.warnings),
         ),
       db
-        .prepare("INSERT INTO exports(env,lane,payload) VALUES (?,'batch',?)")
-        .bind(name, JSON.stringify(row)),
+        .prepare(
+          "INSERT INTO exports(env,lane,payload,pending_profile,linked_subject) VALUES (?,'batch',?,?,?)",
+        )
+        .bind(name, JSON.stringify(row), pendingProfile, linkedId ? subjectId(env, name, linkedId) : null),
     ]
     const result = yield* Effect.tryPromise({
       try: () => db.batch([...journal, ...writes]),
       catch: (err) =>
-        String(err).includes("release changed")
-          ? fault(409, "Release changed during capture. Retry this event.")
-          : fault(503, "Capture transaction failed"),
+        String(err).includes("measurement disabled")
+          ? fault(403, "Measurement disabled for this identity")
+          : String(err).includes("release changed")
+            ? fault(409, "Release changed during capture. Retry this event.")
+            : fault(503, "Capture transaction failed"),
     }).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {

@@ -31,6 +31,8 @@ The optional `CancellationToken` propagates to HTTP calls. Non-success responses
 
 To build locally, run `dotnet pack dotnet/Flagstone.Server -c Release -o build/nuget` from `apps/flags`. Install in your backend with `dotnet add package Waystone.Server --source /absolute/path/to/waystone/apps/flags/build/nuget`.
 
+Use `await flags.EvaluateEssentialAsync(context, keys)` for reads without sampled evaluation history. Apply a verified withdrawal with `await flags.SetConsentAsync(context.Id, false)` to suppress measurement for this distinct ID across integrated sessions. The method returns the resulting consent state. See [consent and erasure](../../../docs/privacy.md).
+
 ## Product event collection
 
 The package uses the existing `Flagstone.Server` namespace and `FlagstoneClient` type. For an event-backed experiment, record a rendered event instead of calling the manual exposure API.

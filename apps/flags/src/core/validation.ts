@@ -171,9 +171,14 @@ export function validateMetric(m: unknown, path = "metric"): asserts m is Metric
     m,
     path,
     ["key", "direction", "threshold"],
-    numeric ? ["aggregation", "min", "max", "currency"] : ["aggregation"],
+    numeric ? ["aggregation", "min", "max", "currency", "definition"] : ["aggregation", "definition"],
   )
   key(m.key, path + ".key")
+  if (m.definition !== undefined) {
+    shape(m.definition, path + ".definition", ["key", "revision"])
+    key(m.definition.key, path + ".definition.key")
+    integer(m.definition.revision, path + ".definition.revision", 1, Number.MAX_SAFE_INTEGER)
+  }
   check(m.direction === "increase" || m.direction === "decrease", `${path} has an invalid metric direction`)
   let range = 1
   if (numeric) {
@@ -214,7 +219,7 @@ function experiment(
     x,
     path,
     ["id", "control", "primary", "windowHours", "minPerArm"],
-    ["guardrails", "layer", "measurement"],
+    ["guardrails", "secondary", "inference", "layer", "measurement"],
   )
   key(x.id, path + ".id")
   unique(ids, x.id, "experiment id")
@@ -226,15 +231,24 @@ function experiment(
   integer(x.windowHours, path + ".windowHours", 1, 2160)
   integer(x.minPerArm, path + ".minPerArm", 1, 1_000_000_000)
   if (x.guardrails !== undefined) array(x.guardrails, path + ".guardrails", 16)
+  if (x.secondary !== undefined) array(x.secondary, path + ".secondary", 16)
+  check(
+    x.inference === undefined || x.inference === "sequential" || x.inference === "bayesian",
+    path + " has an unknown inference method",
+  )
   const metrics = new Set<string>()
-  for (const m of [x.primary, ...(x.guardrails ?? [])]) {
+  for (const m of [x.primary, ...(x.guardrails ?? []), ...(x.secondary ?? [])]) {
     validateMetric(m, path + ".metric")
+    check(x.inference !== "bayesian" || !isNumeric(m), "Bayesian inference requires binary metrics")
     unique(metrics, m.key, "metric key")
   }
+  // Keep outcome bit indexes and D1's worst-case bind count bounded.
+  check(metrics.size <= 17, "An experiment supports up to 17 metrics in total")
   if (x.measurement !== undefined) {
     const w = x.measurement
-    shape(w, path + ".measurement", ["exposure", "outcomes"], ["latenessMinutes"])
+    shape(w, path + ".measurement", ["exposure", "outcomes"], ["activation", "latenessMinutes"])
     key(w.exposure, path + ".measurement.exposure")
+    if (w.activation !== undefined) key(w.activation, path + ".measurement.activation")
     shape(w.outcomes, path + ".measurement.outcomes", [...metrics])
     for (const ref of Object.values(w.outcomes)) key(ref, path + ".measurement.outcomes")
     if (w.latenessMinutes !== undefined)
@@ -447,11 +461,22 @@ export function validateConfig(input: unknown): Config {
         !catalog[ref].valueProperty && !catalog[ref].idProperty,
         "Exposure rules cannot declare numeric properties",
       )
+      const activation = e.measurement.activation
+      if (activation) {
+        check(Object.hasOwn(catalog, activation), "Missing activation definition " + activation)
+        const rule = catalog[activation]
+        check(!rule.valueProperty && !rule.idProperty, "Activation rules cannot declare numeric properties")
+        check(rule.event !== catalog[ref].event, "Exposure and activation need distinct event names")
+      }
       for (const m of metricsFor(e)) {
         const id = e.measurement.outcomes[m.key]
         check(Object.hasOwn(catalog, id), "Missing outcome definition " + id)
         const rule = catalog[id]
         check(rule.event !== catalog[ref].event, "Exposure and outcome need distinct event names")
+        check(
+          !activation || rule.event !== catalog[activation].event,
+          "Activation and outcome need distinct event names",
+        )
         check(
           isNumeric(m) ? !!rule.valueProperty : !rule.valueProperty && !rule.idProperty,
           "Only numeric outcomes require a value property and support a business ID",

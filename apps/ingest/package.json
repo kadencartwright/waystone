@@ -18,6 +18,7 @@
     "dev": "tsx scripts/dev.ts"
   },
   "dependencies": {
+    "@noble/hashes": "2.5.0",
     "effect": "4.2.1"
   },
   "devDependencies": {

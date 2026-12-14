@@ -4,7 +4,7 @@ Run `npm run dev` in the repository root, open the URL it prints and sign in to 
 
 ## From a question to a release
 
-1. Open **Queries** and run the SQL below. Declare `event_name` as text and set it to `Recap Completed`. The demo returns four synthetic people. Save the query with a short cache lifetime.
+1. Open **Queries** and run the SQL below. Declare `event_name` as text and set it to `Year in Review Completed`. The demo returns four synthetic people. Save the query with a short cache lifetime.
 2. Choose **Freeze audience**, give it an unused key and use the returned version in flag targeting. Waystone reruns the saved query with the current inputs. A complete result with a `user_id` column and up to 1,000 rows can become a static audience. Stale or truncated results cannot. Later data changes leave that membership intact.
 3. In **Insights**, create a people trend for the same event on `events`. Save it, then choose **Use in experiment**. In **Event catalog**, map the new versioned rule to an outcome in a draft experiment and review the design before publishing. Only unfiltered single-event people trends without a breakdown map to binary outcomes. The experiment defines its own exposure, attribution and maturity windows.
 4. Add the saved trend to a dashboard. Share its link with an authenticated teammate. The tile keeps its query revision, parameters and chart type. Saving a newer query leaves the existing dashboard and application endpoint on their prior revision.
@@ -16,13 +16,22 @@ WHERE event = :event_name AND user_id IS NOT NULL
 ORDER BY user_id
 ```
 
+## Shared metrics
+
+Open **Studio → Metrics**. Define the people who performed an event during a rolling window and optionally filter by event source and typed property values. Alternatively, use a SQL query returning `user_id`, including a join to a local model or a registered [Iceberg membership query](iceberg.md). Publishing atomically creates two immutable query revisions. **Count** opens the number of distinct people and **Members** opens the deduplicated IDs. Each has a dashboard tile and an independently scoped endpoint. Members can feed a frozen audience.
+
+The [server SDK](../apps/flags/src/core/metrics.ts) exposes `metricQueries({key, revision})` and `metricBinding(metric)`. In Studio choose a mapped binary draft experiment and **Pin as primary**. For an event metric the draft records the exact event rule and metric revision. Release validation rechecks the source, filters and window. A report looks back from query time. The experiment measures forward from exposure or activation. SQL membership defines eligibility and exploratory reports. Only verified capture events drive prospective experiment credit. See [Alchemy declarations](../apps/flags/docs/alchemy.md#versioned-studio-metrics).
+
 ## Data and freshness
 
 - The flags Worker projects its SDK captures into `events` and accepted release, exposure and outcome records into `experiment_facts`. Join event references on both source and UUID. A later [identity refresh](sources.md) can change current people counts. The D1 experiment report remains authoritative for attribution.
 - **Warehouse** shows schemas, refresh status and model SQL. Import a JSON array with typed columns or configure [scheduled exports and Basin readers](sources.md). Direct collector traffic requires a lake source. A manual import replaces a table atomically. A schema change requires a new name.
 - A model materializes a read-only query when saved. It refreshes every 5–1,440 minutes. Each definition pins the upstream model revisions it uses. Older revisions continue refreshing for existing consumers. A failed refresh keeps the last successful rows and marks dependent results stale. After recovery refresh the source and then its dependent models in order.
-- Snapshots and models have a 10,000-row and 40-column limit. Import requests can be at most 3 MiB. The built-in event and fact streams retain 90 days. Schedule, retention and capacity considerations are in the [deployment guide](deploy.md).
-- SQL uses one SQLite `SELECT` or `WITH` statement without semicolons or comments. Bind up to 16 named parameters of type `text`, `number` or `boolean`. Give calculated columns explicit aliases. Reports return up to 1,000 rows and 64 columns. A result above 512 KiB fails. The optional cache lifetime is 0–86,400 seconds. A refresh of a directly referenced table or model invalidates its cached results.
+- Local SQLite snapshots and models have a 10,000-row and 40-column limit. Import requests can be at most 3 MiB. The built-in event and fact streams retain 90 days. Schedule, retention and capacity considerations are in the [deployment guide](deploy.md).
+- Local SQL uses one SQLite `SELECT` or `WITH` statement without semicolons or comments. Bind up to 16 named parameters of type `text`, `number` or `boolean`. Give calculated columns explicit aliases. Reports return up to 1,000 rows and 64 columns. A result above 512 KiB fails. The optional cache lifetime is 0–86,400 seconds. A refresh of a directly referenced table or model invalidates its cached results.
+
+- A projection checkpoint records which queue rows reached Studio. A pending capture or a changed model input marks affected results stale. Manual refresh returns HTTP 409 when its batch budget runs out with rows remaining. Drain again before publishing a dependent audience. Rebuild Studio audiences created before the proof migration when using them for a new release.
+- Visual reports accept UTC or America/Chicago dates. Funnels can read all retained history for the selected source. A reporting window cannot restore expired local events.
 
 ## Access and API
 

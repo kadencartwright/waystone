@@ -10,7 +10,7 @@ import {
   Users,
 } from "lucide-react"
 import { validateConfig } from "../core/engine.js"
-import { metricsFor } from "../core/measurement.js"
+import { gatesFor } from "../core/measurement.js"
 import type { Config, Experiment, Metric } from "../core/types.js"
 import { request, useResource, type Session } from "./api"
 import { Alert, Heading, Modal, ResourceState, count, errorText, percent } from "./ui"
@@ -230,7 +230,7 @@ function Traffic({
   calculate: (rates: Rates) => void
 }) {
   const [edited, setEdited] = useState(false)
-  const metrics = metricsFor(study)
+  const metrics = gatesFor(study)
   const { baselines, plan } = report
   useEffect(() => setEdited(false), [report])
   return (

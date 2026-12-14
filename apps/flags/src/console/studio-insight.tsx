@@ -25,7 +25,15 @@ export function InsightBuilder({
   function switchType(next: Insight["kind"]) {
     if (next === kind) return
     const { days, breakdown, filters, source, asOf } = insight
-    const base = { days, breakdown, filters, source, asOf, events: [events[0], events[1] ?? ""] }
+    const base = {
+      timezone: insight.timezone,
+      days,
+      breakdown,
+      filters,
+      source,
+      asOf,
+      events: [events[0], events[1] ?? ""],
+    }
     if (next === "trend") change({ ...newTrend(), ...base, events: [events[0]] })
     if (next === "funnel") change({ ...base, kind: "funnel", windowHours: 24 })
     if (next === "retention") change({ ...base, kind: "retention", interval: "day" })
@@ -115,12 +123,35 @@ export function InsightBuilder({
           </label>
         )}
         <label>
+          Time zone
+          <select
+            value={insight.timezone ?? "UTC"}
+            onChange={(e) => update({ timezone: e.target.value as Insight["timezone"] })}
+          >
+            <option value="UTC">UTC</option>
+            <option value="America/Chicago">America/Chicago</option>
+          </select>
+        </label>
+        {kind === "funnel" && (
+          <label>
+            History
+            <select
+              value={insight.allHistory ? "all" : "days"}
+              onChange={(e) => update({ allHistory: e.target.value === "all" })}
+            >
+              <option value="days">Recent days</option>
+              <option value="all">All available history</option>
+            </select>
+          </label>
+        )}
+        <label>
           Lookback in days
           <input
             type="number"
             min={1}
             max={90}
             required
+            disabled={!!insight.allHistory}
             value={insight.days || ""}
             onChange={(e) => update({ days: Number(e.target.value) })}
           />

@@ -359,6 +359,27 @@ export function QueryEditor({
           </button>
         </div>
       </div>
+      {!visual && !!catalog.lakeReports?.length && (
+        <div className="inline studio-wrap">
+          <strong>Iceberg reports</strong>
+          {catalog.lakeReports.map((spec) => (
+            <button
+              key={spec.name}
+              disabled={busy}
+              onClick={() => {
+                if (edited && !window.confirm("Discard query edits?")) return
+                const latest = catalog.queries
+                  .filter((q) => q.name === spec.name)
+                  .sort((a, b) => b.version - a.version)[0]
+                load(latest)
+                change(spec)
+              }}
+            >
+              {spec.name}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="studio-workbench">
         <form
           ref={form}
@@ -450,8 +471,11 @@ export function QueryEditor({
                   />
                 </label>
                 <small>
-                  Use one SQLite SELECT or WITH statement. Type <code>:name</code> to bind a parameter. For
-                  charts, return label and value with an optional series column.
+                  {query.engine === "basin"
+                    ? "This Iceberg report uses operator-approved Basin SQL."
+                    : "Use one SQLite SELECT or WITH statement."}{" "}
+                  Type <code>:name</code> to bind a parameter. For charts, return label and value with an
+                  optional series column.
                 </small>
                 <details className="studio-schema">
                   <summary>

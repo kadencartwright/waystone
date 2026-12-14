@@ -41,11 +41,34 @@ unsubscribe()
 flags.close()
 ```
 
-The server issues an AES-GCM encrypted credential bound to an environment, exact application origin, context, permitted flag keys and an expiration time. Only enabled flags that match a rule and allow browser access can return assignments. Browser clients never receive the SDK key, full flag definitions, rule names, context or randomization ID. A scope can cover up to 100 keys and 8 KiB of session data. The default lifetime is 15 minutes, with a one-hour maximum. The browser keeps credentials and decisions in memory. `refresh()` obtains a new credential near expiry. Failed refreshes can leave the last good values available until expiry. Reading missing values returns the supplied code default. The default client performs no background polling.
+The server issues an AES-GCM encrypted credential bound to an environment, exact application origin, context, permitted flag keys and an expiration time. Ordinary sessions receive only enabled flags that match a rule and allow browser access. Browser clients never receive the SDK key, full flag definitions, rule names, context or randomization ID. A scope can cover up to 100 keys and 8 KiB of session data. The default lifetime is 15 minutes, with a one-hour maximum. The browser keeps credentials and decisions in memory. `refresh()` obtains a new credential near expiry. Failed refreshes can leave the last good values available until expiry. Reading missing values returns the supplied code default. The default client performs no background polling.
 
 The session credential is a bearer token. Anyone who obtains it could replay requests through a non-browser client. Origin checks isolate browser applications. Enforce authorization in your backend. Use short lifetimes for sensitive changes. Disabling browser access takes effect on the next successful evaluation. Browsers cannot erase previously delivered values. Only HTTP loopback origins are accepted for local testing.
 
 The server grants read-only sessions by default. With `allowEvents: true`, a browser may call `flags.expose(key, assignment)` and `flags.track(key, assignment, metric, { value, eventId })` for its own current assignment. Omit the last argument for binary events. Keep the assignment returned at delivery time. The Worker recomputes the assignment, obtains the subject from the sealed session and applies normal deduplication. Use the server SDK for trusted outcomes such as purchases, for delayed conversions and for attribution after a test ends. Client event submission relies on the visitor to report truthful outcomes.
+
+### Local development previews
+
+A [dedicated development client](sdks.md#personal-development-overrides) can issue a read-only preview for its configured developer. Create the client in trusted backend code and pass the context from the signed-in application session. Pick the origin, flags and variants on the server.
+
+```ts
+const preview = createClient({
+  origin: "http://localhost:8787",
+  environment: "development",
+  key: process.env.DEVELOPMENT_SDK_KEY!,
+  developmentOverrides: { subject: "dev-alice", variants: { "checkout-offer": "month" } },
+})
+
+const grant = await preview.browserSession(verifiedContext, {
+  origin: "http://localhost:5173",
+  keys: ["checkout-offer"],
+  ttlSeconds: 300,
+})
+```
+
+Return the complete grant from your authenticated session endpoint. The browser SDK and web OpenFeature provider use the ordinary session factory with the same development environment. A preview is limited to `local`, `dev` or `development` and an exact loopback application origin. Every overridden flag must have browser access and appear in the grant. The Worker verifies those constraints when minting the token and on each read. Removing a selected variant or its browser visibility invalidates the preview on the next read.
+
+The preview can select a disabled or zero-weight variant for the exact subject. It leaves published policy and other users unchanged. Check `flags.snapshot()?.development` and `flags.decision(key)?.overridden` to label previews. These sessions omit experiment IDs and produce no rendered evidence, captures, measurements or evaluation history. Use a fresh ordinary client and credential to resume normal traffic. Independent application telemetry must be configured separately.
 
 ### OpenFeature
 

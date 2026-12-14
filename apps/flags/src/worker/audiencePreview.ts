@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect"
 import { evaluate } from "../core/engine.js"
 import { compareReleases } from "../core/impact.js"
-import { bindings, matches, metricsFor, type EventRule } from "../core/measurement.js"
+import { bindings, gatesFor, matches, metricsFor, type EventRule } from "../core/measurement.js"
 import { plan } from "../core/stats.js"
 import type { Config, Experiment, Json } from "../core/types.js"
 import { dbCall, fault, json, mac, validated, type Env } from "./common.js"
@@ -49,6 +49,7 @@ async function historical(
   const observationDays = (until - (now - SAMPLE_TTL)) / DAY
   if (
     !rules ||
+    rules.activation ||
     !subjects.length ||
     observationDays <= 0 ||
     [rules.exposure, ...rules.outcomes].some(unsupported)
@@ -179,7 +180,7 @@ export const preview = (
     const target = yield* validated(() => {
       const rates = body.rates as Record<string, { control?: number; treatment: number }>
       const scenario = Object.fromEntries(
-        metricsFor(study).map((metric) => {
+        gatesFor(study).map((metric) => {
           const value = rates?.[metric.key]
           const control = value?.control === undefined ? baselines?.means[metric.key] : value.control
           if (control === undefined || !value) throw Error("Supply assumptions for " + metric.key)

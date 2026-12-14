@@ -1,39 +1,39 @@
+import { compileSchema as compile, draft2020, type Keyword } from "json-schema-library"
+import * as format from "@hyperjump/json-schema-formats"
+import { remotes } from "json-schema-library/remotes"
 import { RE2JS } from "re2js"
 import type { Json } from "./types.ts"
 
-// JSON Schema assertions supported by the Worker, local SDK and console. Reject unknown
-// keywords rather than silently accepting a contract the Worker cannot enforce.
+// These are bundled documents. Neither schema compilation nor validation uses a network resolver.
+const metas = remotes.filter((doc) => doc.$id?.startsWith("https://json-schema.org/draft/2020-12/"))
+const meta = compile({ $ref: draft2020.$schema }, { remotes: metas, formatAssertion: false })
+const keywords = new Set(metas.flatMap((doc) => Object.keys(doc.properties ?? {})))
+for (const obsolete of ["$recursiveRef", "$recursiveAnchor", "dependencies"]) keywords.delete(obsolete)
+const assertions: Record<string, (input: string) => boolean> = {
+  date: format.isDate,
+  time: format.isTime,
+  "date-time": format.isDateTime,
+  duration: format.isDuration,
+  email: format.isEmail,
+  "idn-email": format.isIdnEmail,
+  hostname: format.isHostname,
+  "idn-hostname": format.isIdn,
+  ipv4: format.isIPv4,
+  ipv6: format.isIPv6,
+  uri: format.isUri,
+  "uri-reference": format.isUriReference,
+  iri: format.isIri,
+  "iri-reference": format.isIriReference,
+  "uri-template": format.isUriTemplate,
+  uuid: format.isUuid,
+  "json-pointer": format.isJsonPointer,
+  "relative-json-pointer": format.isRelativeJsonPointer,
+  regex: format.isRegex,
+}
+const escapeToken = (name: string) => name.replaceAll("~", "~0").replaceAll("/", "~1")
+
 type Obj = Record<string, unknown>
-type Check = (value: unknown, path: string) => string | undefined
 const isObject = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v)
-const options = new Set([
-  "type",
-  "title",
-  "description",
-  "enum",
-  "const",
-  "pattern",
-  "minimum",
-  "maximum",
-  "exclusiveMinimum",
-  "exclusiveMaximum",
-  "minLength",
-  "maxLength",
-  "minItems",
-  "maxItems",
-  "items",
-  "uniqueItems",
-  "required",
-  "properties",
-  "additionalProperties",
-  "minProperties",
-  "maxProperties",
-  "anyOf",
-  "oneOf",
-  "allOf",
-  "not",
-])
-const types = ["string", "number", "integer", "boolean", "object", "array", "null"]
 const canonical = (v: unknown) =>
   JSON.stringify(v, (_, x) =>
     isObject(x)
@@ -44,131 +44,237 @@ const canonical = (v: unknown) =>
         )
       : x,
   )
-const unique = (a: unknown[]) => new Set(a.map(canonical)).size === a.length
 function ensure(ok: unknown, msg: string): asserts ok {
   if (!ok) throw new Error(msg)
 }
 
-export function compileSchema(schema: unknown, label: string) {
-  let nodes = 0,
-    work = 0
-  function compile(raw: unknown, path: string, depth: number): Check {
-    ensure(++nodes <= 256 && depth <= 12, label + " schema exceeds 256 nodes or 12 levels")
-    if (typeof raw === "boolean" && depth > 0) return (_v, p) => (raw ? undefined : p + " is forbidden")
-    ensure(isObject(raw), path + " must be a schema object")
-    const s = raw
-    for (const [k, v] of Object.entries(s)) {
-      ensure(options.has(k), path + " unsupported keyword " + k)
-      if (["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"].includes(k))
-        ensure(Number.isFinite(v), path + "." + k + " must be a number")
-      if (/^(min|max)(Length|Items|Properties)$/.test(k))
-        ensure(
-          typeof v === "number" && Number.isSafeInteger(v) && v >= 0,
-          path + "." + k + " must be a nonnegative integer",
-        )
-      if (["title", "description"].includes(k))
-        ensure(typeof v === "string", path + "." + k + " must be text")
-    }
-    const sub = (raw: unknown, key: string) => compile(raw, path + "." + key, depth + 1)
-    const kind = s.type === undefined ? undefined : Array.isArray(s.type) ? s.type : [s.type]
-    if (kind)
-      ensure(kind.length && kind.every((t) => types.includes(t)) && unique(kind), path + " invalid type")
-    let allowed: Set<string> | undefined
-    if (s.enum !== undefined) {
-      ensure(
-        Array.isArray(s.enum) && s.enum.length > 0 && unique(s.enum),
-        path + " enum must contain distinct values",
-      )
-      allowed = new Set(s.enum.map(canonical))
-    }
-    let regex: RE2JS | undefined
-    if (s.pattern !== undefined) {
-      ensure(
-        typeof s.pattern === "string" && s.pattern.length <= 512,
-        path + " pattern must be text up to 512 characters",
-      )
-      try {
-        regex = RE2JS.compile(s.pattern)
-      } catch {
-        throw new Error(path + " invalid RE2 pattern")
-      }
-    }
-    const props = new Map<string, Check>()
-    if (s.properties !== undefined) {
-      ensure(isObject(s.properties), path + " properties must be a map")
-      for (const [k, v] of Object.entries(s.properties)) props.set(k, sub(v, "properties." + k))
-    }
-    const required = s.required === undefined ? [] : s.required
+const single = new Set([
+  "items",
+  "contains",
+  "additionalProperties",
+  "propertyNames",
+  "unevaluatedItems",
+  "unevaluatedProperties",
+  "contentSchema",
+  "not",
+  "if",
+  "then",
+  "else",
+])
+const many = new Set(["prefixItems", "allOf", "anyOf", "oneOf"])
+const maps = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"])
+const sameInstance = new Set(["not", "allOf", "anyOf", "oneOf", "if", "then", "else", "dependentSchemas"])
+
+// Walk schema positions only. Data in const, examples and enum can contain arbitrary keys.
+// Check every reference, even in unused branches, and reject recursive paths that consume no data.
+function inspect(schema: unknown, label: string) {
+  const graph = new Map<string, string[]>()
+  const anchors = new Map<string, string>()
+  const patterns = new Map<string, RE2JS>()
+  function pattern(source: unknown) {
     ensure(
-      Array.isArray(required) && required.every((k) => typeof k === "string") && unique(required),
-      path + " required must list unique property names",
+      typeof source === "string" && source.length <= 512,
+      label + " pattern must be text up to 512 characters",
     )
-    if (s.uniqueItems !== undefined)
-      ensure(typeof s.uniqueItems === "boolean", path + " uniqueItems must be boolean")
-    const extra =
-      s.additionalProperties === undefined ? undefined : sub(s.additionalProperties, "additionalProperties")
-    const item = s.items === undefined ? undefined : sub(s.items, "items")
-    const not = s.not === undefined ? undefined : sub(s.not, "not")
-    const logic = ["allOf", "anyOf", "oneOf"].flatMap((k) => {
-      const arr = s[k]
-      if (arr === undefined) return []
-      ensure(Array.isArray(arr) && arr.length, path + "." + k + " must be a nonempty array")
-      return [{ k, branches: arr.map((b, i) => sub(b, k + "." + i)) }]
-    })
-    return (value, p) => {
-      if (++work > 200000) throw new Error(label + " schema validation budget exceeded")
-      const actual = value === null ? "null" : Array.isArray(value) ? "array" : typeof value
-      if (kind && !kind.includes(actual) && !(Number.isInteger(value) && kind.includes("integer")))
-        return p + " expected " + kind.join(" or ")
-      if (allowed && !allowed.has(canonical(value))) return p + " must match enum"
-      if (Object.hasOwn(s, "const") && canonical(value) !== canonical(s.const)) return p + " must match const"
-      if (typeof value === "number") {
-        if (
-          value < (s.minimum as number) ||
-          value > (s.maximum as number) ||
-          value <= (s.exclusiveMinimum as number) ||
-          value >= (s.exclusiveMaximum as number)
-        )
-          return p + " outside schema range"
-      }
-      if (typeof value === "string") {
-        const n = [...value].length
-        if (n < (s.minLength as number) || n > (s.maxLength as number)) return p + " outside schema length"
-        if (regex && !regex.test(value)) return p + " does not match pattern"
-      }
-      if (Array.isArray(value)) {
-        if (value.length < (s.minItems as number) || value.length > (s.maxItems as number))
-          return p + " invalid item count"
-        if (s.uniqueItems && !unique(value)) return p + " requires unique items"
-        if (item)
-          for (const [i, v] of value.entries()) {
-            const message = item(v, p + "[" + i + "]")
-            if (message) return message
-          }
-      }
-      if (isObject(value)) {
-        const n = Object.keys(value).length
-        if (n < (s.minProperties as number) || n > (s.maxProperties as number))
-          return p + " invalid property count"
-        for (const k of required) if (!Object.hasOwn(value, k)) return p + " requires " + k
-        for (const [k, v] of Object.entries(value)) {
-          const message = (props.get(k) ?? extra)?.(v, p + "." + k)
-          if (message) return message
-        }
-      }
-      if (not && !not(value, p)) return p + " matched an excluded schema"
-      for (const { k, branches } of logic) {
-        const matches = branches.filter((check) => !check(value, p)).length
-        if (k === "allOf" ? matches !== branches.length : k === "anyOf" ? matches === 0 : matches !== 1)
-          return p + " does not satisfy " + k
+    if (!patterns.has(source)) {
+      try {
+        patterns.set(source, RE2JS.compile(source))
+      } catch {
+        throw new Error(label + " invalid RE2 pattern")
       }
     }
   }
-  const check = compile(schema, label, 0)
+  function walk(node: unknown, path: string, depth: number) {
+    ensure(graph.size < 256 && depth <= 12, label + " schema exceeds 256 nodes or 12 levels")
+    const edges: string[] = []
+    graph.set(path, edges)
+    if (typeof node === "boolean") return
+    const location = label + path
+    ensure(isObject(node), location + " must be a schema object or boolean")
+    for (const [key, value] of Object.entries(node)) {
+      ensure(keywords.has(key), location + " unsupported keyword " + key)
+      if (key === "$schema") ensure(value === draft2020.$schema, location + " requires Draft 2020-12")
+      if (key === "$id")
+        ensure(
+          depth === 0 && typeof value === "string" && format.isUriReference(value),
+          location + " requires a valid root identifier",
+        )
+      if (key === "$ref" || key === "$dynamicRef") {
+        ensure(typeof value === "string" && value.startsWith("#"), location + " requires a local reference")
+        edges.push(decodeURIComponent(value))
+      }
+      if (key === "$anchor" || key === "$dynamicAnchor") {
+        ensure(
+          typeof value === "string" && !anchors.has("#" + value),
+          location + " invalid or duplicate anchor",
+        )
+        anchors.set("#" + value, path)
+      }
+      if (key === "format")
+        ensure(
+          typeof value === "string" && Object.hasOwn(assertions, value),
+          location + " unsupported format",
+        )
+      if (key === "pattern") pattern(value)
+      if (key === "enum" && Array.isArray(value))
+        ensure(
+          value.length && new Set(value.map(canonical)).size === value.length,
+          location + " enum must contain distinct values",
+        )
+      const visit = (child: unknown, suffix = "") => {
+        const target = path + "/" + key + suffix
+        if (sameInstance.has(key)) edges.push(target)
+        walk(child, target, depth + 1)
+      }
+      if (single.has(key)) visit(value)
+      if (many.has(key) && Array.isArray(value)) value.forEach((item, i) => visit(item, "/" + i))
+      if (maps.has(key) && isObject(value))
+        for (const [name, item] of Object.entries(value)) {
+          if (key === "patternProperties") pattern(name)
+          visit(item, "/" + escapeToken(name))
+        }
+    }
+  }
+  walk(schema, "#", 0)
+  const active = new Set<string>()
+  const checked = new Set<string>()
+  function verify(ref: string) {
+    const at = anchors.get(ref) ?? ref
+    if (checked.has(at)) return
+    ensure(!active.has(at), label + " recursive schema reference without a child value at " + at)
+    const edges = graph.get(at)
+    ensure(edges, label + " unresolved schema reference " + ref)
+    active.add(at)
+    for (const next of edges) verify(next)
+    active.delete(at)
+    checked.add(at)
+  }
+  for (const ref of graph.keys()) verify(ref)
+  return patterns
+}
+
+export function compileSchema(schema: unknown, label: string) {
+  const patterns = inspect(schema, label)
+  const invalid = meta.validate(schema).errors[0]
+  if (invalid) throw new Error(label + " " + invalid.message)
+
+  // Keep flag validation bounded and linear in pattern input. Customize this draft only.
+  let work = 0
+  const matcher = (source: string) => {
+    const match = patterns.get(source)!
+    return Object.assign(/(?:)/u, { test: (value: string) => match.test(value) })
+  }
+  const rules = draft2020.keywords.map((rule): Keyword => {
+    switch (rule.keyword) {
+      case "$ref":
+        // The library visits this keyword for every schema, including referenced subschemas.
+        return {
+          ...rule,
+          parse(node) {
+            node.validators.push(() => {
+              ensure(++work <= 200_000, label + " schema validation budget exceeded")
+              return undefined
+            })
+            return rule.parse!(node)
+          },
+        }
+      case "pattern":
+        return {
+          ...rule,
+          parse(node) {
+            node.pattern = matcher(node.schema.pattern)
+          },
+        }
+      case "patternProperties":
+        return {
+          ...rule,
+          parse(node) {
+            node.patternProperties = Object.keys(node.schema.patternProperties).map((name) => {
+              const suffix = "/patternProperties/" + encodeURIComponent(escapeToken(name))
+              return {
+                name,
+                pattern: matcher(name),
+                node: node.compileSchema(
+                  node.schema.patternProperties[name],
+                  node.evaluationPath + suffix,
+                  node.schemaLocation + suffix,
+                ),
+              }
+            })
+            return node.patternProperties.flatMap((item) => item.node.schemaValidation ?? [])
+          },
+        }
+      case "additionalProperties":
+        // The library ordinarily exempts "_id". All flag properties must satisfy the contract.
+        return {
+          ...rule,
+          addValidate: (node) => node.schema.additionalProperties !== true,
+          validate({ node, data, pointer, path }) {
+            if (!isObject(data)) return
+            for (const [property, value] of Object.entries(data)) {
+              if (
+                node.properties?.[property] ||
+                node.patternProperties?.some((p) => p.pattern.test(property))
+              )
+                continue
+              const at = pointer + "/" + escapeToken(property)
+              if (!node.additionalProperties)
+                return node.createError("no-additional-properties-error", {
+                  schema: node.schema,
+                  pointer: at,
+                  value,
+                  property,
+                })
+              const error = node.additionalProperties.validate(value, at, path).errors[0]
+              if (error) return error
+            }
+          },
+        }
+      case "format":
+        return {
+          ...rule,
+          parse: undefined,
+          validate({ node, data, pointer }) {
+            if (typeof data === "string" && !assertions[node.schema.format](data))
+              return node.createError(
+                "format-error",
+                { schema: node.schema, pointer, value: data },
+                "Invalid " + node.schema.format + " at " + pointer,
+              )
+          },
+        }
+      case "uniqueItems":
+        // The default validator compares every pair. Flag payloads can contain large arrays.
+        return {
+          ...rule,
+          validate({ node, data, pointer }) {
+            if (!Array.isArray(data)) return
+            const seen = new Set<string>()
+            for (const [i, item] of data.entries()) {
+              const value = canonical(item)
+              if (seen.has(value))
+                return node.createError(
+                  "unique-items-error",
+                  { schema: node.schema, pointer: pointer + "/" + i, value },
+                  "Array items must be unique",
+                )
+              seen.add(value)
+            }
+          },
+        }
+      default:
+        return rule
+    }
+  })
+  const compiled = compile(structuredClone(schema) as Obj | boolean, {
+    drafts: [{ ...draft2020, keywords: rules }],
+    throwOnInvalidRef: true,
+  })
+  if (compiled.schemaErrors?.length) throw new Error(label + " " + compiled.schemaErrors[0].message)
   return (value: unknown, path: string) => {
     work = 0
-    const error = check(value, path)
-    if (error) throw new Error(error)
+    const error = compiled.validate(value).errors[0]
+    if (error) throw new Error(path + " " + error.message)
   }
 }
 

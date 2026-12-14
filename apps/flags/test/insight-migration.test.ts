@@ -209,3 +209,122 @@ it("counts unique resource visitors by pathname, removing local and internal tra
   ])
   expect(run(clicks, { pathname: "/sunrise" }).map((r) => r.value)).toEqual([0, 0, 0, 0, 0, 0, 1, 0])
 })
+
+const hour = 3_600_000
+const recapEvent = (
+  user_id: string,
+  event: string,
+  timestamp: number,
+  extra: Record<string, string | number> = {},
+) => ({
+  user_id,
+  event: "Year in Review " + event,
+  timestamp,
+  properties: { year: 2026, $host: "app.example.com", ...extra },
+})
+
+it("applies the original ordered one-hour funnel, host and year filters to all available history", () => {
+  const start = fall - 60 * day
+  const journey = (id: string, duration: number, extra = {}) => [
+    recapEvent(id, "Opened", start, extra),
+    recapEvent(id, "Started", start + 1000, extra),
+    recapEvent(id, "Completed", start + duration, extra),
+  ]
+  const { run } = fixture(fall, {}, [
+    ...journey("yes", hour),
+    ...journey("expired", hour + 1),
+    ...journey("wrong-host", 2000, { $host: "other.example" }),
+    ...journey("wrong-year", 2000, { year: 2025 }),
+    recapEvent("no-start", "Opened", start),
+    recapEvent("no-start", "Completed", start + 2000),
+  ])
+  expect(run("recap_funnel").map((r) => r.value)).toEqual([3, 2, 1])
+})
+
+it("waits until Chicago midnight for the whole seven days and counts unique positive-progress listeners", () => {
+  const midnight = Date.parse("2026-11-02T06:00:00Z")
+  const start = midnight - 7 * day - hour
+  const member_people = ["A", "B", "C", "D", "E", "A2"].map((user_id, i) => ({
+    user_id,
+    member_user_id: i === 5 ? 1 : i + 1,
+  }))
+  const activity = (user: string, at: number, progress = 1) => ({
+    ...listen(user + at, user, new Date(at).toISOString()),
+    progress,
+  })
+  const { run } = fixture(
+    fall,
+    {
+      member_people,
+      listener_warehouse: [
+        activity("A", start + hour),
+        activity("A2", midnight - 1),
+        activity("B", start + hour - 1),
+        activity("B", midnight),
+        activity("C", midnight - 1, 0),
+        activity("D", midnight - 1),
+        activity("E", midnight - 1),
+      ],
+    },
+    [
+      recapEvent("A", "Started", start),
+      recapEvent("A2", "Completed", start + hour),
+      recapEvent("B", "Started", start),
+      recapEvent("B", "Completed", start + hour + 1),
+      recapEvent("C", "Started", start),
+      recapEvent("C", "Completed", start),
+      recapEvent("D", "Started", start + 1),
+      recapEvent("E", "Started", start),
+      recapEvent("unknown", "Started", start),
+    ],
+  )
+  expect(run("recap_listening_followup")).toEqual([
+    { Cohort: "Completed within one hour", Mature_participants: 2, Listened: 1, Listened_pct: 50 },
+    { Cohort: "Did not complete within one hour", Mature_participants: 2, Listened: 1, Listened_pct: 50 },
+  ])
+})
+
+it("distinguishes missing checkout coverage, deduplicates clicks and enforces the two payment windows", () => {
+  const at = fall - day
+  const callback = (id: string, kind: string, delay: number, quantity = 1, source = "year-in-review") => ({
+    ...recapEvent(id, "", at + delay, { quantity, source }),
+    event: kind + " Checkout Completed",
+  })
+  const activity = [
+    recapEvent("A", "Started", at - 1),
+    recapEvent("B", "Started", at - 1),
+    recapEvent("A", "Upgrade Clicked", at),
+    recapEvent("A", "Upgrade Clicked", at - 1),
+    recapEvent("B", "Upgrade Clicked", at),
+    recapEvent("C", "Upgrade Clicked", at),
+    recapEvent("A", "Gift Clicked", at),
+    recapEvent("A", "Gift Clicked", at + 10),
+    callback("A", "Plus", 1000, 1, "other"),
+  ]
+  const missing = fixture(fall, {}, activity).run("recap_checkout")[0]
+  expect(missing).toMatchObject({
+    Participants: 2,
+    Upgraded: null,
+    Upgrade_rate_pct: null,
+    Gift_checkouts: null,
+    Gifts_purchased: null,
+  })
+  expect(missing.Upgrade_coverage).toMatch(/^No /)
+  const result = fixture(fall, {}, [
+    ...activity,
+    callback("A", "Plus", 300000),
+    callback("B", "Plus", 300001),
+    callback("C", "Plus", 1000), // No qualifying start.
+    callback("A", "Gift", hour, 3),
+    callback("A", "Gift", hour + 11, 9),
+    callback("A", "Gift", 1000, 2),
+    callback("A", "Gift", -1, 9),
+  ]).run("recap_checkout")[0]
+  expect(result).toMatchObject({
+    Participants: 2,
+    Upgraded: 1,
+    Upgrade_rate_pct: 50,
+    Gift_checkouts: 2,
+    Gifts_purchased: 5,
+  })
+})

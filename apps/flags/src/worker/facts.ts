@@ -1,6 +1,6 @@
 import type { Fact } from "../../../../packages/protocol/index.js"
 import type { Experiment, Flag } from "../core/types.js"
-import { metricsFor, isNumeric } from "../core/measurement.js"
+import { activationKey, metricsFor, isNumeric } from "../core/measurement.js"
 import { mac, unitHash, type Env } from "./common.js"
 
 export type Study = Flag & { experiment: Experiment }
@@ -97,15 +97,15 @@ export function observation(
   name: string,
   study: Study,
   raw: string,
-  slot: number,
+  slot: number | typeof activationKey,
   evidence: Evidence,
   value = 1,
   eventId = "",
 ) {
   const common = fact(env, name, study, raw, evidence)
   const { experiment } = study
-  const metric = metricsFor(experiment)[slot]
-  const numeric = isNumeric(metric)
+  const metric = slot === activationKey ? undefined : metricsFor(experiment)[slot]
+  const numeric = !!metric && isNumeric(metric)
   const id = unitHash(
     env,
     name,
@@ -118,19 +118,23 @@ export function observation(
     fact_id: id,
     version: 0,
     variant: "",
-    metric: metric.key,
+    metric: metric?.key ?? activationKey,
     design: "",
     value,
-    detail: JSON.stringify({ slot, numeric }),
+    detail: JSON.stringify(slot === activationKey ? { activation: true } : { slot, numeric }),
   }
-  const guard = numeric
-    ? `NOT EXISTS(SELECT 1 FROM numeric_events WHERE env=e.env AND experiment=e.experiment
+  const guard =
+    slot === activationKey
+      ? "e.activated_ms IS NULL"
+      : numeric
+        ? `NOT EXISTS(SELECT 1 FROM numeric_events WHERE env=e.env AND experiment=e.experiment
       AND unit=e.unit AND slot=? AND event_id=?)`
-    : "(e.outcomes & ?) = 0"
+        : "(e.outcomes & ?) = 0"
   // Manual studies keep their original whole-second D1 clock. For a measured
   // study a trusted occurrence may be late, but never change a mature report.
+  const start = experiment.measurement?.activation && slot !== activationKey ? "e.activated_ms" : "e.first_ms"
   const eligibility = experiment.measurement
-    ? `e.first_ms<=? AND ?<e.first_ms+? AND unixepoch('subsec')*1000<e.first_ms+?`
+    ? `${start}<=? AND ?<${start}+? AND unixepoch('subsec')*1000<${start}+?`
     : `e.enrolled<=unixepoch() AND unixepoch()<e.enrolled+?`
   const window = experiment.windowHours * 3600000
   const params = experiment.measurement
@@ -148,6 +152,6 @@ export function observation(
     experiment.id,
     common.unit,
     ...params,
-    ...(numeric ? [slot, id] : [1 << slot]),
+    ...(slot === activationKey ? [] : numeric ? [slot, id] : [1 << slot]),
   )
 }

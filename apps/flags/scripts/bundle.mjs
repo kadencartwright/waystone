@@ -1,5 +1,5 @@
 import { build } from "esbuild"
-import { mkdir, writeFile, copyFile, readFile, rm } from "node:fs/promises"
+import { mkdir, writeFile, copyFile, readFile, readdir, rm } from "node:fs/promises"
 import { gzipSync } from "node:zlib"
 import { bundle } from "./local.ts"
 
@@ -17,7 +17,8 @@ async function library(folder, name, entries, peers) {
       { types: "./" + entry + ".d.ts", import: "./" + entry + ".js" },
     ]),
   )
-  await build({
+  const result = await build({
+    metafile: true,
     entryPoints: Object.values(entries).map((entry) => "src/" + entry + ".ts"),
     bundle: true,
     format: "esm",
@@ -28,6 +29,20 @@ async function library(folder, name, entries, peers) {
     external: Object.keys(peers),
     legalComments: "eof",
   })
+  // Include notices for transitive validation libraries embedded in the server SDK.
+  const dependencies = new Set()
+  for (const input of Object.keys(result.metafile.inputs)) {
+    const root = input.match(/^(.*\bnode_modules\/(?:@[^/]+\/)?[^/]+)\//)?.[1]
+    if (root) dependencies.add(root)
+  }
+  const notices = []
+  for (const root of [...dependencies].sort()) {
+    const file = (await readdir(root)).find((name) => /^license(?:-mit)?(?:\.(?:txt|md))?$/i.test(name))
+    if (!file) throw new Error("Missing SDK dependency license for " + root)
+    const { name, version } = JSON.parse(await readFile(root + "/package.json", "utf8"))
+    notices.push(name + " " + version + "\n" + (await readFile(root + "/" + file, "utf8")))
+  }
+  if (notices.length) await writeFile(dir + "/THIRD-PARTY-NOTICES.txt", notices.join("\n\n"))
   await writeFile(
     dir + "/package.json",
     JSON.stringify(
@@ -66,13 +81,9 @@ for (const part of [
   "core/capture",
   "core/types",
   "core/measurement",
+  "core/metrics",
 ]) {
   const file = part + ".d.ts"
   await copyFile("build/sdk/" + file, "build/browser/" + file)
   if (part.startsWith("browser")) await rm("build/sdk/" + file)
 }
-await copyFile(
-  new URL("LICENSE", import.meta.resolve("@noble/hashes/sha2.js")),
-  "build/sdk/THIRD-PARTY-NOTICES.txt",
-)
-await copyFile(new URL("../LICENSE", import.meta.resolve("re2js")), "build/sdk/RE2JS-LICENSE.txt")

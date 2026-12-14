@@ -47,6 +47,22 @@ public sealed class FlagstoneClient : IDisposable
         CancellationToken cancellationToken = default) =>
         PostAsync<Evaluation>("evaluate", new { context, keys, explain, fresh }, cancellationToken);
 
+    /// <summary>Read flags without sampled history, even if the project has enabled it.</summary>
+    public Task<Evaluation> EvaluateEssentialAsync(
+        FlagContext context, string[]? keys = null, CancellationToken cancellationToken = default) =>
+        PostAsync<Evaluation>("evaluate", new { context, keys, allowEvents = false }, cancellationToken);
+
+    private sealed record ConsentResponse(bool? AllowEvents);
+
+    /// <summary>Apply a verified consent change to this distinct ID across integrated sessions.</summary>
+    public async Task<bool> SetConsentAsync(string id, bool allowEvents, CancellationToken cancellationToken = default)
+    {
+        var receipt = await PostAsync<ConsentResponse>("consent", new { id, allowEvents }, cancellationToken)
+            .ConfigureAwait(false);
+        if (receipt.AllowEvents != allowEvents) throw new JsonException("Invalid consent response.");
+        return allowEvents;
+    }
+
     private sealed record ContextResponse(FlagContext Context);
 
     public async Task<FlagContext> ContextAsync(FlagContext context, CancellationToken cancellationToken = default)

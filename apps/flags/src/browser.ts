@@ -20,8 +20,15 @@ export type WaymarkIdentity = {
   onIdentityChange(listener: () => void): () => void
 }
 
-export type BrowserAssignment = { variant: string; value: Json; experiment?: string; variableKeys?: string[] }
+export type BrowserAssignment = {
+  overridden?: true
+  variant: string
+  value: Json
+  experiment?: string
+  variableKeys?: string[]
+}
 export type BrowserEvaluation = {
+  development?: true
   version: number
   decisions: Record<string, BrowserAssignment>
   expiresAt: number
@@ -30,7 +37,7 @@ export type BrowserOptions = {
   origin: string
   environment: string
   /** Called for initialization and again before expiration. Authenticate this call with your application's session. */
-  session: () => Promise<{ token: string; expiresAt: number }>
+  session: () => Promise<{ token: string; expiresAt: number; development?: true }>
   waymark?: WaymarkIdentity
   /** Initial consent when operating without the first-party collector. */
   optOut?: boolean
@@ -47,8 +54,10 @@ type Wide<T> = T extends boolean
       ? string
       : Record<string, Json>
 export class BrowserError extends Error {
-  constructor(readonly status: number) {
+  readonly status: number
+  constructor(status: number) {
     super("Browser evaluation failed (" + status + ")")
+    this.status = status
   }
 }
 
@@ -65,12 +74,13 @@ export function createBrowserClient(options: BrowserOptions) {
   const endpoint = url.origin + "/v1/" + options.environment + "/browser"
   let token: Awaited<ReturnType<BrowserOptions["session"]>> | undefined
   let data: BrowserEvaluation | undefined
+  let preview = false
   let pending: Promise<number> | undefined
   let timer: ReturnType<typeof setInterval> | undefined
   let generation = 0
   const { waymark } = options
   let optedOut = options.optOut ?? false
-  const disabled = () => waymark?.has_opted_out_capturing() ?? optedOut
+  const disabled = () => optedOut || (waymark?.has_opted_out_capturing() ?? false)
   const unsubscribeIdentity = waymark?.onIdentityChange(invalidate)
   // Do not retain a bearer credential on the objects returned to the application.
   let scope = Symbol()
@@ -105,10 +115,26 @@ export function createBrowserClient(options: BrowserOptions) {
     const session = token && token.expiresAt > Date.now() + 5000 ? token : await options.session()
     if (!session.token.startsWith("fb1.") || session.expiresAt <= Date.now()) throw new BrowserError(401)
     if (epoch !== generation) throw new BrowserError(409)
-    const next = await request<BrowserEvaluation>(session, "", {})
+    // A renewal must never silently turn preview traffic into measured traffic.
+    if (session !== token && (preview || session.development)) {
+      data = undefined
+      token = undefined
+      if (!session.development) throw new BrowserError(409)
+      preview = true
+    }
+    const next = await request<BrowserEvaluation>(session, "", {
+      allowEvents: !preview && !disabled(),
+    })
     if (epoch !== generation) throw new BrowserError(409)
+    if (preview && next.development !== true) {
+      data = undefined
+      token = undefined
+      throw new BrowserError(409)
+    }
+    if (next.development) preview = true
     const changed =
       !data ||
+      data.development !== next.development ||
       next.version !== data.version ||
       JSON.stringify(data.decisions) !== JSON.stringify(next.decisions)
     if (token?.token !== session.token) scope = Symbol()
@@ -132,6 +158,7 @@ export function createBrowserClient(options: BrowserOptions) {
   }
   function invalidate() {
     generation++
+    preview = false
     if (timer !== undefined) clearInterval(timer)
     timer = undefined
     data = undefined
@@ -147,7 +174,7 @@ export function createBrowserClient(options: BrowserOptions) {
   }
   function rendered(keys: readonly string[]): RenderedFlag[] {
     const evaluation = current()
-    if (!evaluation) return []
+    if (!evaluation || evaluation.development) return []
     const flags: RenderedFlag[] = []
     // Scoped browser responses only include assigned rules, never fallbacks.
     for (const key of new Set(keys)) {
@@ -173,7 +200,7 @@ export function createBrowserClient(options: BrowserOptions) {
   }
   async function capture(input: EventInput): Promise<CaptureResult | false> {
     const evaluation = current()
-    if (disabled() || !token || !evaluation) return false
+    if (disabled() || !token || !evaluation || evaluation.development) return false
     for (const item of input.rendered ?? []) {
       if (
         scopes.get(item) !== scope ||
@@ -184,6 +211,9 @@ export function createBrowserClient(options: BrowserOptions) {
         return false
     }
     const event = productEvent(input)
+    // Preserve attribution without sending search parameters, fragments or referrer tokens.
+    if (typeof location !== "undefined" && location.pathname && event.properties?.$pathname === undefined)
+      event.properties = { ...event.properties, $pathname: location.pathname }
     const session = waymark?.get_session_id()
     if (session) event.properties = { ...event.properties, $session_id: session }
     return captureResult(await request(token, "/capture", event), event.uuid)
@@ -193,6 +223,7 @@ export function createBrowserClient(options: BrowserOptions) {
       if (d.variableKeys?.includes(key))
         return {
           flag,
+          ...(d.overridden && { overridden: true }),
           variant: d.variant,
           value: structuredClone((d.value as Record<string, Variable>)[key]),
         }
@@ -204,9 +235,11 @@ export function createBrowserClient(options: BrowserOptions) {
     assignment: BrowserAssignment,
     fields: Record<string, unknown> = {},
   ) {
+    const evaluation = current()
     if (
       disabled() ||
-      !current() ||
+      !evaluation ||
+      evaluation.development ||
       !token ||
       (scopes.has(assignment) && scopes.get(assignment) !== scope) ||
       !assignment.experiment ||

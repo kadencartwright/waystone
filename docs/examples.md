@@ -13,7 +13,7 @@ The **Series Analytics · Sunrise** dashboard reads four queries. In **Queries**
 | `series_analytics_weekly_active_listeners` | `series_id = sunrise` | Distinct people per Sunday week across the same 31 dates, including partial weeks |
 | `series_analytics_related_resource_clicks` | `pathname = /sunrise` | 8 daily counts of distinct visitors, excluding internal and local traffic |
 
-The listener reports share the `listener_snapshot` model. Its 15-minute refresh uses four source tables.
+The listener reports share the `listener_snapshot` model. Its 15-minute refresh reads raw `listener_blended` activity and content metadata. The two models use four source tables.
 
 1. `listener_observations` represents R2. The latest non-null value of each field wins per listen ID. Export creation times as UTC strings with fixed fractional precision. Export unsigned extraction sequences as decimal text without leading zeros so that even large counters compare exactly. Batch ID breaks remaining ties.
 2. `listener_warehouse` represents SQL Server. An R2 observation with the same ID takes precedence even if its occurrence falls outside the lookback. `listener_mixpanel` supplies historical events.
@@ -50,13 +50,15 @@ console.log(report.rows[0], report.dataAt)
 
 ## Year in Review
 
-Open **Year in Review** to see five visual insights and one SQL report together.
+Open **Year in Review** to see the synthetic launch dashboard. Three reports follow the saved reference recap definitions.
 
-- The viewer trend counts distinct people by plan. The 24-hour funnel has eight viewers, six openers and four completers.
-- Day 1 retention is 62.5%. Five of eight viewers opened a recap on the next UTC day.
-- The SQL tile joins the 31-date listener audience to people who completed a recap in the last ten UTC dates. Four of the five Sunrise listeners match, yielding 80%.
-- The final funnel groups viewers by listening frequency. Its source, `recap_events`, joins product events with `listener_snapshot` after counting unique listening dates per person. Two people listened on multiple dates, four listened once and two had no listens in this window. The model assigns this segment at refresh time across all series.
-- In **Insights**, choose **People completing a recap** and **Use in experiment**. This adds the versioned event rule to the draft catalog. Map it to a binary outcome and review the measurement window before publishing. The experiment evaluates the event for enrolled units under its own [measurement contract](measurement.md).
+- **Completion** requires an ordered **Year in Review Opened → Started → Completed** journey within one hour. Every stage must carry year 2026 and host `app.example.com`. The visual funnel uses all available history. Eight people opened the recap, six started and four finished.
+- **Listening in the next seven days** uses the first start per positive, verified member account. People with a completion in the first hour form one cohort. Follow-up includes a positive-progress listen at or after the first hour and before the end of the next seven days. Both cohorts require a full window by the latest Chicago midnight. The example has four of four listeners among completers and one of two among noncompleters. Replace `member_people` with your verified mapping from resolved event IDs to member account IDs. Normalize raw listening IDs to the same keys in `listener_blended`. Daily summaries lose information about the first and last hours.
+- **Recap-attributed checkout** matches tagged payment callbacks to clicks by person, with five minutes for upgrades and one hour for gifts. Upgrade recipients must have started the recap. Each matched gift callback contributes its quantity once. Missing tagged callbacks produce nulls and an explicit coverage message. The example has six participants, one upgrade and one gift checkout for three gifts.
+
+The other tiles demonstrate a by-plan trend, exact-day retention, a completion trend, listener overlap and a funnel by listening frequency. The example's first-day retention is 62.5% and four of five Sunrise listeners completed a recap. The demo also publishes `recap_completed` as a versioned metric with the year and host filters and a rolling ten-day window.
+
+The saved definitions were read without executing production queries. Compare real results at matched cutoffs before switching. Check the local history horizon, association of native account IDs, daylight-saving boundaries, repeated funnel entrants and callback coverage.
 
 Run `recurring_listeners` with `series_id = sunrise` in **Queries** to see the two listeners active on multiple dates. **Freeze audience** creates a static membership version from the `user_id` column. Target the resulting reference in a flag or experiment. Later refreshes cannot move people into or out of that version.
 
@@ -64,7 +66,7 @@ Run `recurring_listeners` with `series_id = sunrise` in **Queries** to see the t
 
 The [compiler](../apps/flags/src/core/insights.ts) reads the environment's `events` table by default. Choose another source to chart a warehouse table or materialized model. Each row should provide `user_id` and `event` as text, `timestamp` as integer Unix milliseconds, and `properties` as a JSON object encoded as text. Published queries keep the model version they used. Refreshing the model updates the rows for that version. Only native event trends without filters or breakdowns can supply a binary outcome rule.
 
-The 1–90 day window includes today through query time in UTC. Weeks begin on Sunday. The optional API field `asOf` fixes the evaluation instant in epoch milliseconds within available history. Up to five filters apply to every event. They compare top-level JSON properties as text. For example, boolean true and the string `"true"` both match `true`. A dot inside a property name is literal.
+The 1–90 day window includes today through query time. Select `UTC` or `America/Chicago` with `timezone`. Setting `allHistory: true` on a funnel uses all available history. Weeks begin on Sunday. The optional API field `asOf` fixes the evaluation instant in epoch milliseconds within available history. Up to five filters apply to every event. They compare top-level JSON properties as text. For example, boolean true and the string `"true"` both match `true`. A dot inside a property name is literal.
 
 - **Trends** count events or distinct user IDs per bucket and breakdown. A person can appear in several breakdowns if their property changed.
 - **Funnels** count each person once from their first qualifying entry. Each following step must occur strictly later than the preceding one and within the configured hours from entry. A later entry cannot restart the clock.

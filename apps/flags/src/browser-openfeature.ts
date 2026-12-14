@@ -35,7 +35,12 @@ export class FlagstoneWebProvider implements Provider {
       : this.client.decision(key)
     if (!result) throw new FlagNotFoundError()
     if (typeof result.value !== type) throw new TypeMismatchError()
-    return { value: result.value as T, variant: result.variant, reason: "TARGETING_MATCH" }
+    return {
+      value: result.value as T,
+      variant: result.variant,
+      reason: result.overridden ? "STATIC" : "TARGETING_MATCH",
+      ...(result.overridden && { flagMetadata: { development: true, overridden: true } }),
+    }
   }
   resolveBooleanEvaluation(key: string, _fallback: boolean) {
     return this.resolve<boolean>(key, "boolean")

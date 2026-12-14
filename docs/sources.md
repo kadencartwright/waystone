@@ -4,6 +4,8 @@ Use a source to refresh a **bounded dataset** in one Waystone environment. A suc
 
 ## Connect a source
 
+For warehouse-scale exports, configure the [private Iceberg pipeline and readback checks](iceberg.md). The SQLite snapshot path below remains available for smaller datasets.
+
 Set the optional `WAYSTONE_SOURCES` secret on the flags stack during [deployment](deploy.md). Supply a single JSON object keyed first by environment, then by destination table name. The deployed Worker reads the secret. The Studio catalog exposes the names, kinds and cadences of configured sources. Credentials stay out of saved queries and dashboards.
 
 Here is an example for the `staging` project. Replace the illustrative URLs and tokens in your secret store. Use a separate read credential for each upstream service. Omit this setting or use `{}` to disable network pulls.

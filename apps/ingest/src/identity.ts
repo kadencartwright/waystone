@@ -214,6 +214,17 @@ export function materialize(
     typeof e.properties[name] === "string"
       ? (e.properties[name] as string)
       : "";
+  // Do not publish a rejected link as a usable identity property. Preserve
+  // the event and its explicit diagnostic status for conflict investigation.
+  if (status === "conflict" || status === "link_limit") {
+    for (const key of [
+      "$anon_distinct_id",
+      "anon_distinct_id",
+      "$alias",
+      "alias",
+    ])
+      delete e.properties[key];
+  }
   out.events.push({
     ...common,
     source: e.provenance?.source ?? "public",

@@ -146,7 +146,7 @@ function SchemaEditor({
         {error && <Alert>{error}</Alert>}
       </div>
       <footer>
-        {variable.schema && (
+        {variable.schema !== undefined && (
           <button className="danger" onClick={() => save()}>
             Remove schema
           </button>
@@ -434,7 +434,7 @@ export function VariantGrid({
                       aria-label={"Schema for " + variable.key}
                       onClick={() => setSchema(index)}
                     >
-                      {variable.schema ? "Edit schema" : "Add schema"}
+                      {variable.schema !== undefined ? "Edit schema" : "Add schema"}
                     </button>
                   </th>
                   {variants.map((v, i) => (

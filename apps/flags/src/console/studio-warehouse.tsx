@@ -259,7 +259,35 @@ export function Warehouse({
       </div>
       {error && <Alert>{error}</Alert>}
       <div className="card">
-        {!names.length && <p className="pad">No tables match this search.</p>}
+        {catalog.lake?.map((dataset) => (
+          <section className="studio-catalog" key={"lake-" + dataset.name}>
+            <div className="between studio-wrap">
+              <div>
+                <h3 className="mono">{dataset.name}</h3>
+                <small>
+                  Iceberg · {dataset.kind} · {dataset.status}
+                  {dataset.rowsStaged !== undefined && " · " + count(dataset.rowsStaged) + " rows staged"}
+                  {dataset.updatedAt && " · Published " + new Date(dataset.updatedAt).toLocaleString()}
+                </small>
+              </div>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    const result = await post<{ status: string }>(session, {
+                      op: "syncLake",
+                      name: dataset.name,
+                    })
+                    done(dataset.name + " · " + result.status)
+                  })
+                }
+              >
+                <RefreshCw /> Sync Iceberg
+              </button>
+            </div>
+          </section>
+        ))}
+        {!names.length && !catalog.lake?.length && <p className="pad">No tables match this search.</p>}
         {names.map((name) => {
           const table = catalog.tables.find((t) => t.name === name)
           const source = catalog.sources.find((t) => t.name === name)

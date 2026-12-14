@@ -2,6 +2,8 @@
 
 Waystone connects product analytics, a warehouse, feature flags and experiments on Cloudflare. In [Studio](docs/studio.md), teams can join product events to business data, build dashboards and serve versioned queries from their application. A team can build an audience from recent behavior, estimate the impact of a change, run a controlled release and send the result to a second person for approval. The application records a product event once. One event can satisfy several metric definitions across independent experiments.
 
+**Migration status** · The local pilot includes a [versioned metric catalog](docs/studio.md#shared-metrics), [Iceberg publishing](docs/iceberg.md), [consent and erasure controls](docs/privacy.md), and a [Series Analytics adapter](docs/series-analytics.md). Keep the current provider serving existing workloads until the [migration checks](docs/acceptance.md) pass.
+
 ## Run locally
 
 Use Node 24.11.1 or newer in the Node 24 series and npm. The integrated demo runs real Workers in Miniflare with local D1 and SQLite Durable Objects. An in-memory sink stands in for Basin. No accounts, API tokens or live traffic are needed.
@@ -65,7 +67,7 @@ Use a fresh event ID for each new action and keep it stable on retries. A view e
 | [Flags and console](apps/flags/README.md) | Effect Worker, React console and D1. Owns releases, typed decisions, trusted targeting context, enrollments, outcomes, reports and approval evidence. |
 | [Shared protocol](packages/protocol/index.ts) | Both Workers validate the same product event shape and apply the same identity and property redaction rules. |
 | [Ingestion](apps/ingest/README.md) | Effect Worker and a SQLite Durable Object per project. Reconciles identity links, deduplicates events and delivers product events and identity history to Basin. A separate authenticated stream takes release and experiment facts. |
-| [Studio](docs/studio.md) | A SQLite Durable Object per environment on the flags Worker. Joins recent captures and experiment facts to imported tables and scheduled snapshots, refreshes versioned models and serves dashboards and saved queries. |
+| [Studio](docs/studio.md) | A Durable Object per environment manages recent SQLite data, versioned models, metric definitions and publication of larger Iceberg datasets. Saved queries serve dashboards and endpoints. |
 | [Warehouse readers](apps/ingest/docs/bridge.md) | Three Iceberg tables on R2. SQL resolves current and historical identities, joins events to exposures, checks for conflicting retries and reads accepted outcomes. |
 
 Each Alchemy deployment pair represents a tenant. An environment maps to the same stable project ID on ingestion. The Workers scale and deploy separately. The sealed experiment design and the D1 transaction determine official credit. A later identity merge can change an analytical grouping without moving the original experiment unit.
@@ -94,4 +96,4 @@ Full verification needs Chromium and the .NET 8 SDK or a compatible SDK with .NE
 
 ## Scope
 
-Use an isolated deployment to validate actual Basin commits, identity reconciliation, costs, throughput and retention before sending production traffic. Studio keeps 90 days of integrated events and facts. Use bounded extracts for other data and the lake readers for historical analysis. Imported snapshots and materialized models are limited to 10,000 rows each. The offline comparison has no access to PostHog and never reassigns existing users. The native engine uses sequential confidence bounds. Matching event counts does not establish equivalence to another provider’s statistical method.
+Studio keeps 90 days of integrated events and facts locally. SQLite snapshots and models support 10,000 rows each. The optional [Iceberg path](docs/iceberg.md) handles paged exports, scheduled models and operator-approved Basin SQL. Experiments default to sequential confidence bounds and can opt into Bayesian analysis for binary metrics. Existing studies retain their original assignment provider during comparison. Read the [acceptance criteria](docs/acceptance.md) before drawing conclusions about production parity or savings.

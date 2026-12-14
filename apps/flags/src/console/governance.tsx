@@ -4,6 +4,7 @@ import { request, useResource, type Access, type Session, type Snapshot } from "
 import { Changes, diff } from "./releases"
 import { Alert, Heading, Modal, ResourceState, errorText, pretty, count } from "./ui"
 import type { RolloutEvidence } from "../worker/governance.js"
+import { metricsFor } from "../core/measurement.js"
 import { MetricReport } from "./experiments"
 import "./governance.css"
 
@@ -42,7 +43,8 @@ function Evidence({ evidence, heading }: { evidence: RolloutEvidence; heading: s
           {heading} · {experiment.id}
         </h3>
         <small>
-          {time(evidence.evaluatedAt)} · {evidence.flag} · v{evidence.version}
+          {time(evidence.evaluatedAt)} · {evidence.flag} · v{evidence.version} ·{" "}
+          {report.inference === "bayesian" ? "Bayesian" : "Sequential"}
         </small>
       </div>
       <p>
@@ -61,7 +63,13 @@ function Evidence({ evidence, heading }: { evidence: RolloutEvidence; heading: s
             <strong>{arm.variant}</strong> · {count(arm.n)} units · {arm.decision}. {arm.reasons.join(" ")}
           </p>
         ))}
-        {[experiment.primary, ...(experiment.guardrails ?? [])].map((metric, index) => (
+        {report.activations?.map((a) => (
+          <small key={a.variant}>
+            {a.variant} · {count(a.activated)} activated out of {count(a.exposed)} exposed ·{" "}
+            {count(a.expired)} expired
+          </small>
+        ))}
+        {metricsFor(experiment).map((metric, index) => (
           <MetricReport key={metric.key} metric={metric} index={index} report={report} />
         ))}
       </details>

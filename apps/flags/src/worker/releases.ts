@@ -4,7 +4,7 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 import type { Condition, Config, Flag } from "../core/types.js"
 import { validateConfig } from "../core/engine.js"
 import { releaseFact } from "./facts.js"
-import { bindings, metricsFor } from "../core/measurement.js"
+import { activationKey, bindings, metricsFor } from "../core/measurement.js"
 import { hookStatement } from "./hooks.js"
 import { conflict, dbCall, fault, validated } from "./common.js"
 
@@ -181,12 +181,17 @@ export const prepareRelease = (db: D1Database, name: string, body: Record<string
         const e = flag.experiment!
         const mapped = bindings(e, config.events ?? {})
         if (!mapped) return []
-        return metricsFor(e).map((m, i) => ({
+        const window = e.windowHours * 3600000
+        const grace = (e.measurement!.latenessMinutes ?? 0) * 60000
+        const matches = metricsFor(e).map((m, i) => ({
           id,
           metric: m.key,
           rule: mapped.outcomes[i],
-          duration: e.windowHours * 3600000 + (e.measurement!.latenessMinutes ?? 0) * 60000,
+          duration: (mapped.activation ? 2 : 1) * window + grace,
         }))
+        if (mapped.activation)
+          matches.push({ id, metric: activationKey, rule: mapped.activation, duration: window + grace })
+        return matches
       })
       if (routes.length)
         statements.push(

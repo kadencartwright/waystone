@@ -1,3 +1,5 @@
+import type { Config } from "../core/types.js"
+import { measurementPins } from "./metrics.js"
 import * as Effect from "effect/Effect"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
@@ -6,6 +8,23 @@ import { checkAudiences } from "./audiences.js"
 import { latest, prepareRelease, publish, writeBatch, type Proposal } from "./releases.js"
 import { results } from "./experiments.js"
 import type { Flag } from "../core/types.js"
+
+const checkReleaseInputs = (env: Env, name: string, config: Config) =>
+  Effect.gen(function* () {
+    yield* checkAudiences(env, name, config)
+    const pins = measurementPins(config)
+    if (!pins.length) return
+    const studio = env.STUDIO
+    if (!studio) return yield* fault(503, "Metric registry unavailable")
+    const result = yield* dbCall(() =>
+      studio.get(studio.idFromName(name)).fetch("https://warehouse.internal/", {
+        method: "POST",
+        body: JSON.stringify({ op: "verifyMetrics", pins }),
+      }),
+    )
+    if (!result.ok)
+      return yield* fault(409, "Check the pinned metric revision, event rule and measurement window")
+  })
 
 export type Actor = {
   id: string
@@ -280,7 +299,7 @@ const recommend = (request: Request, env: Env, name: string, actor: Actor, id: s
     for (const v of target.variants) v.weight = v.key === variant ? 10000 : 0
     const message = (evidence.action === "ship" ? "Ship " : "Return to control ") + variant + " · " + id
     const proposal = yield* prepareRelease(env.DB, name, { config: updated, version, message })
-    yield* checkAudiences(env, name, proposal.config)
+    yield* checkReleaseInputs(env, name, proposal.config)
     return yield* queueReview(env.DB, name, actor, proposal, evidence)
   })
 
@@ -362,7 +381,7 @@ const review = (request: Request, env: Env, name: string, actor: Actor, id: stri
       message: entry.message,
       config,
     })
-    yield* checkAudiences(env, name, proposal.config)
+    yield* checkReleaseInputs(env, name, proposal.config)
     return json(
       yield* publish(
         db,
@@ -449,7 +468,7 @@ export const govern = (
           if (yield* policy(db, name)) return yield* fault(403, "Submit this release for approval")
         } else if (actor.role !== "editor") yield* requireAdmin(actor)
         const proposal = yield* prepareRelease(db, name, yield* readBody(request, 512 * 1024))
-        yield* checkAudiences(env, name, proposal.config)
+        yield* checkReleaseInputs(env, name, proposal.config)
         if (route === "PUT reviews") return yield* queueReview(db, name, actor, proposal)
         return json(
           yield* publish(

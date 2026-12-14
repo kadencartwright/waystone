@@ -5,6 +5,7 @@ import { evaluate, validateContext } from "../core/engine.js"
 import { authenticated, fault, json, readBody, sdkKey, validated, type Env } from "./common.js"
 import { historical, history, latest, snapshot } from "./releases.js"
 import { audiences, enrich, purgeAudiences } from "./audiences.js"
+import { consent, privacy } from "./privacy.js"
 import { capture, journey } from "./capture.js"
 import { exportsRoute, scheduledExports } from "./export.js"
 import { convert, expose, results } from "./experiments.js"
@@ -22,6 +23,7 @@ const sdkRoutes = new Set([
   "sessiontoken",
   "capture",
   "context",
+  "consent",
 ])
 
 const route = (request: Request, env: Env) =>
@@ -51,6 +53,7 @@ const route = (request: Request, env: Env) =>
       if (action === "studio" && !param) return yield* studio(request, env, name, actor)
       const managed = yield* govern(request, env, name, action, param, actor)
       if (managed) return managed
+      if (action === "privacy" && !param) return yield* privacy(request, env, name, actor)
       if (action === "journey" && !param) return yield* journey(request, env, name, actor)
       if (action === "exports" && !param) return yield* exportsRoute(request, env, name, actor)
       if (action === "audiences" && !param) return yield* audiences(request, env, name, actor)
@@ -69,6 +72,8 @@ const route = (request: Request, env: Env) =>
     switch (request.method + " " + action) {
       case "GET config":
         return json(yield* latest(db, name))
+      case "POST consent":
+        return yield* consent(env, name, yield* readBody(request))
       case "POST capture":
       case "POST context": {
         const body = yield* readBody(request)
@@ -107,7 +112,10 @@ const route = (request: Request, env: Env) =>
           return yield* fault(400, "fresh must be boolean")
         const { config, version } = yield* latest(db, name, !body.fresh)
         const decisions = evaluate(config, context, { keys, explain: body.explain })
-        yield* record(env, name, { config, version }, context, decisions, "server")
+        if (body.allowEvents !== undefined && typeof body.allowEvents !== "boolean")
+          return yield* fault(400, "allowEvents must be boolean")
+        if (body.allowEvents !== false)
+          yield* record(env, name, { config, version }, context, decisions, "server")
         return json({ version, decisions })
       }
       case "POST exposures":

@@ -1,3 +1,7 @@
+import { Lake, lakes, type LakeEnv, type LakeConfig } from "./lake.js"
+import { WarehousePrivacy, type Erase } from "./warehousePrivacy.js"
+import { metricQueries, type MetricSpec, type PublishedMetric } from "../core/metrics.js"
+import { membership, metricKey, verifyPins, type Pin } from "./metrics.js"
 import type { CaptureRow, Fact } from "../../../../packages/protocol/index.js"
 import type {
   Columns,
@@ -30,10 +34,12 @@ import {
   type Plan,
 } from "./studioSql.js"
 
+type Entry = CaptureRow | Fact | { confirmedLink: string; distinct_id: string; subject: string }
 type Source = StudioCatalog["sources"][number]
-type StoredQuery = { spec: QuerySpec; pins: Pins } & Versioned
+type StoredQuery = { spec: QuerySpec; pins: Pins; lakePin?: string } & Versioned
 type Model = TableInfo & {
   inputs: string[]
+  revisions?: Record<string, number>
   dataAt: number
   kind: "model"
   pins: Pins
@@ -44,9 +50,12 @@ type Model = TableInfo & {
 }
 type Sync = { token: string; started: number; lastSuccess?: number; everyMinutes: number; error?: string }
 export type Task =
+  | Erase
   | StudioAction
+  | { op: "lakeTick"; name: string }
+  | { op: "verifyMetrics"; pins: Pin[] }
   | { op: "catalog"; admin: boolean; sources: Source[] }
-  | { op: "project"; entries: (CaptureRow | Fact)[] }
+  | { op: "project"; entries: Entry[]; through?: number }
   | { op: "tick" }
   | { op: "begin"; source: Source; manual: boolean }
   | { op: "replace"; source: Source; token: string; columns: Columns; rows: Row[] }
@@ -92,9 +101,17 @@ function next(version: number | undefined, expected: number) {
 export class Warehouse {
   private store: DurableObjectStorage
   private db: SqlStorage
+  private privacy: WarehousePrivacy
   private kv: SyncKvStorage
   private cache = new Map<string, { result: Result; inputs: string[] }>()
-  constructor(state: DurableObjectState) {
+  private lake: Lake
+  private lakeConfig?: LakeConfig
+  private environment = ""
+  constructor(
+    state: DurableObjectState,
+    private bindings: LakeEnv,
+  ) {
+    this.lake = new Lake(state.storage.kv, bindings)
     this.store = state.storage
     this.db = this.store.sql
     this.kv = this.store.kv
@@ -120,6 +137,7 @@ export class Warehouse {
         ",PRIMARY KEY(fact_id))",
     )
     this.db.exec("CREATE INDEX IF NOT EXISTS ws_fact_time ON experiment_facts(occurred_at_ms)")
+    this.privacy = new WarehousePrivacy(this.db, this.kv)
     if (!this.table("experiment_facts"))
       this.kv.put(tableKey("experiment_facts"), {
         name: "experiment_facts",
@@ -166,12 +184,17 @@ export class Warehouse {
     let stale = false,
       dataAt = now
     const seen = new Set<string>()
+    let projectedInput = false
     const visit = (key: string, direct: boolean) => {
-      const t = this.kv.get<TableInfo & { inputs?: string[]; dataAt?: number }>(key)
+      const t = this.kv.get<
+        TableInfo & { inputs?: string[]; dataAt?: number; revisions?: Record<string, number> }
+      >(key)
       if (!t) {
         stale = true
         return
       }
+      if (t.kind === "events") projectedInput = true
+      if (t.inputs?.some((input) => t.revisions?.[input] !== this.revision(input))) stale = true
       if (direct) dataAt = Math.min(dataAt, t.dataAt ?? t.updatedAt)
       if (seen.has(key)) return
       seen.add(key)
@@ -187,9 +210,16 @@ export class Warehouse {
       for (const dep of t.inputs ?? []) visit(dep, false)
     }
     inputs.forEach((i) => visit(i, true))
-    return { stale, dataAt }
+    return { stale, dataAt, projected: projectedInput ? (this.kv.get<number>("projected") ?? 0) : undefined }
+  }
+  private revision(input: string) {
+    return this.kv.get<number>("revision/" + input) ?? 0
+  }
+  private bump(name: string) {
+    this.invalidate(tableKey(name))
   }
   private invalidate(input: string) {
+    this.kv.put("revision/" + input, this.revision(input) + 1)
     for (const [key, entry] of this.cache) if (entry.inputs.includes(input)) this.cache.delete(key)
   }
   private catalog(admin: boolean, sources: Source[]): StudioCatalog {
@@ -198,6 +228,7 @@ export class Warehouse {
       return {
         admin,
         dashboards: dashboards.map((d) => ({ ...d, tiles: d.tiles.map((t) => ({ ...t, values: {} })) })),
+        metrics: [],
         sources: [],
         tables: [],
         queries: [],
@@ -205,6 +236,17 @@ export class Warehouse {
     return {
       admin,
       dashboards,
+      lake: this.lakeConfig ? this.lake.info(this.lakeConfig) : [],
+      lakeReports: Object.entries(this.lakeConfig?.reports ?? {}).map(([name, { sql, params }]) => ({
+        name,
+        params,
+        sql,
+        title: name,
+        ttlSeconds: 60,
+        chart: "table",
+        engine: "basin",
+      })),
+      metrics: this.list<PublishedMetric>("metric/").sort((a, b) => b.revision - a.revision),
       tables: this.list<TableInfo>("table/"),
       sources: sources.map((source) => ({
         ...source,
@@ -215,10 +257,23 @@ export class Warehouse {
         .sort((a, b) => b.createdAt - a.createdAt),
     }
   }
-  private project(entries: (CaptureRow | Fact)[], now: number) {
+  private project(entries: Entry[], now: number) {
     let hasFacts = false,
       hasEvents = false
+    const denied = this.privacy.denied()
     for (const row of entries) {
+      if (denied("distinct_id" in row ? row.distinct_id : null, row.subject)) continue
+      if ("confirmedLink" in row) {
+        if (!denied(row.confirmedLink)) {
+          this.db.exec(
+            "INSERT OR REPLACE INTO ws_identity_map VALUES (?,?)",
+            row.confirmedLink,
+            row.distinct_id,
+          )
+          hasEvents = true
+        }
+        continue
+      }
       if ("fact_id" in row) {
         if (row.occurred_at_ms >= now - horizon) {
           this.db.exec(
@@ -229,6 +284,8 @@ export class Warehouse {
               ")",
             ...Object.keys(factColumns).map((k) => row[k as keyof Fact]),
           )
+          if (row.subject)
+            this.db.exec("INSERT OR IGNORE INTO ws_fact_owner VALUES(?,?)", row.fact_id, row.subject)
           hasFacts = true
         }
         continue
@@ -236,6 +293,10 @@ export class Warehouse {
       if (row.timestamp < now - horizon) continue
       hasEvents = true
       const { $set, $set_once, $unset, ...properties } = row.properties
+      // A raw mutation is never relationship evidence. Only a journal
+      // acknowledgement or the trusted lake identity table can supply a link.
+      if (row.event === "$identify" || row.event === "$create_alias")
+        for (const key of ["$anon_distinct_id", "anon_distinct_id", "$alias", "alias"]) delete properties[key]
       const session = properties.$session_id
       this.db.exec(
         "INSERT OR IGNORE INTO ws_events VALUES (?,?,?,?,?,?,?)",
@@ -276,6 +337,10 @@ export class Warehouse {
     identifier(name)
     const cols = snapshot(columns, rows)
     const prior = this.table(name)
+    if (source?.kind.startsWith("lake-")) {
+      const denied = this.privacy.denied()
+      rows = rows.filter((r) => !denied(r.user_id, r.subject) && !denied(r.distinct_id))
+    }
     if (name === "events") {
       check(source?.kind === "lake-events", "The events table is managed by capture")
       // Reconcile the overlapping lake window by producer and stable event ID.
@@ -312,9 +377,10 @@ export class Warehouse {
       ")"
     for (const row of rows) this.db.exec(insert, ...cols.map((c) => row[c]))
     if (name === "identities" && source?.kind === "lake-identities") {
-      this.db.exec("DELETE FROM ws_identity_map")
+      // Journal-acknowledged links can be newer than the latest Iceberg snapshot.
+      // A missing row never revokes a link. The erasure path explicitly removes it.
       this.db.exec(
-        "INSERT INTO ws_identity_map SELECT distinct_id,user_id FROM identities WHERE distinct_id<>user_id",
+        "INSERT OR REPLACE INTO ws_identity_map SELECT distinct_id,user_id FROM identities WHERE distinct_id<>user_id",
       )
       this.invalidate(tableKey("events"))
       this.kv.put("linked", true)
@@ -350,7 +416,16 @@ export class Warehouse {
             : "TEXT"
     }
     check(Object.keys(columns).length <= 40, "Select at most 40 columns")
-    const updated = { ...model, columns, rows, updatedAt: now, dataAt: state.dataAt, error: undefined }
+    const revisions = Object.fromEntries(model.inputs.map((i) => [i, this.revision(i)]))
+    const updated = {
+      ...model,
+      revisions,
+      columns,
+      rows,
+      updatedAt: now,
+      dataAt: state.dataAt,
+      error: undefined,
+    }
     this.kv.put(modelKey(model.name, model.version), updated)
     if ((this.table(model.name)?.version ?? 0) <= model.version) this.kv.put(tableKey(model.name), updated)
     this.invalidate(modelKey(model.name, model.version))
@@ -421,8 +496,21 @@ export class Warehouse {
     }
     return { ok: !failed.size }
   }
-  private run(q: StoredQuery, values: Values, refresh = false): Result {
+  private run(q: StoredQuery, values: Values, refresh = false): Result | Promise<Result> {
     const spec = q.spec
+    if (spec.engine === "basin") {
+      const config = this.lakeConfig
+      check(config, "Iceberg is not configured", 503)
+      return this.lake.query(
+        this.environment,
+        config,
+        spec,
+        q.version,
+        values,
+        q.lakePin ?? this.lake.pin(config, spec),
+        refresh,
+      )
+    }
     validateValues(spec.params, values)
     const key = JSON.stringify([spec.name, q.version, Object.keys(spec.params).map((k) => values[k])])
     const cached = this.cache.get(key)
@@ -453,11 +541,12 @@ export class Warehouse {
       cursor.close()
     }
     const inputs = this.inputs(plan, q.pins)
-    const { dataAt, stale } = this.health(inputs, now)
+    const { dataAt, stale, projected } = this.health(inputs, now)
     const result = {
       columns,
       rows,
       truncated,
+      projected,
       executedAt: now,
       dataAt,
       stale,
@@ -470,15 +559,66 @@ export class Warehouse {
     }
     return result
   }
-  private save(query: QuerySpec, expected: number, now: number) {
+  private defineMetric(metric: MetricSpec, expected: number, now: number) {
+    const sql = membership(metric)
+    const latest = "currentMetric/" + metric.key
+    const revision = next(this.kv.get<number>(latest), expected)
+    const queries = metricQueries({ key: metric.key, revision })
+    const base = {
+      title: metric.title,
+      ttlSeconds: 0,
+      params: {},
+      ...(metric.kind === "sql" && metric.report
+        ? { engine: "basin" as const, membershipReport: metric.report }
+        : {}),
+    }
+    this.save(
+      { ...base, chart: "table", name: queries.members.name, title: metric.title + " · Members", sql },
+      expected,
+      now,
+      true,
+    )
+    this.save(
+      {
+        ...base,
+        chart: "number",
+        name: queries.count.name,
+        sql: "SELECT count(*) AS value FROM (" + sql + ") AS people",
+      },
+      expected,
+      now,
+      true,
+    )
+    const published: PublishedMetric = {
+      ...metric,
+      revision,
+      createdAt: now,
+      models: this.query(queries.members.name, revision).pins,
+    }
+    this.kv.put(latest, revision)
+    this.kv.put(metricKey(metric.key, revision), published)
+    return published
+  }
+  private save(query: QuerySpec, expected: number, now: number, generated = false) {
+    if (!generated && /^(metric|members)_/.test(query.name)) {
+      const metric = query.name.slice(query.name.indexOf("_") + 1)
+      check(
+        !this.kv.get("currentMetric/" + metric),
+        "Publish a new metric revision to change this report",
+        409,
+      )
+    }
     const plan = definition(query)
-    const pins = this.pins(plan)
-    const { sql } = select(plan, pins, {}, 0)
-    this.db.exec(sql, ...plan.args.map(() => null)).toArray()
+    const pins = query.engine === "basin" ? {} : this.pins(plan)
+    const lakePin = query.engine === "basin" ? this.lake.pin(this.lakeConfig, query) : undefined
+    if (!lakePin) {
+      const { sql } = select(plan, pins, {}, 0)
+      this.db.exec(sql, ...plan.args.map(() => null)).toArray()
+    }
     const key = "latest/" + query.name
     const version = next(this.kv.get<number>(key), expected)
     this.kv.put(key, version)
-    this.kv.put(queryKey(query.name, version), { spec: query, pins, version, createdAt: now })
+    this.kv.put(queryKey(query.name, version), { spec: query, pins, lakePin, version, createdAt: now })
     return { ok: true, version }
   }
   private dashboard(d: Dashboard, expected: number, now: number) {
@@ -497,11 +637,42 @@ export class Warehouse {
     this.kv.put(key, { name: d.name, title: d.title, tiles, version, createdAt: now })
     return { ok: true, version }
   }
+  private erase(t: Erase, now: number) {
+    if (this.lakeConfig) this.lake.invalidate(this.lakeConfig)
+    const affected = this.privacy.purge(t)
+    this.cache.clear()
+    const invalid = new Set<string>()
+    for (const name of affected) {
+      const table = this.table(name)!
+      const rows = this.db.exec('SELECT count(*) AS n FROM "' + name + '"').one().n
+      this.kv.put(tableKey(name), { ...table, rows })
+      this.bump(name)
+      invalid.add(tableKey(name))
+    }
+    // A stale model is still directly queryable. Remove all affected snapshots
+    // before refreshing, including historical revisions and downstream models.
+    for (const m of this.list<Model>("model/").sort((a, b) => a.order - b.order)) {
+      if (!m.inputs.some((input) => invalid.has(input))) continue
+      this.db.exec('DELETE FROM "' + physical(m.name, m.version) + '"')
+      const key = modelKey(m.name, m.version)
+      invalid.add(key)
+      this.invalidate(key)
+      const pending = { ...m, rows: 0, updatedAt: 0, dataAt: 0, error: "Awaiting refresh after erasure" }
+      this.kv.put(key, pending)
+      if (this.table(m.name)?.version === m.version) this.kv.put(tableKey(m.name), pending)
+    }
+    if (invalid.size > affected.size) this.refresh(now)
+    return { ok: true }
+  }
   private dispatch(t: Task, now: number) {
     switch (t.op) {
+      case "erase":
+        return this.erase(t, now)
       case "catalog":
         return this.catalog(t.admin, t.sources)
       case "project":
+        if (t.through !== undefined)
+          this.kv.put("projected", Math.max(t.through, this.kv.get<number>("projected") ?? 0))
         return this.project(t.entries, now)
       case "begin": {
         const key = "sync/" + t.source.name
@@ -534,6 +705,10 @@ export class Warehouse {
         return this.replace(t.name, t.columns, t.rows, now)
       case "model":
         return this.publishModel(t, now)
+      case "verifyMetrics":
+        return verifyPins(this.kv, t.pins)
+      case "defineMetric":
+        return this.defineMetric(t.metric, t.expected, now)
       case "save":
         return this.save(t.query, t.expected, now)
       case "dashboard":
@@ -574,10 +749,50 @@ export class Warehouse {
         throw new StudioError("Unknown operation")
     }
   }
+  // Continue large jobs independently of the one-minute discovery cron. A
+  // verification pass stays on cron to avoid busy-polling an Iceberg commit.
+  async alarm() {
+    const env = this.kv.get<string>("lake/environment")
+    if (!env) return
+    const config = lakes(this.bindings.WAYSTONE_LAKE).get(env)
+    if (!config) return
+    for (const info of this.lake.info(config)) {
+      if (info.status !== "staging") continue
+      try {
+        const status = await this.lake.step(env, config, info.name)
+        if (status === "staging") await this.store.setAlarm(Date.now() + 1000)
+      } catch {
+        // On failure the job remains checkpointed. The next cron retries.
+      }
+    }
+  }
   async fetch(request: Request) {
     try {
       const task = await request.json<Task>()
       const now = Date.now()
+      const env = request.headers.get("x-waystone-project") ?? ""
+      if (env && !this.environment) {
+        this.lakeConfig = lakes(this.bindings.WAYSTONE_LAKE).get(env)
+        this.environment = env
+      }
+      if (env) check(this.environment === env, "Invalid warehouse route", 403)
+      if (task.op === "syncLake" || task.op === "lakeTick") {
+        check(this.lakeConfig, "Iceberg is not configured", 503)
+        const status = await this.lake.step(
+          this.environment,
+          this.lakeConfig,
+          task.name,
+          task.op === "syncLake",
+          task.op === "syncLake" && task.reset === true,
+        )
+        if (status === "staging") {
+          this.kv.put("lake/environment", this.environment)
+          if ((await this.store.getAlarm()) === null) await this.store.setAlarm(Date.now() + 1000)
+        }
+        return Response.json({ status })
+      }
+      if (["preview", "run", "tile", "freeze"].includes(task.op))
+        return Response.json(await this.dispatch(task, now))
       if (task.op === "tick" || task.op === "refresh")
         return Response.json(this.refresh(now, task.op === "refresh" ? task.name : undefined))
       return Response.json(this.store.transactionSync(() => this.dispatch(task, now)))

@@ -17,6 +17,8 @@
     "test": "npm test --workspaces && node --test scripts/*.test.mjs",
     "check": "npm run typecheck && npm run build && npm test && npm run demo",
     "verify": "npm run check && npm run test:ui && npm run test:extra",
+    "test:lake-scale": "tsx apps/flags/scripts/test-lake-scale.ts",
+    "cost:acceptance": "node scripts/cost-acceptance.mjs",
     "test:ui": "npm run test:console -w flagstone && npm run test:browser -w flagstone",
     "test:extra": "npm run test:alchemy -w flagstone && npm run test:dotnet -w flagstone",
     "demo": "node scripts/demo.mjs",
