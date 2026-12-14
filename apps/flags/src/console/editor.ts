@@ -1,9 +1,12 @@
-import { group, type UI, type DomEvent, handle, attribute } from "./view"
-import { screen } from "./screen"
+import { Command, Component, UiSchema } from "@effect/ui"
+import { Html } from "@effect/ui/html"
+import { Clock, Effect, Result, Schema, Struct } from "effect"
+import { group, type UI, attribute } from "./view"
+import { ConfigSchema, FlagSchema } from "./api"
 import { ArrowUp, FlaskConical, Plus, Trash2 } from "./icons"
 import { isNumeric, metricsFor } from "../core/measurement.js"
 import { validateConfig } from "../core/engine.js"
-import type { Condition, Config, Experiment, Flag, Metric, Operator, Rule, Variant } from "../core/types.js"
+import type { Condition, Config, Experiment, Flag, Metric, Rule, Variant } from "../core/types.js"
 import { Alert, Modal, Toggle, errorText, pretty } from "./ui"
 import {
   addVariant,
@@ -12,9 +15,12 @@ import {
   finalizeRule,
   removeVariant,
   splitWeights,
-  type DraftVariant,
+  DraftVariant,
+  ExperimentSchema,
+  MetricSchema,
+  VariableSchema,
 } from "./variant-form"
-import { CustomSplit, VariantGrid } from "./variant-grid"
+import { ConfirmFlagChange, CustomSplit, VariantGrid } from "./variant-grid"
 
 const experimentDefaults = (control: string): Experiment => ({
   id: "",
@@ -46,12 +52,165 @@ export function newFlag(experiment: boolean): Flag {
       }
 }
 
-type AudienceForm =
-  | { kind: "everyone" }
-  | { kind: "segment"; segment: string }
-  | { kind: "flag"; flag: string; variant: string }
-  | { kind: "property"; path: string; op: Operator; value: string }
-  | { kind: "custom"; json: string }
+const Operators = Schema.Literals([
+  "eq",
+  "neq",
+  "in",
+  "notIn",
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "exists",
+  "contains",
+  "startsWith",
+  "endsWith",
+  "semverGte",
+  "semverLt",
+  "cidr",
+])
+const AudienceForm = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("everyone") }),
+  Schema.Struct({ kind: Schema.Literal("segment"), segment: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("flag"), flag: Schema.String, variant: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("property"),
+    path: Schema.String,
+    op: Operators,
+    value: Schema.String,
+  }),
+  Schema.Struct({ kind: Schema.Literal("custom"), json: Schema.String }),
+])
+type AudienceForm = typeof AudienceForm.Type
+const Ramp = Schema.Struct({
+  start: Schema.String,
+  end: Schema.String,
+  from: Schema.Number,
+  to: Schema.Number,
+})
+const Steps = Schema.mutable(Schema.Array(Schema.Struct({ at: Schema.String, rollout: Schema.Number })))
+const Weights = Schema.Record(Schema.String, Schema.Number)
+const DraftRule = Schema.Struct({
+  name: Schema.String,
+  when: AudienceForm,
+  variant: Schema.optionalKey(Schema.String),
+  weights: Schema.optionalKey(Weights),
+  bucketBy: Schema.optionalKey(Schema.String),
+  rollout: Schema.optionalKey(Schema.Number),
+  steps: Schema.optionalKey(Steps),
+  ramp: Schema.optionalKey(Ramp),
+})
+const DraftForm = Schema.Struct({
+  key: Schema.String,
+  description: Schema.optionalKey(Schema.String),
+  enabled: Schema.Boolean,
+  browser: Schema.optionalKey(Schema.Boolean),
+  salt: Schema.optionalKey(Schema.String),
+  group: Schema.optionalKey(Schema.String),
+  fallback: Schema.String,
+  variants: Schema.mutable(Schema.Array(DraftVariant)),
+  variables: Schema.optionalKey(Schema.mutable(Schema.Array(VariableSchema))),
+  rules: Schema.mutable(Schema.Array(DraftRule)),
+  experiment: Schema.optionalKey(ExperimentSchema),
+})
+type Form = typeof DraftForm.Type
+type FormRule = typeof DraftRule.Type
+
+const Tab = Schema.Literals(["Settings", "Targeting", "Experiment", "JSON"])
+const Schedule = Schema.Literals(["fixed", "ramp", "steps"])
+const MetricPosition = UiSchema.TaggedEnum({
+  Primary: {},
+  Guardrail: { index: Schema.Number },
+  Secondary: { index: Schema.Number },
+})
+const FlagEditorProps = Schema.Struct({
+  config: ConfigSchema,
+  flag: FlagSchema,
+  original: Schema.optional(Schema.String),
+})
+const FlagEditorModel = Schema.Struct({
+  form: DraftForm,
+  tab: Tab,
+  selected: Schema.String,
+  raw: Schema.String,
+  error: Schema.String,
+})
+const FlagEditorEvents = UiSchema.TaggedEnum({
+  RequestedClose: {},
+  Saved: { config: ConfigSchema },
+})
+const FlagEditorMessage = UiSchema.TaggedEnum({
+  ClickedTab: { tab: Tab },
+  UpdatedKey: { key: Schema.String },
+  ToggledEnabled: {},
+  UpdatedDescription: { description: Schema.String },
+  ToggledBrowser: {},
+  SelectedFallback: { fallback: Schema.String },
+  RequestedVariantGridValues: {
+    variants: Schema.mutable(Schema.Array(DraftVariant)),
+    variables: Schema.NullOr(Schema.mutable(Schema.Array(VariableSchema))),
+  },
+  RequestedAddVariantGridColumn: { copy: Schema.NullOr(Schema.String) },
+  RequestedRemoveVariantGridColumn: { id: Schema.String },
+  FailedVariantGridConversion: { reason: Schema.String },
+  CompletedConfirmRemoval: { id: Schema.String, confirmed: Schema.Boolean },
+  UpdatedGroup: { group: Schema.String },
+  ClickedAddRule: {},
+  ClickedMoveRule: { index: Schema.Number },
+  ClickedRemoveRule: { index: Schema.Number },
+  UpdatedRuleName: { index: Schema.Number, name: Schema.String },
+  UpdatedAudience: { index: Schema.Number, when: AudienceForm },
+  UpdatedBucket: { index: Schema.Number, bucketBy: Schema.String },
+  ChangedSchedule: { index: Schema.Number, kind: Schedule },
+  CompletedReadScheduleTime: { index: Schema.Number, kind: Schedule, now: Schema.Number },
+  SelectedServing: { index: Schema.Number, variant: Schema.String },
+  UpdatedWeights: { index: Schema.Number, weights: Weights },
+  UpdatedSteps: { index: Schema.Number, steps: Steps },
+  UpdatedRamp: { index: Schema.Number, ramp: Ramp },
+  UpdatedRollout: { index: Schema.Number, rollout: Schema.Number },
+  ClickedStartExperiment: {},
+  UpdatedExperimentId: { id: Schema.String },
+  SelectedControl: { control: Schema.String },
+  UpdatedWindow: { windowHours: Schema.Number },
+  UpdatedMinimum: { minPerArm: Schema.Number },
+  SelectedInference: { inference: Schema.Literals(["sequential", "bayesian"]) },
+  UpdatedMetric: { position: MetricPosition, metric: MetricSchema },
+  ClickedAddGuardrail: {},
+  ClickedRemoveGuardrail: { index: Schema.Number },
+  ClickedAddSecondary: {},
+  ClickedRemoveSecondary: { index: Schema.Number },
+  SelectedOutcome: { key: Schema.String, outcome: Schema.String },
+  ToggledLayer: {},
+  UpdatedLayerKey: { key: Schema.String },
+  UpdatedLayerStart: { start: Schema.Number },
+  UpdatedLayerEnd: { end: Schema.Number },
+  SelectedWinner: { id: Schema.String },
+  ClickedEndExperiment: {},
+  CompletedConfirmEnd: { id: Schema.String, confirmed: Schema.Boolean },
+  UpdatedJson: { raw: Schema.String },
+  ClickedDelete: {},
+  CompletedConfirmDelete: { confirmed: Schema.Boolean },
+  RequestedCloseDialog: {},
+  ClickedSave: {},
+})
+type FlagEditorMessage = typeof FlagEditorMessage.Type
+
+const ReadScheduleTime = Command.make(
+  "flags/ReadScheduleTime",
+  { args: { index: Schema.Number, kind: Schedule } },
+  ({ index, kind }) =>
+    Effect.map(Clock.currentTimeMillis, (now) =>
+      FlagEditorMessage.CompletedReadScheduleTime({ index, kind, now }),
+    ),
+)
+const FlagEditorDef = Html.component({
+  name: "FlagEditor",
+  props: FlagEditorProps,
+  model: FlagEditorModel,
+  message: FlagEditorMessage,
+  events: FlagEditorEvents,
+})
+
 function audience(condition: Condition): AudienceForm {
   if ("segment" in condition) return { kind: "segment", segment: condition.segment }
   if ("flag" in condition) return { kind: "flag", ...condition }
@@ -59,15 +218,13 @@ function audience(condition: Condition): AudienceForm {
   if ("path" in condition) return { kind: "property", ...condition, value: JSON.stringify(condition.value) }
   return { kind: "custom", json: pretty(condition) }
 }
-function toForm(flag: Flag) {
+function toForm(flag: Flag): Form {
   return {
     ...flag,
     variants: flag.variants.map((v) => draftVariant(v, flag.variables)),
     rules: flag.rules.map((r) => ({ ...r, when: audience(r.when) })),
   }
 }
-type Form = ReturnType<typeof toForm>
-type FormRule = Form["rules"][number]
 function parse(text: string, subject: string) {
   try {
     return JSON.parse(text)
@@ -88,7 +245,7 @@ function toFlag(form: Form): Flag {
   const result: Flag = {
     ...form,
     fallback: key(form.fallback),
-    experiment: form.experiment && { ...form.experiment, control: key(form.experiment.control) },
+    ...(form.experiment && { experiment: { ...form.experiment, control: key(form.experiment.control) } }),
     variants: form.variants.map((v) => buildVariant(v, form.variables)),
     rules: form.rules.map((r) => finalizeRule(ruleValue(r), form.variants)),
   }
@@ -112,7 +269,7 @@ function toFlag(form: Form): Flag {
 }
 
 function VariantSelect(
-  h: UI,
+  h: UI<FlagEditorMessage>,
   {
     variants,
     value,
@@ -121,8 +278,8 @@ function VariantSelect(
     weighted,
   }: {
     variants: Array<Pick<Variant, "key" | "name"> & { id?: string }>
-    value?: string
-    change: (v: string) => void
+    value?: string | undefined
+    change: (v: string) => FlagEditorMessage
     label: string
     weighted?: boolean
   },
@@ -132,10 +289,7 @@ function VariantSelect(
     h.select
       .attr("aria-label", label)
       .value(value ?? "")
-      .on(
-        "change",
-        handle((e) => change(e.value)),
-      )
+      .on("change", (e) => change(e.value))
       .children(
         weighted && h.option.attr("value", "").children("Weighted split"),
         weighted && h.option.attr("value", "@custom").children("Custom split"),
@@ -150,7 +304,7 @@ function VariantSelect(
 }
 
 function Numeric(
-  h: UI,
+  h: UI<FlagEditorMessage>,
   {
     label,
     value,
@@ -161,7 +315,7 @@ function Numeric(
   }: {
     label: string
     value: number
-    change: (value: number) => void
+    change: (value: number) => FlagEditorMessage
     scale?: number
     min?: number
     max?: number
@@ -175,32 +329,15 @@ function Numeric(
       .attr("min", attribute(min))
       .attr("max", attribute(max))
       .value(String(Number.isFinite(value) ? Number((value / scale).toFixed(10)) : ""))
-      .prop("oninput", (e: DomEvent<HTMLInputElement>) => {
-        const n = e.target.valueAsNumber * scale
-        change(scale === 100 ? Math.round(n) : n)
+      .on("input", ({ value }) => {
+        const n = value === "" ? NaN : Number(value) * scale
+        return change(scale === 100 ? Math.round(n) : n)
       }),
   )
 }
 
-const operators: Operator[] = [
-  "eq",
-  "neq",
-  "in",
-  "notIn",
-  "gt",
-  "gte",
-  "lt",
-  "lte",
-  "exists",
-  "contains",
-  "startsWith",
-  "endsWith",
-  "semverGte",
-  "semverLt",
-  "cidr",
-]
 function Audience(
-  h: UI,
+  h: UI<FlagEditorMessage>,
   {
     when,
     segments,
@@ -210,7 +347,7 @@ function Audience(
     when: FormRule["when"]
     segments: string[]
     flags: Flag[]
-    update: (when: FormRule["when"]) => void
+    update: (when: FormRule["when"]) => FlagEditorMessage
   },
 ) {
   return group(
@@ -218,23 +355,20 @@ function Audience(
       "Audience",
       h.select
         .value(when.kind)
-        .on(
-          "change",
-          handle((e) => {
-            const kind = e.value
-            update(
-              kind === "property"
-                ? { kind, path: "attributes.country", op: "eq", value: '"CA"' }
-                : kind === "segment"
-                  ? { kind, segment: segments[0] }
-                  : kind === "flag"
-                    ? { kind, flag: flags[0].key, variant: flags[0].variants[0].key }
-                    : kind === "custom"
-                      ? { kind, json: pretty({ all: [{ path: "attributes.staff", op: "eq", value: true }] }) }
-                      : { kind: "everyone" },
-            )
-          }),
-        )
+        .on("change", (e) => {
+          const kind = e.value
+          return update(
+            kind === "property"
+              ? { kind, path: "attributes.country", op: "eq", value: '"CA"' }
+              : kind === "segment"
+                ? { kind, segment: segments[0] }
+                : kind === "flag"
+                  ? { kind, flag: flags[0].key, variant: flags[0].variants[0].key }
+                  : kind === "custom"
+                    ? { kind, json: pretty({ all: [{ path: "attributes.staff", op: "eq", value: true }] }) }
+                    : { kind: "everyone" },
+          )
+        })
         .children(
           h.option.attr("value", "everyone").children("Everyone"),
           h.option.attr("value", "property").children("Match property"),
@@ -247,27 +381,20 @@ function Audience(
       h.div.class("triple").children(
         h.label(
           "Property path",
-          h.input.value(when.path).on(
-            "input",
-            handle((e) => update({ ...when, path: e.value })),
-          ),
+          h.input.value(when.path).on("input", (e) => update({ ...when, path: e.value })),
         ),
         h.label(
           "Operator",
           h.select
             .value(when.op)
-            .on(
-              "change",
-              handle((e) => update({ ...when, op: e.value as Operator })),
+            .on("change", (e) =>
+              Schema.is(Operators)(e.value) ? update({ ...when, op: e.value }) : undefined,
             )
-            .children(operators.map((op) => h.option.key(op).children(op))),
+            .children(Operators.literals.map((op) => h.option.key(op).children(op))),
         ),
         h.label(
           "Value (JSON)",
-          h.input.value(when.value).on(
-            "input",
-            handle((e) => update({ ...when, value: e.value })),
-          ),
+          h.input.value(when.value).on("input", (e) => update({ ...when, value: e.value })),
         ),
       ),
     when.kind === "segment" &&
@@ -275,10 +402,7 @@ function Audience(
         "Segment",
         h.select
           .value(when.segment)
-          .on(
-            "change",
-            handle((e) => update({ ...when, segment: e.value })),
-          )
+          .on("change", (e) => update({ ...when, segment: e.value }))
           .children(segments.map((k) => h.option.key(k).children(k))),
       ),
     when.kind === "flag" &&
@@ -287,13 +411,10 @@ function Audience(
           "Prerequisite",
           h.select
             .value(when.flag)
-            .on(
-              "change",
-              handle((e) => {
-                const next = flags.find((f) => f.key === e.value)!
-                update({ ...when, flag: next.key, variant: next.variants[0].key })
-              }),
-            )
+            .on("change", (e) => {
+              const next = flags.find((f) => f.key === e.value)!
+              return update({ ...when, flag: next.key, variant: next.variants[0].key })
+            })
             .children(flags.map((f) => h.option.key(f.key).children(f.key))),
         ),
         VariantSelect(h, {
@@ -310,16 +431,13 @@ function Audience(
           .attr("spellcheck", "false")
           .attr("rows", "6")
           .value(when.json)
-          .on(
-            "input",
-            handle((e) => update({ ...when, json: e.value })),
-          ),
+          .on("input", (e) => update({ ...when, json: e.value })),
       ),
   )
 }
 
 function Timestamp(
-  h: UI,
+  h: UI<FlagEditorMessage>,
   {
     label,
     value,
@@ -327,7 +445,7 @@ function Timestamp(
   }: {
     label: string
     value: string
-    change: (iso: string) => void
+    change: (iso: string) => FlagEditorMessage
   },
 ) {
   const utc = Number.isFinite(Date.parse(value)) ? new Date(value).toISOString().slice(0, -1) : ""
@@ -337,15 +455,13 @@ function Timestamp(
       .attr("type", "datetime-local")
       .attr("step", "any")
       .value(utc)
-      .on(
-        "input",
-        handle((e) => change(e.value ? e.value + "Z" : "")),
-      ),
+      .on("input", (e) => change(e.value ? e.value + "Z" : "")),
   )
 }
 
-function changeSchedule(rule: FormRule, kind: string): Partial<FormRule> {
-  const now = Math.floor(Date.now() / 60000) * 60000
+function changeSchedule(rule: FormRule, kind: typeof Schedule.Type, at: number): FormRule {
+  const now = Math.floor(at / 60000) * 60000
+  const base = Struct.omit(rule, ["rollout", "steps", "ramp"])
   const from = rule.ramp?.from ?? rule.steps?.[0].rollout ?? 0
   const to = rule.ramp?.to ?? rule.steps?.at(-1)?.rollout ?? rule.rollout ?? 10000
   const start = rule.ramp?.start ?? rule.steps?.[0].at ?? new Date(now).toISOString()
@@ -354,27 +470,26 @@ function changeSchedule(rule: FormRule, kind: string): Partial<FormRule> {
     (rule.steps && rule.steps.length > 1
       ? rule.steps.at(-1)!.at
       : new Date((Number.isFinite(Date.parse(start)) ? Date.parse(start) : now) + 86400000).toISOString())
-  if (kind === "ramp") return { rollout: undefined, steps: undefined, ramp: { start, end, from, to } }
+  if (kind === "ramp") return { ...base, ramp: { start, end, from, to } }
   if (kind === "steps")
     return {
-      rollout: undefined,
-      ramp: undefined,
+      ...base,
       steps: [
         { at: start, rollout: rule.ramp ? from : Math.min(1000, to) },
         { at: end, rollout: to },
       ],
     }
-  return { rollout: to, ramp: undefined, steps: undefined }
+  return { ...base, rollout: to }
 }
 
 function ScheduledSteps(
-  h: UI,
+  h: UI<FlagEditorMessage>,
   {
     steps,
     change,
   }: {
     steps: NonNullable<Rule["steps"]>
-    change: (steps: NonNullable<Rule["steps"]>) => void
+    change: (steps: NonNullable<Rule["steps"]>) => FlagEditorMessage
   },
 ) {
   const last = steps.at(-1)!
@@ -406,39 +521,31 @@ function ScheduledSteps(
             .class("icon ghost")
             .attr("aria-label", `Remove step ${j + 1}`)
             .disabled(steps.length === 1)
-            .on(
-              "click",
-              handle(() => change(steps.filter((_, index) => index !== j))),
-            )
+            .on("click", () => change(steps.filter((_, index) => index !== j)))
             .children(Trash2(h)),
         ),
     ),
     h.button
       .class("start")
       .disabled(steps.length >= 64 || !Number.isFinite(Date.parse(last.at)))
-      .on(
-        "click",
-        handle(() =>
-          change([
-            ...steps,
-            { at: new Date(Date.parse(last.at) + 86400000).toISOString(), rollout: last.rollout },
-          ]),
-        ),
+      .on("click", () =>
+        change([
+          ...steps,
+          { at: new Date(Date.parse(last.at) + 86400000).toISOString(), rollout: last.rollout },
+        ]),
       )
       .children(Plus(h), "Add step"),
   )
 }
 
 function Targeting(
-  h: UI,
+  h: UI<FlagEditorMessage>,
   {
     form,
     config,
-    update,
   }: {
     form: Form
     config: Config
-    update: (patch: Partial<Form>) => void
   },
 ) {
   const rules = form.rules
@@ -450,13 +557,9 @@ function Targeting(
       h.input
         .attr("placeholder", "Leave blank to use the subject ID")
         .value(form.group ?? "")
-        .on(
-          "input",
-          handle((e) => update({ group: e.value || undefined })),
-        ),
+        .on("input", ({ value }) => FlagEditorMessage.UpdatedGroup({ group: value })),
     ),
     rules.map((r, i) => {
-      const patch = (p: Partial<FormRule>) => update({ rules: rules.with(i, { ...r, ...p }) })
       return h.div
         .class("card stack pad")
         .key(String(i))
@@ -469,27 +572,20 @@ function Targeting(
                   .class("icon ghost")
                   .attr("title", "Move up")
                   .attr("aria-label", "Move up")
-                  .on(
-                    "click",
-                    handle(() => update({ rules: rules.with(i - 1, r).with(i, rules[i - 1]) })),
-                  )
+                  .on("click", FlagEditorMessage.ClickedMoveRule({ index: i }))
                   .children(ArrowUp(h)),
               h.button
                 .class("icon ghost")
                 .attr("aria-label", "Remove rule")
-                .on(
-                  "click",
-                  handle(() => update({ rules: rules.filter((v) => v !== r) })),
-                )
+                .on("click", FlagEditorMessage.ClickedRemoveRule({ index: i }))
                 .children(Trash2(h)),
             ),
           ),
           h.label(
             "Name",
-            h.input.value(r.name).on(
-              "input",
-              handle((e) => patch({ name: e.value })),
-            ),
+            h.input
+              .value(r.name)
+              .on("input", ({ value }) => FlagEditorMessage.UpdatedRuleName({ index: i, name: value })),
           ),
           rules
             .slice(0, i)
@@ -508,7 +604,7 @@ function Targeting(
             when: r.when,
             flags: config.flags.filter((f) => f.key !== form.key),
             segments: Object.keys(config.segments),
-            update: (when) => patch({ when }),
+            update: (when) => FlagEditorMessage.UpdatedAudience({ index: i, when }),
           }),
           !form.experiment &&
             h.label(
@@ -517,10 +613,7 @@ function Targeting(
                 .attr("placeholder", "attributes.accountId")
                 .value(r.bucketBy ?? "")
                 .attr("spellcheck", "false")
-                .on(
-                  "input",
-                  handle((e) => patch({ bucketBy: e.value || undefined })),
-                ),
+                .on("input", ({ value }) => FlagEditorMessage.UpdatedBucket({ index: i, bucketBy: value })),
               h.small(
                 "Override the assignment ID for this rule’s rollout and variant. A missing property skips the rule.",
               ),
@@ -531,9 +624,10 @@ function Targeting(
               h.select
                 .attr("aria-label", "Rollout schedule")
                 .value(r.steps ? "steps" : r.ramp ? "ramp" : "fixed")
-                .on(
-                  "change",
-                  handle((e) => patch(changeSchedule(r, e.value))),
+                .on("change", ({ value }) =>
+                  Schema.is(Schedule)(value)
+                    ? FlagEditorMessage.ChangedSchedule({ index: i, kind: value })
+                    : undefined,
                 )
                 .children(
                   h.option.attr("value", "fixed").children("Fixed percentage"),
@@ -547,12 +641,7 @@ function Targeting(
                 variants: form.variants,
                 value: r.weights ? "@custom" : r.variant,
                 weighted: true,
-                change: (variant) =>
-                  patch(
-                    variant === "@custom"
-                      ? { variant: undefined, weights: splitWeights(form.variants) }
-                      : { variant: variant || undefined, weights: undefined },
-                  ),
+                change: (variant) => FlagEditorMessage.SelectedServing({ index: i, variant }),
               }),
           ),
           r.weights &&
@@ -560,21 +649,25 @@ function Targeting(
               index: i,
               variants: form.variants,
               weights: r.weights,
-              change: (weights) => patch({ weights }),
+              change: (weights) => FlagEditorMessage.UpdatedWeights({ index: i, weights }),
             }),
           r.steps
-            ? ScheduledSteps(h, { steps: r.steps, change: (steps) => patch({ steps }) })
+            ? ScheduledSteps(h, {
+                steps: r.steps,
+                change: (steps) => FlagEditorMessage.UpdatedSteps({ index: i, steps }),
+              })
             : r.ramp
               ? h.div.class("columns").children(
                   Timestamp(h, {
                     label: "Starts (UTC)",
                     value: r.ramp.start,
-                    change: (start) => patch({ ramp: { ...r.ramp!, start } }),
+                    change: (start) =>
+                      FlagEditorMessage.UpdatedRamp({ index: i, ramp: { ...r.ramp!, start } }),
                   }),
                   Timestamp(h, {
                     label: "Ends (UTC)",
                     value: r.ramp.end,
-                    change: (end) => patch({ ramp: { ...r.ramp!, end } }),
+                    change: (end) => FlagEditorMessage.UpdatedRamp({ index: i, ramp: { ...r.ramp!, end } }),
                   }),
                   Numeric(h, {
                     label: "From (%)",
@@ -582,7 +675,7 @@ function Targeting(
                     scale: 100,
                     min: 0,
                     max: 100,
-                    change: (from) => patch({ ramp: { ...r.ramp!, from } }),
+                    change: (from) => FlagEditorMessage.UpdatedRamp({ index: i, ramp: { ...r.ramp!, from } }),
                   }),
                   Numeric(h, {
                     label: "To (%)",
@@ -590,7 +683,7 @@ function Targeting(
                     scale: 100,
                     min: 0,
                     max: 100,
-                    change: (to) => patch({ ramp: { ...r.ramp!, to } }),
+                    change: (to) => FlagEditorMessage.UpdatedRamp({ index: i, ramp: { ...r.ramp!, to } }),
                   }),
                 )
               : Numeric(h, {
@@ -599,26 +692,18 @@ function Targeting(
                   scale: 100,
                   min: 0,
                   max: 100,
-                  change: (rollout) => patch({ rollout }),
+                  change: (rollout) => FlagEditorMessage.UpdatedRollout({ index: i, rollout }),
                 }),
         )
     }),
-    h.button
-      .class("start")
-      .on(
-        "click",
-        handle(() =>
-          update({ rules: [...rules, { name: `Rule ${rules.length + 1}`, when: { kind: "everyone" } }] }),
-        ),
-      )
-      .children(Plus(h), "Add rule"),
+    h.button.class("start").on("click", FlagEditorMessage.ClickedAddRule()).children(Plus(h), "Add rule"),
   )
 }
 
 type CatalogMetric = { source: string; metric: Metric }
 
 function Amount(
-  h: UI,
+  h: UI<FlagEditorMessage>,
   {
     label,
     value,
@@ -630,7 +715,7 @@ function Amount(
     value: number
     min: number
     max: number
-    change: (value: number) => void
+    change: (value: number) => FlagEditorMessage
   },
 ) {
   return h.label(
@@ -641,34 +726,33 @@ function Amount(
       .attr("max", String(max))
       .attr("step", "any")
       .value(String(Number.isFinite(value) ? value : ""))
-      .prop("oninput", (e: DomEvent<HTMLInputElement>) => change(e.target.valueAsNumber)),
+      .on("input", ({ value }) => change(value === "" ? NaN : Number(value))),
   )
 }
 
 function MetricFields(
-  h: UI,
+  h: UI<FlagEditorMessage>,
   {
     metric,
     catalog,
-    guard,
-    secondary,
-    update,
+    position,
   }: {
     metric: Metric
     catalog: CatalogMetric[]
-    guard?: boolean
-    secondary?: boolean
-    update: (m: Metric) => void
+    position: typeof MetricPosition.Type
   },
 ) {
   const numeric = metric.aggregation === "sum" || metric.aggregation === "average" ? metric : undefined
+  const update = (metric: Metric) => FlagEditorMessage.UpdatedMetric({ position, metric })
+  const guard = position._tag === "Guardrail"
+  const secondary = position._tag === "Secondary"
   const role = secondary ? "Secondary" : guard ? "Guardrail" : "Primary"
   const threshold = guard ? "Max harm" : "Min gain"
   function changeKind(mode: string) {
     const { key, direction } = metric
-    if (mode === "binary") update({ key, direction, threshold: 0.01 })
+    if (mode === "binary") return update({ key, direction, threshold: 0.01 })
     if (mode === "sum" || mode === "average")
-      update({
+      return update({
         ...numeric,
         key,
         direction,
@@ -684,12 +768,9 @@ function MetricFields(
         h.select
           .attr("aria-label", `Reuse ${role.toLowerCase()} metric`)
           .value("")
-          .on(
-            "change",
-            handle((e) => {
-              if (e.value) update({ ...catalog[Number(e.value)].metric })
-            }),
-          )
+          .on("change", (e) => {
+            if (e.value) return update({ ...catalog[Number(e.value)].metric })
+          })
           .children(
             h.option.attr("value", "").children("Copy a metric…"),
             catalog.map(({ source, metric: m }, i) =>
@@ -707,10 +788,7 @@ function MetricFields(
         h.input
           .attr("placeholder", guard ? "payment-failed" : "checkout")
           .value(metric.key)
-          .on(
-            "input",
-            handle((e) => update({ ...metric, key: e.value })),
-          ),
+          .on("input", (e) => update({ ...metric, key: e.value })),
       ),
       h.label(
         role,
@@ -718,10 +796,7 @@ function MetricFields(
         h.select
           .attr("aria-label", role + " aggregation")
           .value(metric.aggregation ?? "binary")
-          .on(
-            "change",
-            handle((e) => changeKind(e.value)),
-          )
+          .on("change", (e) => changeKind(e.value))
           .children(
             h.option.attr("value", "binary").children("Binary conversion"),
             h.option.attr("value", "sum").children("Sum per unit (e.g. revenue)"),
@@ -733,9 +808,8 @@ function MetricFields(
         h.select
           .attr("aria-label", "Desired direction")
           .value(metric.direction)
-          .on(
-            "change",
-            handle((e) => update({ ...metric, direction: e.value as Metric["direction"] })),
+          .on("change", (e) =>
+            update({ ...metric, direction: e.value === "increase" ? "increase" : "decrease" }),
           )
           .children(
             h.option.attr("value", "increase").children("Increase"),
@@ -784,9 +858,12 @@ function MetricFields(
               .attr("placeholder", "USD")
               .attr("maxlength", "3")
               .value(numeric.currency ?? "")
-              .on(
-                "input",
-                handle((e) => update({ ...numeric, currency: e.value.toUpperCase() || undefined })),
+              .on("input", (e) =>
+                update(
+                  e.value
+                    ? { ...numeric, currency: e.value.toUpperCase() }
+                    : Struct.omit(numeric, ["currency"]),
+                ),
               ),
           ),
         ),
@@ -800,17 +877,15 @@ function MetricFields(
 }
 
 function ExperimentFields(
-  h: UI,
+  h: UI<FlagEditorMessage>,
   {
     config,
     experiment: exp,
     variants,
-    update,
   }: {
     config: Config
     experiment: Experiment
     variants: Array<Pick<Variant, "key" | "name"> & { id?: string }>
-    update: (patch: Partial<Experiment>) => void
   },
 ) {
   const guards = exp.guardrails ?? []
@@ -829,29 +904,26 @@ function ExperimentFields(
         h.input
           .attr("placeholder", "search-v1")
           .value(exp.id)
-          .on(
-            "input",
-            handle((e) => update({ id: e.value })),
-          ),
+          .on("input", ({ value }) => FlagEditorMessage.UpdatedExperimentId({ id: value })),
       ),
       VariantSelect(h, {
         label: "Control",
         variants,
         value: exp.control,
-        change: (control) => update({ control }),
+        change: (control) => FlagEditorMessage.SelectedControl({ control }),
       }),
       Numeric(h, {
         label: "Conversion window (hours)",
         value: exp.windowHours,
         min: 1,
         max: 2160,
-        change: (windowHours) => update({ windowHours }),
+        change: (windowHours) => FlagEditorMessage.UpdatedWindow({ windowHours }),
       }),
       Numeric(h, {
         label: "Minimum per arm",
         value: exp.minPerArm,
         min: 1,
-        change: (minPerArm) => update({ minPerArm }),
+        change: (minPerArm) => FlagEditorMessage.UpdatedMinimum({ minPerArm }),
       }),
     ),
     h.label(
@@ -859,9 +931,10 @@ function ExperimentFields(
       h.select
         .attr("aria-label", "Inference method")
         .value(exp.inference ?? "sequential")
-        .on(
-          "change",
-          handle((e) => update({ inference: e.value as Experiment["inference"] })),
+        .on("change", ({ value }) =>
+          FlagEditorMessage.SelectedInference({
+            inference: value === "bayesian" ? "bayesian" : "sequential",
+          }),
         )
         .children(
           h.option.attr("value", "sequential").children("Sequential confidence intervals"),
@@ -874,7 +947,7 @@ function ExperimentFields(
       ),
     ),
     h.h3("Success criteria"),
-    MetricFields(h, { catalog, metric: exp.primary, update: (primary) => update({ primary }) }),
+    MetricFields(h, { catalog, metric: exp.primary, position: MetricPosition.Primary() }),
     guards.map((metric, i) =>
       h.div
         .class("inline bottom")
@@ -882,17 +955,13 @@ function ExperimentFields(
         .children(
           MetricFields(h, {
             catalog,
-            guard: true,
+            position: MetricPosition.Guardrail({ index: i }),
             metric,
-            update: (m) => update({ guardrails: guards.with(i, m) }),
           }),
           h.button
             .attr("aria-label", "Remove guardrail")
             .class("icon ghost")
-            .on(
-              "click",
-              handle(() => update({ guardrails: guards.filter((g) => g !== metric) })),
-            )
+            .on("click", FlagEditorMessage.ClickedRemoveGuardrail({ index: i }))
             .children(Trash2(h)),
         ),
     ),
@@ -901,10 +970,7 @@ function ExperimentFields(
     ),
     h.button
       .class("start")
-      .on(
-        "click",
-        handle(() => update({ guardrails: [...guards, emptyMetric()] })),
-      )
+      .on("click", FlagEditorMessage.ClickedAddGuardrail())
       .children(Plus(h), "Add guardrail"),
     secondary.map((metric, i) =>
       h.div
@@ -913,26 +979,19 @@ function ExperimentFields(
         .children(
           MetricFields(h, {
             catalog,
-            secondary: true,
+            position: MetricPosition.Secondary({ index: i }),
             metric,
-            update: (m) => update({ secondary: secondary.with(i, m) }),
           }),
           h.button
             .attr("aria-label", "Remove secondary metric")
             .class("icon ghost")
-            .on(
-              "click",
-              handle(() => update({ secondary: secondary.filter((g) => g !== metric) })),
-            )
+            .on("click", FlagEditorMessage.ClickedRemoveSecondary({ index: i }))
             .children(Trash2(h)),
         ),
     ),
     h.button
       .class("start")
-      .on(
-        "click",
-        handle(() => update({ secondary: [...secondary, { ...emptyMetric(), threshold: 0 }] })),
-      )
+      .on("click", FlagEditorMessage.ClickedAddSecondary())
       .children(Plus(h), "Add secondary metric"),
     measurement &&
       h.section.class("card pad stack").children(
@@ -946,16 +1005,8 @@ function ExperimentFields(
               metric.key,
               h.select
                 .value(measurement.outcomes[metric.key] ?? "")
-                .on(
-                  "change",
-                  handle((e) =>
-                    update({
-                      measurement: {
-                        ...measurement,
-                        outcomes: { ...measurement.outcomes, [metric.key]: e.value },
-                      },
-                    }),
-                  ),
+                .on("change", ({ value }) =>
+                  FlagEditorMessage.SelectedOutcome({ key: metric.key, outcome: value }),
                 )
                 .children(
                   h.option.attr("value", "").children("Choose a definition"),
@@ -979,17 +1030,16 @@ function ExperimentFields(
       Toggle(h, {
         label: "Use layer",
         on: Boolean(exp.layer),
-        change: () => update({ layer: exp.layer ? undefined : { key: "", start: 0, end: 10000 } }),
+        change: FlagEditorMessage.ToggledLayer(),
       }),
     ),
     exp.layer &&
       h.div.class("triple").children(
         h.label(
           "Layer key",
-          h.input.value(exp.layer.key).on(
-            "input",
-            handle((e) => update({ layer: { ...exp.layer!, key: e.value } })),
-          ),
+          h.input
+            .value(exp.layer.key)
+            .on("input", ({ value }) => FlagEditorMessage.UpdatedLayerKey({ key: value })),
         ),
         Numeric(h, {
           label: "Start (%)",
@@ -997,7 +1047,7 @@ function ExperimentFields(
           min: 0,
           max: 100,
           value: exp.layer.start,
-          change: (start) => update({ layer: { ...exp.layer!, start } }),
+          change: (start) => FlagEditorMessage.UpdatedLayerStart({ start }),
         }),
         Numeric(h, {
           label: "End (%)",
@@ -1005,307 +1055,427 @@ function ExperimentFields(
           min: 0,
           max: 100,
           value: exp.layer.end,
-          change: (end) => update({ layer: { ...exp.layer!, end } }),
+          change: (end) => FlagEditorMessage.UpdatedLayerEnd({ end }),
         }),
       ),
   )
 }
 
-export const FlagEditor = screen(
-  "FlagEditor",
-  ({
-    flag,
-  }: {
-    flag: Flag
-    original?: string
-    config: Config
-    close: () => void
-    update: (config: Config) => void
-  }) => ({ form: toForm(flag), tab: "Settings", selected: "", raw: "", error: "" }),
-  (ui, { original, config, close, update }) => {
-    const [form, setForm] = ui.bind("form")
-    const [tab, setTab] = ui.bind("tab")
-    const [selected, setSelected] = ui.bind("selected")
-    const [raw, setRaw] = ui.bind("raw")
-    const [error, setError] = ui.bind("error")
-    const patch = (p: Partial<Form>) => setForm({ ...form, ...p })
-    const variants = form.variants
-    const subject = form.experiment ? "experiment" : "flag"
-    function checked(next?: Flag): Config {
-      const flags = config.flags.flatMap((f) => (f.key === original ? (next ? [next] : []) : [f]))
-      if (!original && next) flags.push(next)
-      return validateConfig({ ...config, flags })
-    }
-    function attempt(action: () => void) {
-      setError("")
-      try {
-        action()
-      } catch (err) {
-        setError(errorText(err))
-      }
-    }
-    function switchTab(next: string) {
-      if (next === tab) return
-      attempt(() => {
-        if (next === "JSON") setRaw(pretty(toFlag(form)))
-        if (tab === "JSON") {
-          const parsed: Flag = JSON.parse(raw)
-          if (!parsed) throw new Error("Enter a flag object.")
-          checked(parsed)
-          setForm(toForm(parsed))
-        }
-        setTab(next)
-      })
-    }
-    function remove(variant: DraftVariant) {
-      const next = removeVariant(variants, form.rules, variant)
-      if (form.experiment?.control === variant.id)
-        throw new Error("Select another control before removing this variant.")
-      if (
-        !window.confirm(
-          `Remove ${variant.key}? Its traffic will be shared equally among the remaining variants.`,
-        )
-      )
-        return
-      patch({ ...next, fallback: form.fallback === variant.id ? next.variants[0].id : form.fallback })
-    }
-    function startExperiment() {
-      if (variants.length < 2 || variants.some((v) => !(v.weight > 0)))
-        throw new Error(
-          "In Settings, give at least two variants traffic. Every variant needs a positive weight.",
-        )
-      if (form.rules.some((r) => r.bucketBy))
-        throw new Error(
-          "In Targeting, remove property bucketing from each rule. Experiments require a shared subject or group ID.",
-        )
-      if (form.rules.some((r) => r.weights || r.variant))
-        throw new Error(
-          "In Targeting, set Serve to Weighted split for every rule. Experiments require one shared split.",
-        )
-      setSelected("")
-      patch({ experiment: experimentDefaults(form.fallback) })
-    }
-    function endExperiment() {
-      const chosen = variants.find((v) => v.id === selected)
-      if (!chosen) throw new Error("Select a variant to serve.")
-      if (
-        !window.confirm(
-          `Serve ${chosen.key} to all matching traffic after publication? This ends enrollment and removes any layer restriction. The fallback stays unchanged.`,
-        )
-      )
-        return
-      patch({
-        experiment: undefined,
-        variants: variants.map((v) => ({ ...v, weight: v === chosen ? 10000 : 0 })),
-      })
-      setSelected("")
-      setTab("Settings")
-    }
-    return (h) => {
-      return Modal(h, {
-        title: original ? `Edit ${subject}` : `New ${subject}`,
-        label: original,
-        close,
-        wide: true,
-        children: group(
-          h.div.class("tabs").children(
-            ["Settings", "Targeting", "Experiment", "JSON"].map((name) =>
-              h.button
-                .attr("aria-pressed", tab === name ? "true" : "false")
-                .on(
-                  "click",
-                  handle(() => switchTab(name)),
-                )
-                .key(name)
-                .children(name),
-            ),
-          ),
-          h.div
-            .class("modal-body stack")
-            .key(tab)
-            .children(
-              tab === "Settings" &&
-                group(
-                  h.div.class("inline bottom").children(
-                    h.label.class("grow").children(
-                      "Flag key",
-                      h.input
-                        .value(form.key)
-                        .attr("placeholder", "checkout-redesign")
-                        .attr("spellcheck", "false")
-                        .on(
-                          "input",
-                          handle((e) => patch({ key: e.value })),
-                        ),
-                    ),
-                    h.div.class("inline status").children(
-                      Toggle(h, {
-                        on: form.enabled,
-                        label: "Enabled",
-                        change: () => patch({ enabled: !form.enabled }),
-                      }),
-                      form.enabled ? "Enabled" : "Disabled",
-                    ),
-                  ),
-                  h.label(
-                    "Description",
-                    h.input
-                      .value(form.description ?? "")
-                      .attr("placeholder", "What does this flag control?")
-                      .on(
-                        "input",
-                        handle((e) => patch({ description: e.value })),
-                      ),
-                  ),
-                  h.div.class("between").children(
-                    h.div(
-                      h.h3("Browser access"),
-                      h.small(
-                        "Allow this flag’s payload in scoped browser sessions. Keep sensitive values server-only.",
-                      ),
-                    ),
-                    Toggle(h, {
-                      label: "Allow browser access",
-                      on: !!form.browser,
-                      change: () => patch({ browser: form.browser ? undefined : true }),
-                    }),
-                  ),
-                  VariantGrid(h, {
-                    existing: Boolean(original),
-                    flagKey: form.key,
-                    variables: form.variables,
-                    variants,
-                    reserved: config.flags
-                      .filter((f) => f.key !== original)
-                      .flatMap((f) => f.variables?.map((v) => v.key) ?? []),
-                    experiment: Boolean(form.experiment),
-                    change: patch,
-                    add: (copy) => patch(addVariant(variants, form.rules, form.variables, copy)),
-                    remove,
-                    attempt,
-                  }),
-                  VariantSelect(h, {
-                    label: "Fallback when disabled or unmatched",
-                    value: form.fallback,
-                    variants,
-                    change: (fallback) => patch({ fallback }),
-                  }),
-                  h.p(
-                    "Use Targeting to set rollout and audiences. The default rule sends everyone through the variant split.",
-                  ),
-                ),
-              tab === "Targeting" && Targeting(h, { form, config, update: patch }),
-              tab === "Experiment" &&
-                (form.experiment
-                  ? group(
-                      ExperimentFields(h, {
-                        config,
-                        experiment: form.experiment,
-                        variants,
-                        update: (p) => patch({ experiment: { ...form.experiment!, ...p } }),
-                      }),
-                      h.section.class("card stack pad").children(
-                        h.h3("End experiment"),
-                        h.p(
-                          "Keep all values and targeting rules. After publication one variant gets all matching traffic, including units outside the experiment layer. Past results remain available by experiment ID.",
-                        ),
-                        h.label(
-                          "Variant to keep",
-                          h.select
-                            .value(selected)
-                            .on(
-                              "change",
-                              handle((e) => setSelected(e.value)),
-                            )
-                            .children(
-                              h.option.attr("value", "").children("Select a variant"),
-                              variants.map((v) =>
-                                h.option
-                                  .attr("value", v.id)
-                                  .key(v.id)
-                                  .children(v.name ?? v.key, " ", v.name && "(" + v.key + ")"),
-                              ),
-                            ),
-                        ),
-                        h.button
-                          .class("start")
-                          .disabled(!selected)
-                          .on(
-                            "click",
-                            handle(() => attempt(endExperiment)),
-                          )
-                          .children("End and serve variant"),
-                      ),
-                    )
-                  : [
-                      h.h3("Test these variants"),
-                      h.p(
-                        "Measure one conversion event and optional guardrails. Each audience uses the same weighted split. Give every variant traffic in Settings and remove forced variants and custom splits in Targeting.",
-                      ),
-                      h.p(
-                        "Adding an experiment ID changes assignment buckets. Review the impact in Simulator before publishing.",
-                      ),
-                      h.button
-                        .class("start")
-                        .on(
-                          "click",
-                          handle(() => attempt(startExperiment)),
-                        )
-                        .children(FlaskConical(h), "Set up experiment"),
-                    ]),
-              tab === "JSON" &&
-                h.textarea
-                  .attr("rows", "20")
-                  .attr("aria-label", "Flag JSON")
-                  .attr("spellcheck", "false")
-                  .value(raw)
-                  .on(
-                    "input",
-                    handle((e) => setRaw(e.value)),
-                  ),
-            ),
-          h.footer(
-            error && Alert(h, { children: error }),
-            original &&
-              h.button
-                .class("danger")
-                .on(
-                  "click",
-                  handle(() => {
-                    if (window.confirm(`Remove flag ${original} from the draft?`))
-                      attempt(() => update(checked()))
-                  }),
-                )
-                .children(Trash2(h), "Delete"),
-            h.button.on("click", handle(close)).children("Cancel"),
-            h.button
-              .class("primary")
-              .on(
-                "click",
-                handle(() =>
-                  attempt(() => {
-                    const next = tab === "JSON" ? JSON.parse(raw) : toFlag(form)
-                    if (!next) throw new Error("Enter a flag object.")
-                    if (tab !== "JSON" && !next.key.trim()) {
-                      setTab("Settings")
-                      throw new Error("Choose a flag key.")
-                    }
-                    if (
-                      tab !== "JSON" &&
-                      next.experiment &&
-                      (!next.experiment.id || !next.experiment.primary.key)
-                    ) {
-                      setTab("Experiment")
-                      throw new Error("Set an experiment ID and primary event.")
-                    }
-                    update(checked(next))
-                  }),
-                ),
-              )
-              .children("Save draft"),
-          ),
+function checked({ config, original }: typeof FlagEditorProps.Type, next?: Flag) {
+  const flags = config.flags.flatMap((f) => (f.key === original ? (next ? [next] : []) : [f]))
+  if (!original && next) flags.push(next)
+  return validateConfig({ ...config, flags })
+}
+function readFlag(raw: string): Flag {
+  const next = JSON.parse(raw)
+  if (!next || typeof next !== "object" || Array.isArray(next)) throw new Error("Enter a flag object.")
+  return next
+}
+
+const clickedTab = FlagEditorDef.update("ClickedTab", ($, { tab }) => {
+  const { model, props } = $
+  if (tab === model.tab) return model
+  return Result.match(
+    Result.try(() => {
+      if (tab === "JSON") return { ...model, raw: pretty(toFlag(model.form)) }
+      if (model.tab !== "JSON") return model
+      const flag = readFlag(model.raw)
+      checked(props, flag)
+      return { ...model, form: toForm(flag) }
+    }),
+    {
+      onSuccess: (next) => $.set({ ...next, tab, error: "" }),
+      onFailure: (error) => $.evolve({ error: errorText(error) }),
+    },
+  )
+})
+
+const clickedSave = FlagEditorDef.update("ClickedSave", ($) => {
+  const { form, tab, raw } = $.model
+  if (tab !== "JSON") {
+    if (!form.key.trim()) return $.evolve({ tab: "Settings", error: "Choose a flag key." })
+    if (form.experiment && (!form.experiment.id || !form.experiment.primary.key))
+      return $.evolve({ tab: "Experiment", error: "Set an experiment ID and primary event." })
+  }
+  return Result.match(
+    Result.try(() => checked($.props, tab === "JSON" ? readFlag(raw) : toFlag(form))),
+    {
+      onSuccess: (config) => $.emit(FlagEditorEvents.Saved({ config })),
+      onFailure: (error) => $.evolve({ error: errorText(error) }),
+    },
+  )
+})
+
+function withoutVariant(form: Form, id: string): Form {
+  const variant = form.variants.find((v) => v.id === id)
+  if (!variant) throw new Error("Choose a variant to remove.")
+  if (form.experiment?.control === id) throw new Error("Select another control before removing this variant.")
+  const next = removeVariant(form.variants, form.rules, variant)
+  return { ...form, ...next, fallback: form.fallback === id ? next.variants[0].id : form.fallback }
+}
+
+const clickedStartExperiment = FlagEditorDef.update("ClickedStartExperiment", ($) => {
+  const { form } = $.model
+  if (form.variants.length < 2 || form.variants.some((v) => !(v.weight > 0)))
+    return $.evolve({
+      error: "In Settings, give at least two variants traffic. Every variant needs a positive weight.",
+    })
+  if (form.rules.some((r) => r.bucketBy))
+    return $.evolve({
+      error:
+        "In Targeting, remove property bucketing from each rule. Experiments require a shared subject or group ID.",
+    })
+  if (form.rules.some((r) => r.weights || r.variant))
+    return $.evolve({
+      error:
+        "In Targeting, set Serve to Weighted split for every rule. Experiments require one shared split.",
+    })
+  return $.evolve({
+    form: { ...form, experiment: experimentDefaults(form.fallback) },
+    selected: "",
+    error: "",
+  })
+})
+
+const clickedEndExperiment = FlagEditorDef.update("ClickedEndExperiment", ($) => {
+  const chosen = $.model.form.variants.find((v) => v.id === $.model.selected)
+  if (!chosen) return $.evolve({ error: "Select a variant to serve." })
+  return $.run(
+    ConfirmFlagChange.make({
+      prompt: `Serve ${chosen.key} to all matching traffic after publication? This ends enrollment and removes any layer restriction. The fallback stays unchanged.`,
+    }).pipe(Command.map((confirmed) => FlagEditorMessage.CompletedConfirmEnd({ id: chosen.id, confirmed }))),
+  )
+})
+
+const editorUpdate = FlagEditorDef.update(($, message) => {
+  const { form } = $.model
+  const { rules, variants, experiment } = form
+  const changed = (form: Form) => $.evolve({ form, error: "" })
+  const editRule = (index: number, rule: FormRule) => changed({ ...form, rules: rules.with(index, rule) })
+  const study = (edit: (current: Experiment) => Experiment) =>
+    experiment ? changed({ ...form, experiment: edit(experiment) }) : $.model
+  const editLayer = (patch: Partial<NonNullable<Experiment["layer"]>>) =>
+    study((e) => (e.layer ? { ...e, layer: { ...e.layer, ...patch } } : e))
+  return FlagEditorMessage.match(message, {
+    ClickedTab: (tab) => clickedTab($, tab),
+    ClickedSave: (save) => clickedSave($, save),
+    RequestedCloseDialog: () => $.emit(FlagEditorEvents.RequestedClose()),
+    UpdatedKey: ({ key }) => changed({ ...form, key }),
+    ToggledEnabled: () => changed({ ...form, enabled: !form.enabled }),
+    UpdatedDescription: ({ description }) => changed({ ...form, description }),
+    ToggledBrowser: () => changed(form.browser ? Struct.omit(form, ["browser"]) : { ...form, browser: true }),
+    SelectedFallback: ({ fallback }) => changed({ ...form, fallback }),
+    UpdatedJson: ({ raw }) => $.evolve({ raw, error: "" }),
+    RequestedVariantGridValues: ({ variables, variants }) =>
+      changed(
+        variables ? { ...form, variables, variants } : { ...Struct.omit(form, ["variables"]), variants },
+      ),
+    RequestedAddVariantGridColumn: ({ copy }) =>
+      changed({
+        ...form,
+        ...addVariant(
+          variants,
+          rules,
+          form.variables,
+          variants.find((v) => v.id === copy),
         ),
-      })
-    }
-  },
-)
+      }),
+    FailedVariantGridConversion: ({ reason }) => $.evolve({ error: reason }),
+    RequestedRemoveVariantGridColumn: ({ id }) => {
+      const variant = variants.find((v) => v.id === id)
+      if (!variant) return $.model
+      const result = Result.try(() => withoutVariant(form, id))
+      if (Result.isFailure(result)) return $.evolve({ error: errorText(result.failure) })
+      return $.run(
+        ConfirmFlagChange.make({
+          prompt: `Remove ${variant.key}? Its traffic will be shared equally among the remaining variants.`,
+        }).pipe(Command.map((confirmed) => FlagEditorMessage.CompletedConfirmRemoval({ id, confirmed }))),
+      )
+    },
+    CompletedConfirmRemoval: ({ id, confirmed }) =>
+      !confirmed
+        ? $.model
+        : Result.match(
+            Result.try(() => withoutVariant(form, id)),
+            {
+              onSuccess: changed,
+              onFailure: (error) => $.evolve({ error: errorText(error) }),
+            },
+          ),
+    UpdatedGroup: ({ group }) => changed(group ? { ...form, group } : Struct.omit(form, ["group"])),
+    ClickedAddRule: () =>
+      changed({
+        ...form,
+        rules: [...rules, { name: `Rule ${rules.length + 1}`, when: { kind: "everyone" } }],
+      }),
+    ClickedMoveRule: ({ index }) =>
+      changed({ ...form, rules: rules.with(index - 1, rules[index]).with(index, rules[index - 1]) }),
+    ClickedRemoveRule: ({ index }) => changed({ ...form, rules: rules.filter((_, i) => i !== index) }),
+    UpdatedRuleName: ({ index, name }) => editRule(index, { ...rules[index], name }),
+    UpdatedAudience: ({ index, when }) => editRule(index, { ...rules[index], when }),
+    UpdatedBucket: ({ index, bucketBy }) =>
+      editRule(index, bucketBy ? { ...rules[index], bucketBy } : Struct.omit(rules[index], ["bucketBy"])),
+    ChangedSchedule: ({ index, kind }) => $.run(ReadScheduleTime.make({ index, kind })),
+    CompletedReadScheduleTime: ({ index, kind, now }) =>
+      editRule(index, changeSchedule(rules[index], kind, now)),
+    SelectedServing: ({ index, variant }) => {
+      const base = Struct.omit(rules[index], ["variant", "weights"])
+      return editRule(
+        index,
+        variant === "@custom"
+          ? { ...base, weights: splitWeights(variants) }
+          : variant
+            ? { ...base, variant }
+            : base,
+      )
+    },
+    UpdatedWeights: ({ index, weights }) => editRule(index, { ...rules[index], weights }),
+    UpdatedSteps: ({ index, steps }) => editRule(index, { ...rules[index], steps }),
+    UpdatedRamp: ({ index, ramp }) => editRule(index, { ...rules[index], ramp }),
+    UpdatedRollout: ({ index, rollout }) => editRule(index, { ...rules[index], rollout }),
+    ClickedStartExperiment: (start) => clickedStartExperiment($, start),
+    UpdatedExperimentId: ({ id }) => study((e) => ({ ...e, id })),
+    SelectedControl: ({ control }) => study((e) => ({ ...e, control })),
+    UpdatedWindow: ({ windowHours }) => study((e) => ({ ...e, windowHours })),
+    UpdatedMinimum: ({ minPerArm }) => study((e) => ({ ...e, minPerArm })),
+    SelectedInference: ({ inference }) => study((e) => ({ ...e, inference })),
+    UpdatedMetric: ({ position, metric }) =>
+      study((e) =>
+        MetricPosition.match(position, {
+          Primary: () => ({ ...e, primary: metric }),
+          Guardrail: ({ index }) => ({ ...e, guardrails: (e.guardrails ?? []).with(index, metric) }),
+          Secondary: ({ index }) => ({ ...e, secondary: (e.secondary ?? []).with(index, metric) }),
+        }),
+      ),
+    ClickedAddGuardrail: () => study((e) => ({ ...e, guardrails: [...(e.guardrails ?? []), emptyMetric()] })),
+    ClickedRemoveGuardrail: ({ index }) =>
+      study((e) => ({ ...e, guardrails: (e.guardrails ?? []).filter((_, i) => i !== index) })),
+    ClickedAddSecondary: () =>
+      study((e) => ({ ...e, secondary: [...(e.secondary ?? []), { ...emptyMetric(), threshold: 0 }] })),
+    ClickedRemoveSecondary: ({ index }) =>
+      study((e) => ({ ...e, secondary: (e.secondary ?? []).filter((_, i) => i !== index) })),
+    SelectedOutcome: ({ key, outcome }) =>
+      study((e) =>
+        e.measurement
+          ? {
+              ...e,
+              measurement: { ...e.measurement, outcomes: { ...e.measurement.outcomes, [key]: outcome } },
+            }
+          : e,
+      ),
+    ToggledLayer: () =>
+      study((e) =>
+        e.layer ? Struct.omit(e, ["layer"]) : { ...e, layer: { key: "", start: 0, end: 10000 } },
+      ),
+    UpdatedLayerKey: ({ key }) => editLayer({ key }),
+    UpdatedLayerStart: ({ start }) => editLayer({ start }),
+    UpdatedLayerEnd: ({ end }) => editLayer({ end }),
+    SelectedWinner: ({ id }) => $.evolve({ selected: id }),
+    ClickedEndExperiment: (end) => clickedEndExperiment($, end),
+    CompletedConfirmEnd: ({ id, confirmed }) =>
+      !confirmed
+        ? $.model
+        : $.evolve({
+            form: {
+              ...Struct.omit(form, ["experiment"]),
+              variants: variants.map((v) => ({ ...v, weight: v.id === id ? 10000 : 0 })),
+            },
+            tab: "Settings",
+            selected: "",
+            error: "",
+          }),
+    ClickedDelete: () =>
+      $.run(
+        ConfirmFlagChange.make({
+          prompt: `Remove flag ${$.props.original} from the draft?`,
+        }).pipe(Command.map((confirmed) => FlagEditorMessage.CompletedConfirmDelete({ confirmed }))),
+      ),
+    CompletedConfirmDelete: ({ confirmed }) =>
+      !confirmed
+        ? $.model
+        : Result.match(
+            Result.try(() => checked($.props)),
+            {
+              onSuccess: (config) => $.emit(FlagEditorEvents.Saved({ config })),
+              onFailure: (error) => $.evolve({ error: errorText(error) }),
+            },
+          ),
+  })
+})
+
+const editorView = FlagEditorDef.view((h, { form, tab, selected, raw, error }) => {
+  const { config, original } = h.props
+  const { variants } = form
+  const subject = form.experiment ? "experiment" : "flag"
+  const close = FlagEditorMessage.RequestedCloseDialog()
+  return Modal(h, {
+    title: original ? `Edit ${subject}` : `New ${subject}`,
+    label: original,
+    close,
+    wide: true,
+    children: group(
+      h.div.class("tabs").children(
+        Tab.literals.map((name) =>
+          h.button
+            .attr("aria-pressed", tab === name ? "true" : "false")
+            .on("click", FlagEditorMessage.ClickedTab({ tab: name }))
+            .key(name)
+            .children(name),
+        ),
+      ),
+      h.div
+        .class("modal-body stack")
+        .key(tab)
+        .children(
+          tab === "Settings" &&
+            group(
+              h.div.class("inline bottom").children(
+                h.label.class("grow").children(
+                  "Flag key",
+                  h.input
+                    .value(form.key)
+                    .attr("placeholder", "checkout-redesign")
+                    .attr("spellcheck", "false")
+                    .on("input", ({ value }) => FlagEditorMessage.UpdatedKey({ key: value })),
+                ),
+                h.div.class("inline status").children(
+                  Toggle(h, {
+                    on: form.enabled,
+                    label: "Enabled",
+                    change: FlagEditorMessage.ToggledEnabled(),
+                  }),
+                  form.enabled ? "Enabled" : "Disabled",
+                ),
+              ),
+              h.label(
+                "Description",
+                h.input
+                  .value(form.description ?? "")
+                  .attr("placeholder", "What does this flag control?")
+                  .on("input", ({ value }) => FlagEditorMessage.UpdatedDescription({ description: value })),
+              ),
+              h.div.class("between").children(
+                h.div(
+                  h.h3("Browser access"),
+                  h.small(
+                    "Allow this flag’s payload in scoped browser sessions. Keep sensitive values server-only.",
+                  ),
+                ),
+                Toggle(h, {
+                  label: "Allow browser access",
+                  on: !!form.browser,
+                  change: FlagEditorMessage.ToggledBrowser(),
+                }),
+              ),
+              VariantGrid(h, {
+                props: {
+                  existing: Boolean(original),
+                  flagKey: form.key,
+                  variables: form.variables ?? null,
+                  variants,
+                  reserved: config.flags
+                    .filter((f) => f.key !== original)
+                    .flatMap((f) => f.variables?.map((v) => v.key) ?? []),
+                  experiment: Boolean(form.experiment),
+                },
+                onEmit: {
+                  RequestedGrid: ({ variants, variables }) =>
+                    FlagEditorMessage.RequestedVariantGridValues({ variants, variables }),
+                  RequestedAdd: ({ copy }) => FlagEditorMessage.RequestedAddVariantGridColumn({ copy }),
+                  RequestedRemove: ({ id }) => FlagEditorMessage.RequestedRemoveVariantGridColumn({ id }),
+                  FailedConversion: ({ reason }) => FlagEditorMessage.FailedVariantGridConversion({ reason }),
+                },
+              }),
+              VariantSelect(h, {
+                label: "Fallback when disabled or unmatched",
+                value: form.fallback,
+                variants,
+                change: (fallback) => FlagEditorMessage.SelectedFallback({ fallback }),
+              }),
+              h.p(
+                "Use Targeting to set rollout and audiences. The default rule sends everyone through the variant split.",
+              ),
+            ),
+          tab === "Targeting" && Targeting(h, { form, config }),
+          tab === "Experiment" &&
+            (form.experiment
+              ? group(
+                  ExperimentFields(h, {
+                    config,
+                    experiment: form.experiment,
+                    variants,
+                  }),
+                  h.section.class("card stack pad").children(
+                    h.h3("End experiment"),
+                    h.p(
+                      "Keep all values and targeting rules. After publication one variant gets all matching traffic, including units outside the experiment layer. Past results remain available by experiment ID.",
+                    ),
+                    h.label(
+                      "Variant to keep",
+                      h.select
+                        .attr("aria-label", "Variant to keep")
+                        .value(selected)
+                        .on("change", ({ value }) => FlagEditorMessage.SelectedWinner({ id: value }))
+                        .children(
+                          h.option.attr("value", "").children("Select a variant"),
+                          variants.map((v) =>
+                            h.option
+                              .attr("value", v.id)
+                              .key(v.id)
+                              .children(v.name ?? v.key, " ", v.name && "(" + v.key + ")"),
+                          ),
+                        ),
+                    ),
+                    h.button
+                      .class("start")
+                      .disabled(!selected)
+                      .on("click", FlagEditorMessage.ClickedEndExperiment())
+                      .children("End and serve variant"),
+                  ),
+                )
+              : [
+                  h.h3("Test these variants"),
+                  h.p(
+                    "Measure one conversion event and optional guardrails. Each audience uses the same weighted split. Give every variant traffic in Settings and remove forced variants and custom splits in Targeting.",
+                  ),
+                  h.p(
+                    "Adding an experiment ID changes assignment buckets. Review the impact in Simulator before publishing.",
+                  ),
+                  h.button
+                    .class("start")
+                    .on("click", FlagEditorMessage.ClickedStartExperiment())
+                    .children(FlaskConical(h), "Set up experiment"),
+                ]),
+          tab === "JSON" &&
+            h.textarea
+              .attr("rows", "20")
+              .attr("aria-label", "Flag JSON")
+              .attr("spellcheck", "false")
+              .value(raw)
+              .on("input", ({ value }) => FlagEditorMessage.UpdatedJson({ raw: value })),
+        ),
+      h.footer(
+        error && Alert(h, { children: error }),
+        original &&
+          h.button
+            .class("danger")
+            .on("click", FlagEditorMessage.ClickedDelete())
+            .children(Trash2(h), "Delete"),
+        h.button.on("click", close).children("Cancel"),
+        h.button.class("primary").on("click", FlagEditorMessage.ClickedSave()).children("Save draft"),
+      ),
+    ),
+  })
+})
+
+export const FlagEditor = FlagEditorDef.make({
+  init: ({ props }) => ({
+    form: toForm(props.flag),
+    tab: "Settings" as const,
+    selected: "",
+    raw: "",
+    error: "",
+  }),
+  update: editorUpdate,
+  view: editorView,
+}).pipe(Component.provide(ConfirmFlagChange.layer))

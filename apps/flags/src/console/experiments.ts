@@ -1,12 +1,16 @@
-import { group, type UI, type DomEvent, handle } from "./view"
-import { Effect } from "effect"
-import { screen } from "./screen"
+import { Command, Component, Query, UiSchema } from "@effect/ui"
+import { Html } from "@effect/ui/html"
+import { Effect, Schema } from "effect"
+import { AsyncResult } from "effect/reactivity"
+import { group, type UI } from "./view"
+import { ConfigSchema, ConsoleApi, FlagSchema, RequestError, Session } from "./api"
+import { failureMessage } from "./effects"
+import { ExperimentSchema } from "./variant-form"
 import { Planner } from "./planner"
 import { ChartNoAxesColumn, FlaskConical, Pencil, Plus, RefreshCw, Search } from "./icons"
-import type { Config, Experiment, Flag, Metric } from "../core/types.js"
+import type { Metric } from "../core/types.js"
 import { metricsFor } from "../core/measurement.js"
 import type { Report } from "../core/stats.js"
-import { request, getResource, type Session } from "./api"
 import { Alert, Heading, Modal, ResourceState, count, percent } from "./ui"
 import { Allocation } from "./flags"
 
@@ -20,8 +24,8 @@ const decisions = {
 const pp = (n: number) =>
   (100 * n).toLocaleString(undefined, { maximumFractionDigits: 2, signDisplay: "exceptZero" })
 
-export function MetricReport(
-  h: UI,
+export function MetricReport<M>(
+  h: UI<M>,
   { metric, index, report }: { metric: Metric; index: number; report: Report },
 ) {
   const numeric = metric.aggregation === "sum" || metric.aggregation === "average" ? metric : undefined
@@ -125,51 +129,187 @@ export function MetricReport(
   )
 }
 
-type Rollout = { version: number; flag?: string; variants: string[]; reason: string }
-
-const Results = screen(
-  "Results",
-  (_: { session: Session; id: string; close: () => void; readOnly?: boolean }) => {
-    const resourceAttempt = 0
-    const resourceResult: {
-      data?: { experiment: Experiment; pending: number; report: Report; rollout: Rollout }
-      error?: string
-    } = {}
-    const queued = ""
-    return { resourceAttempt, resourceResult, queued }
-  },
-  (ui, { session, id, close, readOnly }) => {
-    const path = `recommend/${encodeURIComponent(id)}`
-    const resource = getResource<{
-      experiment: Experiment
-      pending: number
-      report: Report
-      rollout: Rollout
-    }>(ui, session, path)
-    const data = resource.data
-    const { busy, error, run, clearError } = ui.action()
-    const [queued, setQueued] = ui.bind("queued")
-    function propose(variant: string) {
-      if (!data || busy || queued) return
-      run(
-        Effect.gen(function* () {
-          yield* request(session, path, { version: data.rollout.version, variant }, "POST")
-          setQueued(variant)
+const interval = {
+  metric: Schema.String,
+  secondary: Schema.optionalKey(Schema.Boolean),
+  posteriorMean: Schema.optionalKey(Schema.Number),
+  probabilityBetter: Schema.optionalKey(Schema.Number),
+  lower: Schema.Number,
+  upper: Schema.Number,
+  delta: Schema.NullOr(Schema.Number),
+  deltaLower: Schema.Number,
+  deltaUpper: Schema.Number,
+}
+const Estimate = Schema.Union([
+  Schema.Struct({ ...interval, conversions: Schema.Number, rate: Schema.NullOr(Schema.Number) }),
+  Schema.Struct({
+    ...interval,
+    aggregation: Schema.Literals(["sum", "average"]),
+    events: Schema.Number,
+    clipped: Schema.Number,
+    sum: Schema.Number,
+    mean: Schema.NullOr(Schema.Number),
+  }),
+])
+export const Recommendation = Schema.Struct({
+  experiment: ExperimentSchema,
+  pending: Schema.Number,
+  report: Schema.Struct({
+    inference: Schema.Literals(["sequential", "bayesian"]),
+    control: Schema.String,
+    total: Schema.Number,
+    alpha: Schema.Number,
+    srm: Schema.Struct({ pValue: Schema.Number, mismatch: Schema.Boolean }),
+    arms: Schema.mutable(
+      Schema.Array(
+        Schema.Struct({
+          variant: Schema.String,
+          n: Schema.Number,
+          expected: Schema.Number,
+          decision: Schema.Literals(["control", "collect", "ship", "reject", "invalid"]),
+          reasons: Schema.mutable(Schema.Array(Schema.String)),
+          metrics: Schema.mutable(Schema.Array(Estimate)),
         }),
-      )
-    }
-    return (h) => {
+      ),
+    ),
+    activations: Schema.optionalKey(
+      Schema.mutable(
+        Schema.Array(
+          Schema.Struct({
+            variant: Schema.String,
+            exposed: Schema.Number,
+            activated: Schema.Number,
+            waiting: Schema.Number,
+            expired: Schema.Number,
+          }),
+        ),
+      ),
+    ),
+  }),
+  rollout: Schema.Struct({
+    version: Schema.Number,
+    flag: Schema.optionalKey(Schema.String),
+    variants: Schema.Array(Schema.String),
+    reason: Schema.String,
+  }),
+})
+
+const reportArgs = { session: Session, id: Schema.String }
+const reportPath = (id: string) => "recommend/" + encodeURIComponent(id)
+class GetRecommendation extends Query.Service<GetRecommendation>()("experiments/GetRecommendation", {
+  args: reportArgs,
+  success: Recommendation,
+  error: RequestError,
+  staleTime: 0,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const { request } = yield* ConsoleApi
+      return ({ session, id }) => request<typeof Recommendation.Type>(session, reportPath(id))
+    }),
+  )
+}
+const RefreshRecommendation = Command.make(
+  "experiments/RefreshRecommendation",
+  { args: reportArgs },
+  (args) => GetRecommendation.invalidate(args).pipe(Effect.as(Component.noop)),
+)
+const ResultsMessage = UiSchema.TaggedEnum({
+  RequestedCloseDialog: {},
+  ClickedPropose: { variant: Schema.String },
+  ClickedRefresh: {},
+  SucceededProposeRollout: { variant: Schema.String },
+  FailedProposeRollout: { reason: Schema.String },
+})
+const ResultsEvents = UiSchema.TaggedEnum({ RequestedClose: {} })
+const ResultsModel = UiSchema.TaggedEnum({
+  Ready: {},
+  Submitting: {},
+  Submitted: { variant: Schema.String },
+  Failed: { reason: Schema.String },
+})
+
+class ProposeRollout extends Command.Service<ProposeRollout>()("experiments/ProposeRollout", {
+  args: { ...reportArgs, variant: Schema.String, version: Schema.Number },
+  success: ResultsMessage,
+  mode: "queue",
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const { request } = yield* ConsoleApi
+      return ({ session, id, variant, version }) =>
+        request(session, reportPath(id), { version, variant }, "POST").pipe(
+          Effect.matchCause({
+            onSuccess: () => ResultsMessage.SucceededProposeRollout({ variant }),
+            onFailure: (cause) => ResultsMessage.FailedProposeRollout({ reason: failureMessage(cause) }),
+          }),
+        )
+    }),
+  )
+}
+
+const Results = Html.component({
+  name: "Results",
+  props: Schema.Struct({ ...reportArgs, readOnly: Schema.Boolean }),
+  model: ResultsModel,
+  message: ResultsMessage,
+  events: ResultsEvents,
+  queries: {
+    recommendation: { query: GetRecommendation, args: ({ props: { id, session } }) => ({ id, session }) },
+  },
+})
+  .make({
+    init: () => ResultsModel.Ready(),
+    update: {
+      RequestedCloseDialog: ($) =>
+        $.model._tag === "Submitting" ? $.model : $.emit(ResultsEvents.RequestedClose()),
+      ClickedRefresh: ($) => {
+        const { id, session } = $.props
+        return $.set($.model._tag === "Failed" ? ResultsModel.Ready() : $.model).run(
+          RefreshRecommendation.make({ id, session }),
+        )
+      },
+      ClickedPropose: ($, { variant }) => {
+        const { recommendation } = $.queries
+        const { id, session, readOnly } = $.props
+        if (
+          readOnly ||
+          $.model._tag === "Submitting" ||
+          $.model._tag === "Submitted" ||
+          !AsyncResult.isSuccess(recommendation) ||
+          !recommendation.value.rollout.variants.includes(variant)
+        )
+          return $.model
+        return $.set(ResultsModel.Submitting()).run(
+          ProposeRollout.make({ id, session, variant, version: recommendation.value.rollout.version }),
+        )
+      },
+      SucceededProposeRollout: (_, { variant }) => ResultsModel.Submitted({ variant }),
+      FailedProposeRollout: (_, { reason }) => ResultsModel.Failed({ reason }),
+    },
+    view: (h, model) => {
+      const { readOnly, id } = h.props
+      const { recommendation } = h.queries
+      const data = AsyncResult.isSuccess(recommendation) ? recommendation.value : undefined
+      const busy = model._tag === "Submitting"
+      const error = model._tag === "Failed" && model.reason
+      const queued = model._tag === "Submitted" && model.variant
+      const retry = ResultsMessage.ClickedRefresh()
+      const close = ResultsMessage.RequestedCloseDialog()
       return Modal(h, {
         title: id,
         label: "Experiment results",
-        close: () => {
-          if (!busy) close()
-        },
+        close,
         wide: true,
         children: group(
           h.div.class("modal-body stack").children(
             !data
-              ? ResourceState(h, { ...resource })
+              ? ResourceState(h, {
+                  retry,
+                  error: AsyncResult.isFailure(recommendation)
+                    ? failureMessage(recommendation.cause)
+                    : undefined,
+                })
               : group(
                   h.div
                     .class("triple card pad")
@@ -280,10 +420,7 @@ const Results = screen(
                                     h.button
                                       .class("primary")
                                       .disabled(busy)
-                                      .on(
-                                        "click",
-                                        handle(() => propose(variant)),
-                                      )
+                                      .on("click", ResultsMessage.ClickedPropose({ variant }))
                                       .key(variant)
                                       .children(
                                         variant === data.report.control
@@ -302,135 +439,150 @@ const Results = screen(
                 ),
           ),
           h.footer(
-            h.button
-              .disabled(busy)
-              .on(
-                "click",
-                handle(() => {
-                  clearError()
-                  resource.retry()
-                }),
-              )
-              .children(RefreshCw(h), "Refresh"),
-            h.button.class("primary").disabled(busy).on("click", handle(close)).children("Done"),
+            h.button.disabled(busy).on("click", retry).children(RefreshCw(h), "Refresh"),
+            h.button.class("primary").disabled(busy).on("click", close).children("Done"),
           ),
         ),
       })
-    }
-  },
-)
+    },
+  })
+  .pipe(Component.provide([GetRecommendation.layer, ProposeRollout.layer]))
 
-export const Experiments = screen(
-  "Experiments",
-  (_: {
-    session: Session
-    config: Config
-    published: Config
-    edit: (flag: Flag) => void
-    create: () => void
-    readOnly?: boolean
-  }) => ({ report: "" }),
-  (ui, { session, config, published, edit, create, readOnly }) => {
-    const [report, setReport] = ui.bind("report")
+const ExperimentsMessage = UiSchema.TaggedEnum({
+  ClickedCreate: {},
+  ClickedEdit: { flag: FlagSchema },
+  ClickedViewResults: { id: Schema.String },
+  SubmittedLookup: { id: Schema.String },
+  RequestedCloseResults: {},
+})
+const ExperimentsEvents = UiSchema.TaggedEnum({
+  RequestedCreate: {},
+  RequestedEdit: { flag: FlagSchema },
+})
+
+export const Experiments = Html.component({
+  name: "Experiments",
+  props: Schema.Struct({
+    session: Session,
+    config: ConfigSchema,
+    published: ConfigSchema,
+    readOnly: Schema.Boolean,
+  }),
+  model: Schema.Struct({ report: Schema.NullOr(Schema.String) }),
+  message: ExperimentsMessage,
+  events: ExperimentsEvents,
+}).make({
+  init: () => ({ report: null }),
+  update: {
+    ClickedCreate: ($) => $.emit(ExperimentsEvents.RequestedCreate()),
+    ClickedEdit: ($, { flag }) => $.emit(ExperimentsEvents.RequestedEdit({ flag })),
+    ClickedViewResults: ($, { id }) => $.evolve({ report: id }),
+    SubmittedLookup: ($, { id }) => $.evolve({ report: id }),
+    RequestedCloseResults: ($) => $.evolve({ report: null }),
+  },
+  view: (h, { report }) => {
+    const { session, config, published, readOnly } = h.props
     const runs = config.flags.filter((flag) => flag.experiment)
-    return (h) => {
-      return group(
-        Heading(h, {
-          title: "Experiments",
-          subtitle: "Compare conversions, revenue and guardrails across variants.",
-          children:
-            !readOnly &&
-            h.button.class("primary").on("click", handle(create)).children(Plus(h), "New experiment"),
-        }),
-        h.div.class("stack").children(
-          runs.length
-            ? runs.map((f) => {
-                const exp = f.experiment!
-                const live = published.flags.find((v) => v.experiment?.id === exp.id)
-                const changed = live && JSON.stringify(live) !== JSON.stringify(f)
-                return h.div
-                  .class("card pad stack")
-                  .key(f.key)
-                  .children(
-                    h.div
-                      .class("between")
-                      .children(
-                        h.div
-                          .class("inline")
-                          .children(
-                            h.span.class("tile").children(FlaskConical(h)),
-                            h.div(
-                              h.h3(exp.id),
-                              h.small(f.key, " · ", exp.inference === "bayesian" ? "Bayesian" : "Sequential"),
-                            ),
+    return h.div.class("view-fragment").children(
+      Heading(h, {
+        title: "Experiments",
+        subtitle: "Compare conversions, revenue and guardrails across variants.",
+        children:
+          !readOnly &&
+          h.button
+            .class("primary")
+            .on("click", ExperimentsMessage.ClickedCreate())
+            .children(Plus(h), "New experiment"),
+      }),
+      h.div.class("stack").children(
+        runs.length
+          ? runs.map((f) => {
+              const exp = f.experiment!
+              const live = published.flags.find((v) => v.experiment?.id === exp.id)
+              const changed = live && JSON.stringify(live) !== JSON.stringify(f)
+              return h.div
+                .class("card pad stack")
+                .key(f.key)
+                .children(
+                  h.div
+                    .class("between")
+                    .children(
+                      h.div
+                        .class("inline")
+                        .children(
+                          h.span.class("tile").children(FlaskConical(h)),
+                          h.div(
+                            h.h3(exp.id),
+                            h.small(f.key, " · ", exp.inference === "bayesian" ? "Bayesian" : "Sequential"),
                           ),
-                        h.span
-                          .class(`badge ${live?.enabled ? "Added" : ""}`)
-                          .children(!live ? "Draft" : live.enabled ? "Running" : "Paused"),
-                      ),
-                    changed &&
-                      h.small(
-                        "Settings below include draft changes. Status and results reflect the published design.",
-                      ),
-                    h.div
-                      .class("triple")
-                      .children(
-                        h.div(h.small("Primary event"), h.strong(exp.primary.key)),
-                        h.div(h.small("Conversion window"), h.strong(String(exp.windowHours), " hours")),
-                        h.div(h.small("Variant split"), Allocation(h, { flag: f })),
-                      ),
-                    h.div.class("inline").children(
+                        ),
+                      h.span
+                        .class(`badge ${live?.enabled ? "Added" : ""}`)
+                        .children(!live ? "Draft" : live.enabled ? "Running" : "Paused"),
+                    ),
+                  changed &&
+                    h.small(
+                      "Settings below include draft changes. Status and results reflect the published design.",
+                    ),
+                  h.div
+                    .class("triple")
+                    .children(
+                      h.div(h.small("Primary event"), h.strong(exp.primary.key)),
+                      h.div(h.small("Conversion window"), h.strong(String(exp.windowHours), " hours")),
+                      h.div(h.small("Variant split"), Allocation(h, { flag: f })),
+                    ),
+                  h.div
+                    .class("inline")
+                    .children(
                       !readOnly &&
                         h.button
-                          .on(
-                            "click",
-                            handle(() => edit(f)),
-                          )
+                          .on("click", ExperimentsMessage.ClickedEdit({ flag: f }))
                           .children(Pencil(h), "Edit"),
                       live &&
                         h.button
-                          .on(
-                            "click",
-                            handle(() => setReport(exp.id)),
-                          )
+                          .on("click", ExperimentsMessage.ClickedViewResults({ id: exp.id }))
                           .children(ChartNoAxesColumn(h), "View results"),
                     ),
-                    Planner(h, { flag: f }, JSON.stringify([f.experiment, f.variants.map((v) => v.weight)])),
-                  )
-              })
-            : h.div
-                .class("card empty")
-                .children(
-                  h.span.class("tile large").children(FlaskConical(h)),
-                  h.h2("No experiments yet"),
-                  !readOnly &&
-                    h.p(
-                      "Start with a hypothesis, choose a primary event and set limits for any guardrail metrics.",
-                    ),
-                ),
-          h.form
-            .class("card pad stack")
-            .prop("onsubmit", (e: DomEvent<HTMLFormElement, globalThis.SubmitEvent>) => {
-              e.preventDefault()
-              setReport(String(new FormData(e.currentTarget).get("id")))
+                  Planner(h, {
+                    key: JSON.stringify([f.experiment, f.variants.map((v) => v.weight)]),
+                    props: { flag: f },
+                  }),
+                )
             })
-            .children(
-              h.h3("Look up a previous experiment"),
-              h.div
-                .class("inline")
-                .children(
-                  h.input
-                    .attr("name", "id")
-                    .attr("required", "")
-                    .attr("pattern", "[A-Za-z0-9][A-Za-z0-9._\\-]{0,95}")
-                    .attr("aria-label", "Published experiment ID")
-                    .attr("placeholder", "Published experiment ID"),
-                  h.button(Search(h), "View results"),
-                ),
-            ),
-        ),
-        report && Results(h, { id: report, session, close: () => setReport(""), readOnly }),
-      )
-    }
+          : h.div
+              .class("card empty")
+              .children(
+                h.span.class("tile large").children(FlaskConical(h)),
+                h.h2("No experiments yet"),
+                !readOnly &&
+                  h.p(
+                    "Start with a hypothesis, choose a primary event and set limits for any guardrail metrics.",
+                  ),
+              ),
+        h.form
+          .class("card pad stack")
+          .on("submit", ({ fields }) => ExperimentsMessage.SubmittedLookup({ id: fields.id }))
+          .children(
+            h.h3("Look up a previous experiment"),
+            h.div
+              .class("inline")
+              .children(
+                h.input
+                  .attr("name", "id")
+                  .attr("required", "")
+                  .attr("pattern", "[A-Za-z0-9][A-Za-z0-9._\\-]{0,95}")
+                  .attr("aria-label", "Published experiment ID")
+                  .attr("placeholder", "Published experiment ID"),
+                h.button(Search(h), "View results"),
+              ),
+          ),
+      ),
+      report &&
+        Results(h, {
+          key: report,
+          props: { id: report, session, readOnly },
+          onEmit: { RequestedClose: () => ExperimentsMessage.RequestedCloseResults() },
+        }),
+    )
   },
-)
+})

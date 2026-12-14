@@ -1,11 +1,63 @@
+import { Schema } from "effect"
 import type { Json, Rule, Variable, Variant } from "../core/types.js"
 
+// The editor must also represent incomplete values. Domain validation still
+// runs at the boundary where the user applies a draft.
+const commonMetric = {
+  key: Schema.String,
+  direction: Schema.Literals(["increase", "decrease"]),
+  threshold: Schema.Number,
+  definition: Schema.optionalKey(Schema.Struct({ key: Schema.String, revision: Schema.Number })),
+}
+export const MetricSchema = Schema.Union([
+  Schema.Struct({ ...commonMetric, aggregation: Schema.optionalKey(Schema.Literal("binary")) }),
+  Schema.Struct({
+    ...commonMetric,
+    aggregation: Schema.Literals(["sum", "average"]),
+    min: Schema.optionalKey(Schema.Number),
+    max: Schema.Number,
+    currency: Schema.optionalKey(Schema.String),
+  }),
+])
+export const ExperimentSchema = Schema.Struct({
+  id: Schema.String,
+  control: Schema.String,
+  windowHours: Schema.Number,
+  minPerArm: Schema.Number,
+  primary: MetricSchema,
+  guardrails: Schema.optionalKey(Schema.mutable(Schema.Array(MetricSchema))),
+  secondary: Schema.optionalKey(Schema.mutable(Schema.Array(MetricSchema))),
+  inference: Schema.optionalKey(Schema.Literals(["sequential", "bayesian"])),
+  layer: Schema.optionalKey(Schema.Struct({ key: Schema.String, start: Schema.Number, end: Schema.Number })),
+  measurement: Schema.optionalKey(
+    Schema.Struct({
+      exposure: Schema.String,
+      activation: Schema.optionalKey(Schema.String),
+      latenessMinutes: Schema.optionalKey(Schema.Number),
+      outcomes: Schema.Record(Schema.String, Schema.String),
+    }),
+  ),
+})
+export const VariableType = Schema.Literals(["boolean", "number", "string", "json"])
+export const VariableConstraint = Schema.Union([
+  Schema.Boolean,
+  Schema.Record(Schema.String, Schema.MutableJson),
+])
+export const VariableSchema = Schema.Struct({
+  key: Schema.String,
+  type: VariableType,
+  schema: Schema.optionalKey(VariableConstraint),
+})
 // While editing, references (including per-rule weights) use a stable ID, so
 // partially typed or temporarily duplicate keys cannot overwrite assignments.
-export type DraftVariant = Pick<Variant, "key" | "name" | "weight"> & {
-  id: string
-  cells: string[]
-}
+export const DraftVariant = Schema.Struct({
+  id: Schema.String,
+  key: Schema.mutableKey(Schema.String),
+  name: Schema.optionalKey(Schema.String),
+  weight: Schema.Number,
+  cells: Schema.mutable(Schema.Array(Schema.String)),
+})
+export type DraftVariant = typeof DraftVariant.Type
 
 function encode(value: Json, type?: Variable["type"]) {
   return type === "string" ? String(value) : JSON.stringify(value)
