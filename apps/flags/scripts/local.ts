@@ -44,11 +44,9 @@ export async function local(options: {
             modules: { "worker.mjs": { type: "esm", contents: await bundle() } },
           },
           exports: {
-            ListenerIndex: { type: "durable-object", storage: "sqlite" },
             Warehouse: { type: "durable-object", storage: "sqlite" },
           },
           env: {
-            LISTENER_INDEX: { type: "durable-object", worker: "flagstone", exportName: "ListenerIndex" },
             STUDIO: { type: "durable-object", worker: "flagstone", exportName: "Warehouse" },
             WAYSTONE_DELIVERY: { type: "text", value: options.delivery ?? "" },
             WAYSTONE_LAKE: { type: "text", value: options.lake ?? "" },

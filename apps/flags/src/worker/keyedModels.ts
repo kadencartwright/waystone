@@ -23,7 +23,7 @@ export function validateKeyedModel(source: Reader, config: LakeConfig) {
   check(source.kind === "model" && source.incremental === "keyed", invalid)
   const { key, inputs } = source
   check(
-    inputs.every((i) => config.datasets[i].kind !== "listener" && config.datasets[i].key === key),
+    inputs.every((i) => config.datasets[i].key === key),
     invalid,
   )
 

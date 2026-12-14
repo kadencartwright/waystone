@@ -213,7 +213,6 @@ const LakeSchema = Schema.Struct({
   updatedAt: Schema.optionalKey(Schema.Number),
   rowsStaged: Schema.optionalKey(Schema.Number),
   rowsPublished: Schema.optionalKey(Schema.Number),
-  compacted: Schema.optionalKey(Schema.Number),
 })
 const IcebergSchema = Schema.Struct({
   name: Schema.String,

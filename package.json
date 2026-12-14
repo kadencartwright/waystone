@@ -13,7 +13,6 @@
     "test": "turbo run test && node --test scripts/*.test.mjs",
     "check": "turbo run typecheck build test && node --test scripts/*.test.mjs && pnpm demo",
     "verify": "pnpm check && pnpm test:ui && pnpm test:extra",
-    "test:lake-scale": "pnpm --filter @waystone/flags test:lake-scale",
     "test:ui": "turbo run test:console test:browser",
     "test:extra": "turbo run test:alchemy test:dotnet",
     "mcp": "node apps/mcp/src/index.mjs",

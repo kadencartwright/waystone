@@ -485,8 +485,6 @@ export const Warehouse = Html.component({
                                   dataset.mode && " · " + dataset.mode + " refresh",
                                   dataset.rowsPublished !== undefined &&
                                     " · " + count(dataset.rowsPublished) + " rows published",
-                                  !!dataset.compacted &&
-                                    " · " + count(dataset.compacted) + " partitions compacted",
                                   dataset.rowsStaged !== undefined &&
                                     " · " + count(dataset.rowsStaged) + " rows staged",
                                   !!dataset.updatedAt &&

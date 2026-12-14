@@ -3,10 +3,7 @@ import { datasetAliases, icebergTables, ingestionRelations } from "./icebergRela
 import { BasinSql } from "./basinSql.js"
 import { readWarehouseText } from "./warehouseRead.js"
 import { canIncrement, keyedPage, validateKeyedModel } from "./keyedModels.js"
-import { listenerModels, type ListenerModel } from "./listenerIncremental.js"
-import { groupFor, ListenerRun, validateListeners, listenerState } from "./listenerRun.js"
 import { membership } from "@waystone/core/membership"
-import { listenerProfiles, listenerRow, type ListenerProfile } from "./listenerSources.js"
 import * as Effect from "effect/Effect"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
@@ -35,19 +32,17 @@ export type LakeRecord = {
 export type LakeEnv = {
   BASIN_SQL?: Fetcher
   DB?: D1Database
-  LISTENER_INDEX?: DurableObjectNamespace
   WAYSTONE_LAKE?: string
   DATASETS?: { send(rows: LakeRecord[]): Promise<void> }
   LANDING?: Pick<R2Bucket, "get">
 }
 
-type Base = { columns: Columns; key: string; everyMinutes: number; profile?: ListenerProfile }
+type Base = { columns: Columns; key: string; everyMinutes: number }
 export type Reader = Base &
   (
     | { kind: "cursor"; url: string; token?: string }
     | { kind: "r2"; prefix: string }
     | { kind: "model"; inputs: string[]; sql: string; pageSize?: number; incremental?: "keyed" }
-    | { kind: "listener"; inputs: string[]; model: ListenerModel; compactAfterRows?: number }
   )
 type Report = { sql: string; inputs: string[]; params: Params }
 export type LakeConfig = {
@@ -61,9 +56,7 @@ export type Head = {
   // Only the recent IDs are needed for keyed model ancestry. The verified
   // range below includes the entire chain, even past the ancestry window.
   first?: string
-  partitions?: Record<string, { start?: string; size: number; writes: number }>
   rowsPublished?: number
-  compacted?: number
   mode?: "full" | "incremental"
   generations: string[]
   watermark: string
@@ -107,7 +100,6 @@ export function signature(config: LakeConfig, name: string, memo = new Map<strin
   const inputs = "inputs" in spec ? spec.inputs.map((k) => signature(config, k, memo)) : []
   const digest = hash([
     config.warehouse,
-    ...(groupFor(config, name) ? ["listener-group", groupFor(config, name)] : []),
     spec.kind === "cursor" ? { ...spec, token: undefined } : spec,
     inputs,
   ])
@@ -150,20 +142,6 @@ export function lakes(raw?: string) {
       for (const [name, source] of Object.entries(config.datasets)) {
         identifier(name)
         check(source.kind === "model" || !("incremental" in source), invalid)
-        if (source.profile !== undefined) {
-          check(
-            source.kind !== "model" &&
-              source.kind !== "listener" &&
-              Object.hasOwn(listenerProfiles, source.profile),
-            invalid,
-          )
-          Object.assign(source, listenerProfiles[source.profile])
-        }
-        if (source.kind === "listener") {
-          checkInputs(source.inputs, known)
-          check(Object.hasOwn(listenerModels, source.model), invalid)
-          Object.assign(source, listenerModels[source.model])
-        }
         snapshot(source.columns, [])
         check(
           Object.hasOwn(source.columns, source.key) &&
@@ -173,13 +151,7 @@ export function lakes(raw?: string) {
             source.everyMinutes <= 1440,
           invalid,
         )
-        if (source.kind === "listener") {
-          check(
-            source.compactAfterRows === undefined ||
-              (Number.isSafeInteger(source.compactAfterRows) && source.compactAfterRows > 0),
-            invalid,
-          )
-        } else if (source.kind === "model") {
+        if (source.kind === "model") {
           checkInputs(source.inputs, known)
           check(source.incremental === undefined || source.incremental === "keyed", invalid)
           if (source.incremental) validateKeyedModel(source, config)
@@ -202,7 +174,6 @@ export function lakes(raw?: string) {
         } else check(source.kind === "r2" && /^[a-zA-Z0-9_/-]+\/$/.test(source.prefix), invalid)
         known.add(name)
       }
-      validateListeners(config)
       for (const [name, spec] of Object.entries(config.reports)) {
         identifier(name)
         checkInputs(spec.inputs, known)
@@ -271,7 +242,7 @@ export function relation(
   env: string,
   name: string,
   source: Base,
-  head: Pick<Head, "generations" | "first" | "partitions">,
+  head: Pick<Head, "generations" | "first">,
   keys?: string[],
   alias = name,
 ) {
@@ -287,13 +258,6 @@ export function relation(
   const range = head.first
     ? "generation BETWEEN " + quote(head.first) + " AND " + quote(head.generations.at(-1)!)
     : "generation IN (" + head.generations.map(quote).join(",") + ")"
-  const partitions = Object.entries(head.partitions ?? {})
-    .filter(([, p]) => p.start)
-    .map(
-      ([bucket, p]) =>
-        " AND (row_key NOT LIKE " + quote(bucket + "/%") + " OR generation>=" + quote(p.start!) + ")",
-    )
-    .join("")
   const filter = keys
     ? keys.length
       ? " AND row_key IN (" + keys.map(quote).join(",") + ")"
@@ -302,7 +266,7 @@ export function relation(
   return `"${alias}" AS (SELECT ${fields.join(",")} FROM (
     SELECT payload_json,deleted,ROW_NUMBER() OVER (PARTITION BY row_key ORDER BY
       ${order} DESC,ordinal DESC) AS recency
-    FROM waymark.datasets WHERE ${scope(env, name)} AND ${range}${partitions}${filter}
+    FROM waymark.datasets WHERE ${scope(env, name)} AND ${range}${filter}
     ) AS changes WHERE recency=1 AND NOT deleted)`
 }
 
@@ -320,7 +284,6 @@ export type SourceRequest = { env: string; config: LakeConfig; source: Reader; b
 // No writes occur until the full page has passed validation.
 export const extract = Effect.fn("Lake.extract")(function* (request: SourceRequest) {
   const { env, config, source, bindings, job } = request
-  if (source.kind === "listener") return yield* Effect.fail(invalidPage())
   if (source.kind === "model") {
     if (source.incremental === "keyed" && job.since && job.previousInputs) return yield* keyedPage(request)
     // Inputs are pinned at the start of a run, even if an upstream refresh wins mid-page.
@@ -371,7 +334,6 @@ export const extract = Effect.fn("Lake.extract")(function* (request: SourceReque
   return yield* Effect.try({
     try: () => {
       check(object(data) && Array.isArray(data.rows), "Invalid source page", 502)
-      if (source.profile) data.rows = data.rows.map((row) => listenerRow(source.profile!, row))
       return data as Page
     },
     catch: invalidPage,
@@ -416,7 +378,6 @@ export function stage(env: string, name: string, source: Reader, job: Job, data:
   check(
     !data.next ||
       records.length > 0 ||
-      source.kind === "listener" ||
       (source.kind === "model" && source.incremental === "keyed"),
     "Empty non-final page",
   )
@@ -442,7 +403,6 @@ export class Lake {
   invalidate(config: LakeConfig) {
     this.epoch++
     this.cache.clear()
-    listenerState.clear(this.state)
     for (const name of Object.keys(config.datasets)) {
       this.state.delete(headKey(name))
       this.state.delete(jobKey(name))
@@ -491,8 +451,7 @@ export class Lake {
       !spec ||
       signature(config, name) !== h.hash ||
       !!this.job(name)?.error ||
-      !!(groupFor(config, name) && listenerState.info(this.state, name)?.error) ||
-      Date.now() - h.at > (spec.everyMinutes + (groupFor(config, name) ? 5 : 2)) * 60_000 ||
+      Date.now() - h.at > (spec.everyMinutes + 2) * 60_000 ||
       Object.entries(h.inputs).some(([key, id]) => {
         const upstream = this.read(key)
         return !upstream || last(upstream) !== id || this.stale(config, key, upstream)
@@ -511,11 +470,10 @@ export class Lake {
   info(config: LakeConfig): LakeInfo[] {
     return Object.entries(config.datasets).map(([name, spec]) => {
       const h = this.read(name),
-        j = groupFor(config, name) ? listenerState.info(this.state, name) : this.job(name)
+        j = this.job(name)
       return {
         mode: h?.mode,
         rowsPublished: h?.rowsPublished,
-        compacted: h?.compacted,
         name,
         kind: spec.kind,
         everyMinutes: spec.everyMinutes,
@@ -585,8 +543,7 @@ export class Lake {
     function* (env: string, config: LakeConfig, name: string, manual = false, reset = false) {
       if (!Object.hasOwn(config.datasets, name))
         return yield* Effect.fail(new StudioError("Unknown Iceberg dataset", 404))
-      const group = groupFor(config, name)
-      const lock = group ? "listener/run" : name
+      const lock = name
       return yield* Effect.acquireUseRelease(
         lakeOperation(() => {
           check(!this.running.has(lock), "Iceberg sync already active", 409)
@@ -600,19 +557,6 @@ export class Lake {
               check(current(), "Iceberg state invalidated by erasure", 409),
             )
             yield* this.available(env, epoch)
-            if (group) {
-              for (const n of [...group.inputs, ...group.outputs]) {
-                if (reset) {
-                  this.state.delete(jobKey(n))
-                  this.state.delete(pageKey(n))
-                } else if (this.job(n))
-                  return yield* Effect.fail(
-                    new StudioError("Restart the backfill before grouping an active source", 409),
-                  )
-              }
-              const run = new ListenerRun(this.state, this.bindings, config, env, group, current)
-              return yield* run.step(manual, reset)
-            }
             const active = yield* lakeOperation(() => this.begin(config, name, manual, reset))
             if (!active) return "ready"
             const { stream, source, old } = active
@@ -747,7 +691,6 @@ export class Lake {
         Object.entries(heads).some(
           ([n, h]) =>
             !!this.job(n) ||
-            !!(groupFor(config, n) && listenerState.info(this.state, n)) ||
             this.stale(config, n, h) ||
             last(this.read(n)!) !== last(h),
         )

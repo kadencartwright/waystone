@@ -16,7 +16,6 @@
     "test:browser": "node scripts/test-browser.ts",
     "test:alchemy": "ALCHEMY_TELEMETRY_DISABLED=1 ALCHEMY_DISABLE_VERSION_CHECK=1 node scripts/test-alchemy.ts && tsx scripts/test-local-basin.ts",
     "test:dotnet": "node scripts/test-dotnet.ts",
-    "test:lake-scale": "tsx scripts/test-lake-scale.ts",
     "deploy": "pnpm --filter @waystone/console build && alchemy deploy",
     "plan": "alchemy plan",
     "cost": "node scripts/cost.ts",

@@ -1,8 +1,5 @@
 import * as Effect from "effect/Effect"
 import { basinLayer, type BasinSql } from "../src/worker/basinSql.ts"
-import { readFileSync } from "node:fs"
-import { local } from "../scripts/local.ts"
-import { scheduledDatasets } from "../src/worker/listenerRun.ts"
 import { table } from "@waystone/protocol/testing/lake"
 import { eventFields, identityFields } from "@waystone/protocol/contract"
 import { DatabaseSync } from "node:sqlite"
@@ -55,7 +52,7 @@ afterEach(() => {
 
 // Run emitted SQL against an independent table. Only the Basin JSON functions
 // are adapted. Stream visibility is controlled independently of send success.
-function fixture(pull: (url: URL) => Page, index?: DurableObjectNamespace) {
+function fixture(pull: (url: URL) => Page) {
   const kv = new Map<string, unknown>()
   const state = {
     get: <T>(k: string) => structuredClone(kv.get(k)) as T | undefined,
@@ -102,7 +99,7 @@ function fixture(pull: (url: URL) => Page, index?: DurableObjectNamespace) {
   const run = <A>(program: Effect.Effect<A, Error, BasinSql>) =>
     Effect.runPromise(program.pipe(Effect.provide(basinLayer())))
   const open = () => {
-    const lake = new Lake(state as unknown as SyncKvStorage, { DATASETS: stream, LISTENER_INDEX: index })
+    const lake = new Lake(state as unknown as SyncKvStorage, { DATASETS: stream })
     return {
       step: (...args: Parameters<Lake["step"]>) => run(lake.step(...args)),
       query: (...args: Parameters<Lake["query"]>) => run(lake.query(...args)),
@@ -218,47 +215,6 @@ it("rejects changed snapshots, unapproved SQL, malformed pages and cyclic models
   expect(bad.staged).toHaveLength(0)
 })
 
-it("normalizes Series Analytics exports without losing clocks or merging revisions", async () => {
-  const { listenerRow } = await import("../src/worker/listenerSources.ts")
-  const sql = listenerRow("sql-server-listens", {
-    id: 42,
-    user_id: "u",
-    cms_id: "e",
-    created_utc: "2026-10-10 00:00:00",
-    progress_percentage: 80,
-  })
-  expect(sql).toEqual(
-    listenerRow("mixpanel-history", {
-      insertId: "42",
-      userId: "u",
-      devoId: "e",
-      eventDate: "2026-10-10T00:00:00Z",
-      percentage: 80,
-    }),
-  )
-  const row = {
-    Id: 42,
-    UserId: null,
-    CmsId: "e",
-    CreatedUtc: "2026-10-10T00:00:00Z",
-    ProgressPercentage: 60,
-    CreatedUtcExact: "2026-10-10T00:00:00.000009Z",
-    ExtractionSequence: "9007199254740993",
-    BatchId: "b",
-  }
-  const latest = listenerRow("r2-observations", row)
-  expect(latest.extraction_sequence).toBe("9007199254740993")
-  expect(
-    listenerRow("r2-observations", { ...row, ExtractionSequence: "9007199254740992" }).observation_id,
-  ).not.toBe(latest.observation_id)
-  expect(() => listenerRow("r2-observations", { ...row, ExtractionSequence: 2 ** 54 })).toThrow("lossless")
-  expect(listenerRow("sanity-content", { _id: "e", title: "Sunrise", series: [{ _ref: "s" }] })).toEqual({
-    content_id: "e",
-    title: "Sunrise",
-    series: '[{"_ref":"s"}]',
-  })
-})
-
 it("requires a contiguous delta chain and revokes cached generations on erasure or catalog change", async () => {
   let base = "missing"
   const f = fixture((url) =>
@@ -352,117 +308,6 @@ it("keeps old keys through 40 incremental model refreshes and falls back after a
   }
   expect(await read()).toEqual([{ id: "replacement", amount: 2 }])
 })
-
-const example = () => JSON.parse(readFileSync("examples/listener-lake.json", "utf8")).staging
-
-it("schedules one matched group, rejecting incomplete sources and mismatched cadences", () => {
-  const registry = example()
-  expect(scheduledDatasets(lakes(JSON.stringify({ live: registry })).get(env)!)).toEqual(["listens"])
-  registry.datasets.content.everyMinutes = 30
-  expect(() => lakes(JSON.stringify({ live: registry }))).toThrow()
-  registry.datasets.content.everyMinutes = 15
-  registry.datasets.history.profile = "sql-server-listens"
-  expect(() => lakes(JSON.stringify({ live: registry }))).toThrow()
-})
-
-it("publishes verified listener deltas across a restart, a no-op, partition replacement and a reset", async () => {
-  const runtime = await local({ admin: "operator", secret: "secret" })
-  try {
-    const index = (await runtime.getDurableObjectNamespace(
-      "LISTENER_INDEX",
-    )) as unknown as DurableObjectNamespace
-    const registry = example()
-    for (const n of ["blended", "listeners"]) registry.datasets[n].compactAfterRows = 1
-    const cfg = lakes(JSON.stringify({ live: registry })).get(env)!
-    const now = Date.now()
-    const first = { id: "one", user_id: "u", cms_id: "x", created_utc: now, progress_percentage: 40 }
-    const old = { ...first, id: "two", created_utc: now - 45 * 86400000 }
-    let tick = 1,
-      pulls = 0
-    const f = fixture((url) => {
-      pulls++
-      const base = url.searchParams.get("since")
-      if (tick === 1 || tick === 5) expect(base).toBeNull()
-      else expect(base).toBe(String(tick - 1))
-      const page = { snapshot: String(tick), ...(base ? { base, delta: true } : {}) }
-      if (url.pathname === "/listens") {
-        if (tick === 1) return { ...page, rows: [first, old] }
-        if (tick === 3) return { ...page, rows: [{ ...first, user_id: "v" }] }
-        if (tick === 4) return { ...page, rows: [], deleted: ["one"] }
-      }
-      return { ...page, rows: [] }
-    }, index)
-    let lake = f.open()
-    const query = async (name: string) => {
-      const report: QuerySpec = {
-        name: "listed",
-        title: "Listed",
-        chart: "table",
-        engine: "basin",
-        params: {},
-        sql: "SELECT listen_id,user_id FROM " + name + " ORDER BY listen_id",
-        ttlSeconds: 3600,
-      }
-      cfg.reports.listed = { ...report, inputs: [name] }
-      return lake.query(env, cfg, report, 1, {}, lake.pin(cfg, report), false)
-    }
-    const advance = async (manual = true, reset = false) => {
-      let status = await lake.step(env, cfg, "listeners", manual, reset)
-      for (let i = 0; i < 10 && status === "staging"; i++) status = await lake.step(env, cfg, "content")
-      return status
-    }
-    expect(await advance()).toBe("verifying")
-    expect(lake.info(cfg).every((d) => !d.updatedAt)).toBe(true)
-    f.commit()
-    expect(await advance()).toBe("ready")
-    expect((await query("listeners")).rows).toEqual([{ listen_id: "one", user_id: "u" }])
-    expect((await query("blended")).rows).toHaveLength(2)
-    expect(await advance(false)).toBe("ready")
-    expect(pulls).toBe(4)
-    tick++
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 15 * 60_000 + 1000)
-    expect(await advance(false)).toBe("ready")
-    expect(pulls).toBe(8)
-    expect(f.staged).toHaveLength(0)
-    expect(await query("listeners")).toMatchObject({ cached: true, stale: false, dataAt: Date.now() })
-    clock.mockRestore()
-    tick++
-    f.fail(true)
-    await expect(advance()).rejects.toThrow(/paused/)
-    expect(lake.info(cfg).every((d) => d.status === "failed")).toBe(true)
-    f.fail(false)
-    lake = f.open()
-    expect(await advance()).toBe("verifying")
-    expect(f.staged[0]).toEqual(f.staged[1])
-    expect(
-      f.staged
-        .filter((r) => r.dataset === "listeners")
-        .map((r) => r.deleted)
-        .sort(),
-    ).toEqual([false, true])
-    expect(await query("listeners")).toMatchObject({ stale: true, rows: [{ user_id: "u" }] })
-    f.commit()
-    expect(await advance()).toBe("ready")
-    expect(await query("listeners")).toMatchObject({ stale: false, cached: false, rows: [{ user_id: "v" }] })
-    tick++
-    expect(await advance()).toBe("verifying")
-    f.commit()
-    expect(await advance()).toBe("ready")
-    expect(lake.info(cfg).find((d) => d.name === "listeners")).toMatchObject({
-      compacted: 1,
-      mode: "incremental",
-    })
-    expect((await query("listeners")).rows).toEqual([])
-    expect((await query("blended")).rows).toEqual([{ listen_id: "two", user_id: "u" }])
-    tick++
-    expect(await advance(true, true)).toBe("ready")
-    expect((await query("blended")).rows).toEqual([])
-    expect(lake.info(cfg).every((d) => d.mode === "full")).toBe(true)
-  } finally {
-    vi.restoreAllMocks()
-    await runtime.dispose()
-  }
-}, 30000)
 
 it("joins committed history to the verified dataset in the same project, including inside CTEs", async () => {
   const f = fixture(() => ({ snapshot: "1", rows: [order("buyer")] }))

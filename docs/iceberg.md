@@ -70,7 +70,7 @@ Use the [deployment guide](deploy.md) to create the isolated ingestion stack fir
 | `BASIN_CATALOG_TOKEN` | Secret used by Alchemy to set up the dataset sink. |
 | `WAYSTONE_LAKE` | Secret JSON registry. Supply a read token and the matching warehouse name per environment. |
 
-This example expects an R2 export from SQL Server and produces an Iceberg model with one record per listener. The JSON object order puts upstream datasets before their dependents. Replace both example credentials before deployment. Keep SQL in the registry under operator control. The SQL token can read everything its catalog grants, so review every model and report for tenant boundaries. Refer to local input names in SQL. Waystone constructs those relations from the project's verified generations.
+This example expects a paged R2 export and produces an Iceberg model with one record per listener. The JSON object order puts upstream datasets before their dependents. Replace both example credentials before deployment. Keep SQL in the registry under operator control. The SQL token can read everything its catalog grants, so review every model and report for tenant boundaries. Refer to local input names in SQL. Waystone constructs those relations from the project's verified generations.
 
 ```json
 {
@@ -79,8 +79,9 @@ This example expects an R2 export from SQL Server and produces an Iceberg model 
     "token": "replace-with-read-token",
     "datasets": {
       "listens": {
-        "kind": "r2", "prefix": "staging/listens/",
-        "profile": "sql-server-listens", "everyMinutes": 15
+        "kind": "r2", "prefix": "staging/listens/", "everyMinutes": 15,
+        "columns": { "id": "TEXT", "user_id": "TEXT", "cms_id": "TEXT", "created_utc": "TEXT", "progress_percentage": "INTEGER" },
+        "key": "id"
       },
       "listeners": {
         "kind": "model", "inputs": ["listens"], "everyMinutes": 15,
@@ -119,14 +120,7 @@ Choose **Studio → Warehouse → Sync Iceberg** or wait for the scheduler. Wait
 
 ## Connector contracts
 
-The [Effect extraction step](../apps/flags/src/worker/lake.ts) accepts either a sequence of R2 objects or an HTTPS cursor endpoint. A cursor source uses `kind: "cursor"`, an HTTPS `url` and an optional bearer `token`. A generic feed declares `columns` and a unique nonblank text `key`. The following [field mappings](../apps/flags/src/worker/listenerSources.ts) can supply both for existing exports.
-
-| Profile | Input fields |
-| --- | --- |
-| `sql-server-listens` | id, user_id, cms_id, created_utc, progress_percentage |
-| `mixpanel-history` | insertId, userId, devoId, eventDate, percentage |
-| `r2-observations` | Id, UserId, CmsId, CreatedUtc, ProgressPercentage, CreatedUtcExact, ExtractionSequence, BatchId |
-| `sanity-content` | _id, title, series |
+The [Effect extraction step](../apps/flags/src/worker/lake.ts) accepts either a sequence of R2 objects or an HTTPS cursor endpoint. A cursor source uses `kind: "cursor"`, an HTTPS `url` and an optional bearer `token`. A generic feed declares `columns` and a unique nonblank text `key`.
 
 Send exact clocks and large identifiers as text. The observation key includes all three ordering fields to retain partial updates. These mappings consume supplied exports. They do not connect directly to a SQL Server socket or call vendor APIs. The source must provide a consistent cutoff and complete pagination.
 
@@ -154,20 +148,8 @@ All inputs must use the same text key. Project the original key from the left in
 
 After the first publication, Waystone selects distinct changed keys from newly verified generations, including tombstones. Each page filters the input relations by those keys before ranking and joining. If a key disappears from the result, the model publishes a tombstone. Model outputs can feed another keyed model. An unchanged generation leaves downstream queries cached within their TTL. A reset, a definition change or a gap beyond the 32 retained ancestry IDs triggers a full model rebuild. A range from the verified baseline to the last verified sequence covers all source deltas independently of the ancestry window. Ordinary source refreshes no longer reset every 32 generations. Predicates reduce the rows entering a join. File pruning and charged bytes depend on the actual storage layout.
 
-## Listener history and snapshot
-
-Start with the [15-minute registry](../apps/flags/examples/listener-lake.json). Replace the warehouse, token and four placeholder URLs. Configure immutable paged exports or change any feed to the R2 contract above. Each feed must offer a complete first export or backfill and then contiguous changes. Every feed needs a page at each cutoff, even when its rows array is empty. Agree on a common cutoff upstream. Waystone pins the four individual watermarks together but cannot verify the clocks of independent producers.
-
-- Use one group per environment. Include the four different profiles exactly once. Configure either or both outputs with the same ordered inputs and interval. A sync of any member advances the entire group. A reset of any member rebuilds all of them. The example report counts distinct people over an inclusive range of Chicago dates. Restrict the range to the retained window.
-- The [working index](../apps/flags/src/worker/listenerIncremental.ts) combines SQL Server, Mixpanel history and R2 observations by listen ID. R2 overrides SQL Server with lossless per-field ordering. Mixpanel stays independent. The snapshot groups by person, content and UTC date, picks the highest progress and converts the earliest play to a Chicago reporting day. Changes update old and new groups, metadata changes reach affected groups, and the UTC window ages out even during idle ticks. Count distinct users across the entire weekly or monthly interval. Daily totals cannot be added to get unique people.
-- Alchemy binds a separate SQLite Durable Object for the index when the lake is configured. It holds source keys, working values and recent groups with user IDs. Plan access, retention and storage accordingly. Confirm the largest environment fits [the per-object storage limit](https://developers.cloudflare.com/durable-objects/platform/limits/) with headroom for indexes and maintenance. This implementation has no automatic sharding. A replacement export sweeps the old keys. Use deltas for routine refreshes.
-- The [publisher](../apps/flags/src/worker/listenerRun.ts) writes the sources and derived rows to the stream, verifies every nonempty generation and then advances all heads together. Until then readers get the last verified results marked stale. An interrupted publication resumes from the saved page. A missing index requires a full backfill.
-- Each output has 16 logical partitions. When a dirty partition has accumulated at least its previous size in changes and at least `compactAfterRows` writes (default 8,192), a refresh can replace it from the index. At most one partition per output is replaced per run. New readers skip older rows for that partition. This does not reclaim old Parquet files. Keep physical Iceberg maintenance and its costs in the operating plan.
-
-Studio shows refresh mode, rows published including tombstones, partitions compacted, staged rows and publication time. Group age is measured from refresh start. A 15-minute schedule reports stale after 20 minutes. Measure source lag separately. See [scan measurement](cost.md#measure-warehouse-scans) and [the listener comparison](../apps/flags/test/listener-incremental.test.ts).
-
 ## Recovery and evidence
 
-The Durable Object persists a page before sending it. A retry can repeat an ordinal. A generation becomes readable only after a distinct ordinal count verifies the complete range in Iceberg. Readers resolve the latest value per row key, dropping tombstones. A failed run retains the prior head. Investigate errors and resume with a sync. To abandon a bad run and request a full replacement, an administrator can send `{"op":"syncLake","name":"listens","reset":true}` to the environment Studio route. Obsolete generations and discarded jobs remain in Iceberg until external maintenance removes them. Retain all generations referenced by active readers and pin old input definitions where required.
+The Durable Object persists a page before sending it. A retry can repeat an ordinal. A generation becomes readable only after a distinct ordinal count verifies the complete range in Iceberg. Readers resolve the latest value per row key, dropping tombstones. A failed run retains the prior head. Investigate errors and resume with a sync. To abandon a bad run and request a full replacement, an administrator can send `{"op":"syncLake","name":"orders","reset":true}` to the environment Studio route. Obsolete generations and discarded jobs remain in Iceberg until external maintenance removes them. Retain all generations referenced by active readers and pin old input definitions where required.
 
-The [tests](../apps/flags/test/lake.test.ts) simulate delayed commits, partial reads, restarts, ambiguous send failures, changes and deletes. `pnpm test:lake-scale` sends 2,902,133 synthetic records to a counting sink. It skips real R2, scheduled delays and SQL execution. The full-size input, 15-minute cadence, publication age, failure recovery, scan cost and cold endpoint latency all require separate measurements on Cloudflare before migration.
+The [tests](../apps/flags/test/lake.test.ts) simulate delayed commits, partial reads, restarts, ambiguous send failures, changes and deletes. The full-size input, 15-minute cadence, publication age, failure recovery, scan cost and cold endpoint latency all require separate measurements on Cloudflare before migration.

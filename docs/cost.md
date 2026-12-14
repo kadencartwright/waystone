@@ -16,7 +16,7 @@ The [calculator](../scripts/cost.mjs) reuses the [ingestion model](../apps/inges
 
 These totals exclude Studio’s additional D1 queue writes and reads, Durable Object calls, SQLite storage and queries, source pulls and scheduled model refreshes. Budget for each retained model version and the 90-day event and fact history. Include any additional Basin scans in `scansGB`. Measure these costs on an isolated deployment before comparing the complete system to your existing bill.
 
-[Transactional counters](counters.md) replace per-batch recounts with logical row changes and a weekly audit. The benchmark records extra index writes as well as reads. For [incremental models](iceberg.md#incremental-models), include the working index, its storage and writes, verification queries, compaction, replacement snapshots and retries.
+[Transactional counters](counters.md) replace per-batch recounts with logical row changes and a weekly audit. The benchmark records extra index writes as well as reads. For [incremental models](iceberg.md#incremental-models), include verification queries, replacement snapshots and retries.
 
 ## Measure warehouse scans
 

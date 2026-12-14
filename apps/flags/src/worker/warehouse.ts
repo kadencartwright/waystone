@@ -4,7 +4,6 @@ import { review } from "./studioReviews.js"
 import { DashboardStore, admin, controls, type RemoteSpecs } from "./dashboards.js"
 import { compileInsight, compileDrill, isEventMetric } from "@waystone/core/insights"
 import type { Actor } from "./governance.js"
-import { scheduledDatasets } from "./listenerRun.js"
 import { icebergTables } from "./icebergRelations.js"
 import { Lake, lakes, type LakeEnv, type LakeConfig } from "./lake.js"
 import { changedRows, WarehousePrivacy, type Erase } from "./warehousePrivacy.js"
@@ -1034,9 +1033,8 @@ export class Warehouse {
         if (!env) return
         const config = yield* operation(() => lakes(this.bindings.WAYSTONE_LAKE).get(env))
         if (!config) return
-        const scheduled = new Set(scheduledDatasets(config))
         for (const info of this.lake.info(config)) {
-          if (!scheduled.has(info.name) || info.status !== "staging") continue
+          if (info.status !== "staging") continue
           yield* this.lake.step(env, config, info.name).pipe(
             Effect.flatMap((status) =>
               status === "staging" ? alarmCall(() => this.store.setAlarm(Date.now() + 1000)) : Effect.void,

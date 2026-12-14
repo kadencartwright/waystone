@@ -1,7 +1,6 @@
 import { dashboardDelivery, scheduledDashboardDelivery } from "./dashboardDelivery.js"
 import { requestFailure, scheduledJob } from "./diagnostics.js"
 import { projectionBoundary, sharedDashboard, studio, scheduledStudio, queryEndpoint } from "./studio.js"
-export { ListenerIndex } from "./listenerIndex.js"
 export { Warehouse } from "./warehouse.js"
 import * as Effect from "effect/Effect"
 import { evaluate, validateContext } from "@waystone/core/engine"

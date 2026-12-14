@@ -231,7 +231,7 @@ async function metricGet({ key: metricKey, revision, offset }, ctx) {
 
 const tableKind = z.enum(["events", "import", "source", "model"])
 const sourceKind = z.enum(["json", "csv", "lake-events", "lake-identities", "lake-facts", "iceberg"])
-const lakeKind = z.enum(["cursor", "r2", "model", "listener"])
+const lakeKind = z.enum(["cursor", "r2", "model"])
 const lakeState = z.enum(["ready", "pending", "staging", "verifying", "failed", "stale"])
 
 async function warehouseStatus({ name: requested, offset, limit = 25 }, ctx) {

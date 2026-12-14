@@ -1,4 +1,3 @@
-import { scheduledDatasets } from "./listenerRun.js"
 import { lakes } from "./lake.js"
 import * as Effect from "effect/Effect"
 import * as Outcome from "effect/Result"
@@ -166,7 +165,7 @@ export const scheduledStudio = Effect.fn("Studio.scheduled")(function* (env: Env
     catch: () => fault(503, "Check lake configuration"),
   })
   for (const [name, config] of registry) {
-    for (const dataset of scheduledDatasets(config)) {
+    for (const dataset of Object.keys(config.datasets)) {
       const result = yield* Effect.result(send(env, name, { op: "lakeTick", name: dataset }))
       if (Outcome.isFailure(result) && result.failure.status !== 409) failed = true
     }

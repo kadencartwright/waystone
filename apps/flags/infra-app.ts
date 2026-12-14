@@ -34,7 +34,6 @@ export const application = Effect.fn("WaystoneApplication")(function* (settings:
       ...(settings.datasets && landing
         ? {
             DATASETS: settings.datasets,
-            LISTENER_INDEX: Cloudflare.DurableObject("ListenerIndex", { storage: "sqlite" }),
             LANDING: landing,
           }
         : {}),
