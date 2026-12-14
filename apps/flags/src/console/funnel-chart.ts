@@ -1,21 +1,21 @@
-import { css, type UI, handle } from "./view"
+import { css, type UI } from "./view"
 import type { ValueFormat } from "../core/insights"
 import type { Row } from "../core/studio"
 import { formatted } from "./chart-format"
 import { funnelSeries } from "./funnel-model"
 import "./funnel-chart.css"
 
-type FunnelProps = {
+type FunnelProps<M> = {
   rows: Row[]
   columns: string[]
-  format?: ValueFormat
-  onDrill?: (label: string, series?: string) => void
+  format?: ValueFormat | undefined
+  onDrill?: ((label: string, series?: string) => M) | undefined
 }
 
 const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 })
 const rate = (ratio?: number) => (ratio === undefined ? "—" : percent.format(ratio))
 
-export function FunnelChart(h: UI, { rows, columns, format, onDrill }: FunnelProps) {
+export function FunnelChart<M>(h: UI<M>, { rows, columns, format, onDrill }: FunnelProps<M>) {
   const groups = funnelSeries(rows, columns)
   const amount = (n?: number) => (n === undefined ? "—" : formatted(n, format))
   const loss = (n: number) => (format === "percent" ? formatted(n) + " pp" : amount(n))
@@ -60,10 +60,7 @@ export function FunnelChart(h: UI, { rows, columns, format, onDrill }: FunnelPro
                                 "aria-label",
                                 [series, step.label, rate(step.overall), "Inspect people"].join(" · "),
                               )
-                              .on(
-                                "click",
-                                handle(() => onDrill(step.label, series)),
-                              ),
+                              .on("click", () => onDrill(step.label, series)),
                         ),
                     ),
                   ),
@@ -152,10 +149,7 @@ export function FunnelChart(h: UI, { rows, columns, format, onDrill }: FunnelPro
                           .filter(Boolean)
                           .join(" · "),
                       )
-                      .on(
-                        "click",
-                        handle(() => onDrill(step.label, series)),
-                      ),
+                      .on("click", () => onDrill(step.label, series)),
                 ),
               ),
             ),

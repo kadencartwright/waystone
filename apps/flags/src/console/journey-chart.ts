@@ -1,18 +1,11 @@
 import { UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Schema } from "effect"
-import type { Row } from "../core/studio"
-import type { UI } from "./view"
+import { ChartData, ChartEvents } from "./chart-schema"
 import { journeyTrees, layers, rankedChildren } from "./journey-model"
 import { count, percent } from "./ui"
 import "./journey-chart.css"
 
-type Props = {
-  rows: Row[]
-  columns: string[]
-  truncated?: boolean
-  onDrill?: (label: string, series?: string) => void
-}
 const Path = Schema.Array(Schema.String)
 const Model = Schema.Struct({ path: Path, segment: Schema.NullOr(Schema.String) })
 const Message = UiSchema.TaggedEnum({
@@ -20,28 +13,23 @@ const Message = UiSchema.TaggedEnum({
   SelectedSegment: { segment: Schema.String },
   ClickedPeople: { label: Schema.String, segment: Schema.NullOr(Schema.String) },
 })
-const Events = UiSchema.TaggedEnum({
-  RequestedPeople: { label: Schema.String, segment: Schema.NullOr(Schema.String) },
-})
 const palette = ["#194761", "#12756c", "#b54917", "#74578b", "#395e94", "#785516"]
 
-const Journey = Html.component({
-  name: "Journey",
-  props: Schema.declare<Props>(
-    (p): p is Props => !!p && typeof p === "object" && "rows" in p && Array.isArray(p.rows),
-  ),
+export const JourneyChart = Html.component({
+  name: "JourneyChart",
+  props: ChartData,
   model: Model,
   message: Message,
-  events: Events,
+  events: ChartEvents,
 }).make({
   init: () => ({ path: [], segment: null }),
   update: {
     FocusedBranch: ({ model }, { path }) => ({ ...model, path }),
     SelectedSegment: (_, { segment }) => ({ segment, path: [] }),
-    ClickedPeople: ($, { label, segment }) => $.emit(Events.RequestedPeople({ label, segment })),
+    ClickedPeople: ($, { label, segment }) => $.emit(ChartEvents.RequestedPeople({ label, segment })),
   },
   view: (h, model) => {
-    const { rows, columns, truncated, onDrill } = h.props
+    const { rows, columns, truncated, drill } = h.props
     if (!rows.length) return h.p("No journeys match this query.")
     const grouped = columns.includes("series")
     const groups = journeyTrees(rows, grouped)
@@ -192,7 +180,7 @@ const Journey = Html.component({
                   ? " · " + count(ended.people) + (ended.people === 1 ? " person" : " people")
                   : ""),
             ),
-            onDrill &&
+            drill &&
               h.button
                 .attr("type", "button")
                 .on("click", Message.ClickedPeople({ label: ended.label, segment: grouped ? segment : null }))
@@ -205,14 +193,3 @@ const Journey = Html.component({
     )
   },
 })
-
-export function JourneyChart(h: UI, props: Props) {
-  return Journey(h, {
-    key: "journey",
-    props,
-    onEmit: ({ label, segment }) => {
-      props.onDrill?.(label, segment ?? undefined)
-      return undefined
-    },
-  })
-}

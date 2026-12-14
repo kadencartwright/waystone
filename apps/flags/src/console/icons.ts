@@ -2,7 +2,7 @@ import * as Lucide from "lucide"
 import type { UI } from "./view"
 
 function icon(nodes: Lucide.IconNode) {
-  return (h: UI, { className, size = 24 }: { className?: string; size?: number } = {}) =>
+  return <M>(h: UI<M>, { className, size = 24 }: { className?: string; size?: number } = {}) =>
     h.svg
       .class(className)
       .attrs({

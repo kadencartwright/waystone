@@ -1,59 +1,102 @@
-import { group, type UI, type DomEvent, handle } from "./view"
-import { Effect } from "effect"
-import { screen, validateInput } from "./screen"
+import { group, type UI } from "./view"
+import { Command, Component, UiSchema } from "@effect/ui"
+import { Html, HtmlFiles } from "@effect/ui/html"
+import { Effect, Schema } from "effect"
+import { failureMessage, validateInput } from "./effects"
+import { ConsoleApi, Session } from "./api"
 import { ChevronRight, Database, DatabaseZap, Pencil, Plus, RefreshCw, SquareTerminal, Upload } from "./icons"
 import type { Columns, Row, TableInfo } from "../core/studio"
 import { Alert, Modal, count, pretty } from "./ui"
 import { SqlEditor, SqlText } from "./sql-editor"
-import { Identifier, post, type StudioProps } from "./studio-ui"
-import type { TableSeed } from "./studio-query"
+import { Identifier, StudioProps } from "./studio-ui"
+import { RowSchema } from "./chart-schema"
 
-type FormProps = Pick<StudioProps, "session"> & {
-  table?: TableInfo
-  close: () => void
-  done: (notice: string) => void
-}
-
-const Model = screen(
-  "Model",
-  ({ table }: FormProps) => {
-    const name = table?.name ?? ""
-    const sql = table?.sql ?? ""
-    return { name, sql }
+const TableSchema = Schema.declare<TableInfo>(
+  (v): v is TableInfo => !!v && typeof v === "object" && "columns" in v && "kind" in v && "name" in v,
+)
+const TableFormProps = { session: Session, table: Schema.optional(TableSchema) }
+const TableFormEvents = UiSchema.TaggedEnum({ RequestedClose: {}, Saved: { notice: Schema.String } })
+const ModelMessage = UiSchema.TaggedEnum({
+  UpdatedName: { name: Schema.String },
+  UpdatedSql: { sql: Schema.String },
+  SubmittedModel: { minutes: Schema.Number },
+  RequestedClose: {},
+  SucceededMaterialize: { version: Schema.Number },
+  FailedMaterialize: { error: Schema.String },
+})
+class Materialize extends Command.Service<Materialize>()("warehouse/Materialize", {
+  args: {
+    session: Session,
+    name: Schema.String,
+    sql: Schema.String,
+    minutes: Schema.Number,
+    expected: Schema.Number,
   },
-  (ui, { session, table, close, done }) => {
-    const [name, change] = ui.bind("name")
-    const [sql, setSql] = ui.bind("sql")
-    const { busy, error, run } = ui.action()
-    return (h) => {
+  success: ModelMessage,
+  mode: "queue",
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const { post } = yield* ConsoleApi
+      return ({ session, name, sql, minutes, expected }) =>
+        post<{ version: number }>(session, { op: "model", expected, name, sql, everyMinutes: minutes }).pipe(
+          Effect.matchCause({
+            onSuccess: ({ version }) => ModelMessage.SucceededMaterialize({ version }),
+            onFailure: (c) => ModelMessage.FailedMaterialize({ error: failureMessage(c) }),
+          }),
+        )
+    }),
+  )
+}
+const Model = Html.component({
+  name: "WarehouseModel",
+  props: Schema.Struct(TableFormProps),
+  model: Schema.Struct({ name: Schema.String, sql: Schema.String, error: Schema.String }),
+  message: ModelMessage,
+  events: TableFormEvents,
+})
+  .make({
+    init: ({ props: { table } }) => ({ name: table?.name ?? "", sql: table?.sql ?? "", error: "" }),
+    update: {
+      UpdatedName: ($, { name }) => $.evolve({ name }),
+      UpdatedSql: ($, { sql }) => $.evolve({ sql }),
+      SubmittedModel: ($, { minutes }) =>
+        $.evolve({ error: "" }).run(
+          Materialize.make({
+            session: $.props.session,
+            name: $.model.name,
+            sql: $.model.sql,
+            minutes,
+            expected: $.props.table?.version ?? 0,
+          }),
+        ),
+      SucceededMaterialize: ($, { version }) =>
+        $.emit(TableFormEvents.Saved({ notice: "Materialized " + $.model.name + " v" + version + "." })),
+      FailedMaterialize: ($, { error }) => $.evolve({ error }),
+      RequestedClose: ($) => $.emit(TableFormEvents.RequestedClose()),
+    },
+    view: (h, { name, sql, error }) => {
+      const { table } = h.props
+      const busy = h.isRunning(Materialize)
+      const close = ModelMessage.RequestedClose()
       return Modal(h, {
         wide: true,
         title: table ? "Edit model" : "New model",
-        close: () => !busy && close(),
+        close: busy ? undefined : close,
         children: h.form
-          .prop("onsubmit", (e: DomEvent<HTMLFormElement, globalThis.SubmitEvent>) => {
-            e.preventDefault()
-            const form = new FormData(e.currentTarget)
-            run(
-              Effect.gen(function* () {
-                const result = yield* post<{ version: number }>(session, {
-                  op: "model",
-                  expected: table?.version ?? 0,
-                  name,
-                  sql: String(form.get("sql")),
-                  everyMinutes: Number(form.get("minutes")),
-                })
-                done("Materialized " + name + " v" + result.version + ".")
-              }),
-            )
-          })
+          .on("submit", ({ fields }) => ModelMessage.SubmittedModel({ minutes: Number(fields.minutes) }))
           .children(
             h.div.class("stack modal-body").children(
               h.p(
                 "Store a local SQLite query result as a table and refresh it on a schedule. Published queries keep their model version.",
               ),
               h.div.class("columns").children(
-                Identifier(h, { label: "Model name", value: name, change, locked: !!table }),
+                Identifier(h, {
+                  label: "Model name",
+                  value: name,
+                  change: (name) => ModelMessage.UpdatedName({ name }),
+                  locked: !!table,
+                }),
                 h.label(
                   "Refresh every (minutes)",
                   h.input
@@ -71,7 +114,7 @@ const Model = screen(
                 required: true,
                 placeholder: "SELECT user_id, count(*) AS visits FROM events GROUP BY user_id",
                 value: sql,
-                change: setSql,
+                change: (sql) => ModelMessage.UpdatedSql({ sql }),
               }),
               h.small(
                 "Use one SQLite SELECT or WITH statement without parameters. Return up to 10,000 rows and 40 named columns.",
@@ -79,7 +122,7 @@ const Model = screen(
               error && Alert(h, { children: error }),
             ),
             h.footer(
-              h.button.attr("type", "button").disabled(busy).on("click", handle(close)).children("Cancel"),
+              h.button.attr("type", "button").disabled(busy).on("click", close).children("Cancel"),
               h.button
                 .class("primary")
                 .disabled(busy)
@@ -87,9 +130,9 @@ const Model = screen(
             ),
           ),
       })
-    }
-  },
-)
+    },
+  })
+  .pipe(Component.provide(Materialize.layer))
 
 function infer(rows: Row[]): Columns {
   if (!Array.isArray(rows) || !rows[0] || typeof rows[0] !== "object" || Array.isArray(rows[0]))
@@ -113,129 +156,187 @@ function infer(rows: Row[]): Columns {
   )
 }
 
-const ImportTable = screen(
-  "ImportTable",
-  ({ table }: FormProps & Pick<StudioProps, "catalog">) => {
-    const name = table?.name ?? ""
-    const data = ""
-    const columns = undefined as Columns | undefined
-    return { name, data, columns }
+const ColumnsSchema = Schema.Record(Schema.String, Schema.Literals(["INTEGER", "TEXT", "REAL"]))
+const ImportMessage = UiSchema.TaggedEnum({
+  UpdatedName: { name: Schema.String },
+  UpdatedRows: { data: Schema.String },
+  ChoseFile: { file: Schema.instanceOf(File) },
+  UpdatedColumns: { columns: ColumnsSchema },
+  SubmittedRows: {},
+  RequestedClose: {},
+  SucceededImportRows: { notice: Schema.String },
+  FailedImportRows: { error: Schema.String },
+  CompletedReadFile: { data: Schema.String },
+  FailedReadFile: { error: Schema.String },
+  InferredColumns: { columns: ColumnsSchema },
+})
+const ReadFile = Command.make(
+  "warehouse/ReadFile",
+  { args: { file: Schema.instanceOf(File) }, mode: "switch" },
+  ({ file }) =>
+    file.size > 3 * 1024 * 1024
+      ? Effect.succeed(ImportMessage.FailedReadFile({ error: "Choose a file up to 3 MiB." }))
+      : HtmlFiles.readAsText(file).pipe(
+          Effect.matchCause({
+            onSuccess: (data) => ImportMessage.CompletedReadFile({ data }),
+            onFailure: () => ImportMessage.FailedReadFile({ error: "Could not read the file." }),
+          }),
+        ),
+)
+const rowsJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.mutable(Schema.Array(RowSchema))))
+class ImportRows extends Command.Service<ImportRows>()("warehouse/ImportRows", {
+  args: {
+    session: Session,
+    name: Schema.String,
+    data: Schema.String,
+    columns: Schema.UndefinedOr(ColumnsSchema),
+    existing: Schema.UndefinedOr(ColumnsSchema),
   },
-  (ui, { session, table, close, done, catalog }) => {
-    const [name, change] = ui.bind("name")
-    const [data, paste] = ui.bind("data")
-    const [columns, setColumns] = ui.bind("columns")
-    const { busy, error, run } = ui.action()
-    return (h) => {
+  success: ImportMessage,
+  mode: "queue",
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const { post } = yield* ConsoleApi
+      return ({ session, name, data, columns, existing }) =>
+        Effect.gen(function* () {
+          const rows = yield* Effect.try({
+            try: () => rowsJson(data),
+            catch: () => new Error("Paste a JSON array with text, numeric or null values."),
+          })
+          if (!columns) {
+            const suggested = yield* validateInput(() => infer(rows))
+            return ImportMessage.InferredColumns({ columns: existing ?? suggested })
+          }
+          yield* post(session, { op: "import", name, columns, rows })
+          return ImportMessage.SucceededImportRows({
+            notice: "Imported " + count(rows.length) + " rows into " + name + ".",
+          })
+        }).pipe(
+          Effect.catchCause((c) =>
+            Effect.succeed(ImportMessage.FailedImportRows({ error: failureMessage(c) })),
+          ),
+        )
+    }),
+  )
+}
+const ImportTable = Html.component({
+  name: "ImportTable",
+  props: Schema.Struct({ ...StudioProps, table: TableFormProps.table }),
+  events: TableFormEvents,
+  message: ImportMessage,
+  restore: false,
+  model: Schema.Struct({
+    name: Schema.String,
+    data: Schema.String,
+    columns: Schema.UndefinedOr(ColumnsSchema),
+    error: Schema.String,
+  }),
+})
+  .make({
+    init: ({ props }) => ({ name: props.table?.name ?? "", data: "", columns: undefined, error: "" }),
+    update: {
+      UpdatedName: ($, { name }) => $.evolve({ name }),
+      UpdatedRows: ($, { data }) => $.evolve({ data, columns: undefined, error: "" }),
+      ChoseFile: ($, { file }) => $.evolve({ error: "" }).run(ReadFile.make({ file })),
+      CompletedReadFile: ($, { data }) => $.evolve({ data, columns: undefined }),
+      UpdatedColumns: ($, { columns }) => $.evolve({ columns }),
+      SubmittedRows: ($) => {
+        const { name, data, columns } = $.model
+        const { session, table, catalog } = $.props
+        if (!table && catalog.tables.some((existing) => existing.name === name))
+          return $.evolve({
+            error: "That table already exists. Open Replace on the table to update its rows.",
+          })
+        return $.evolve({ error: "" }).run(
+          ImportRows.make({ session, name, data, columns, existing: table?.columns }),
+        )
+      },
+      InferredColumns: ($, { columns }) => $.evolve({ columns }),
+      SucceededImportRows: ($, { notice }) => $.emit(TableFormEvents.Saved({ notice })),
+      FailedImportRows: ($, { error }) => $.evolve({ error }),
+      FailedReadFile: ($, { error }) => $.evolve({ error }),
+      RequestedClose: ($) => $.emit(TableFormEvents.RequestedClose()),
+    },
+    view: (h, { name, data, columns, error }) => {
+      const { table } = h.props
+      const busy = h.isRunning(ImportRows) || h.isRunning(ReadFile)
+      const close = ImportMessage.RequestedClose()
       return Modal(h, {
         wide: true,
         title: table ? "Replace snapshot" : "Import snapshot",
-        close: () => !busy && close(),
-        children: h.form
-          .prop("onsubmit", (e: DomEvent<HTMLFormElement, globalThis.SubmitEvent>) => {
-            e.preventDefault()
-            run(
-              Effect.gen(function* () {
-                if (!table && catalog.tables.some((existing) => existing.name === name)) {
-                  return yield* Effect.fail(
-                    new Error("That table already exists. Open Replace on the table to update its rows."),
-                  )
-                }
-                const rows: Row[] = yield* validateInput(() => JSON.parse(data))
-                if (!columns) {
-                  const suggested = yield* validateInput(() => infer(rows))
-                  setColumns(table?.columns ?? suggested)
-                  return
-                }
-                yield* post(session, { op: "import", name, columns, rows })
-                done("Imported " + count(rows.length) + " rows into " + name + ".")
-              }),
-            )
-          })
-          .children(
-            h.div.class("stack modal-body").children(
-              Identifier(h, { label: "Table name", value: name, change, locked: !!table }),
-              h.label(
-                "JSON rows",
-                h.textarea
-                  .attr("rows", "8")
-                  .value(data)
-                  .attr("spellcheck", "false")
-                  .attr("required", "")
-                  .attr("placeholder", pretty([{ user_id: "sample_1", plan: "plus" }]))
-                  .on(
-                    "input",
-                    handle((e) => {
-                      paste(e.value)
-                      setColumns(undefined)
-                    }),
-                  ),
-              ),
-              h.small(
-                "Import a JSON array into local SQLite. Use the same fields for every row. Use up to 10,000 rows, 40 columns and 3 MiB per import.",
-              ),
-              h.label(
-                "Or open a JSON file",
-                h.input
-                  .attr("type", "file")
-                  .attr("accept", ".json,application/json")
-                  .prop("onchange", (e: DomEvent<HTMLInputElement>) => {
-                    const file = e.target.files?.[0]
-                    if (file)
-                      run(
-                        Effect.gen(function* () {
-                          if (file.size > 3 * 1024 * 1024)
-                            return yield* Effect.fail(new Error("Choose a file up to 3 MiB."))
-                          paste(
-                            yield* Effect.tryPromise({
-                              try: () => file.text(),
-                              catch: () => new Error("Could not read the file."),
-                            }),
-                          )
-                          setColumns(undefined)
+        close: busy ? undefined : close,
+        children: h.form.on("submit", ImportMessage.SubmittedRows()).children(
+          h.div.class("stack modal-body").children(
+            Identifier(h, {
+              label: "Table name",
+              value: name,
+              change: (name) => ImportMessage.UpdatedName({ name }),
+              locked: !!table,
+            }),
+            h.label(
+              "JSON rows",
+              h.textarea
+                .attr("rows", "8")
+                .value(data)
+                .attr("spellcheck", "false")
+                .attr("required", "")
+                .attr("placeholder", pretty([{ user_id: "sample_1", plan: "plus" }]))
+                .on("input", ({ value }) => ImportMessage.UpdatedRows({ data: value })),
+            ),
+            h.small(
+              "Import a JSON array into local SQLite. Use the same fields for every row. Use up to 10,000 rows, 40 columns and 3 MiB per import.",
+            ),
+            h.label(
+              "Or open a JSON file",
+              h.input
+                .attr("type", "file")
+                .attr("accept", ".json,application/json")
+                .value("")
+                .on("change", ({ files }) =>
+                  files[0] ? ImportMessage.ChoseFile({ file: files[0] }) : undefined,
+                ),
+            ),
+            columns &&
+              h.div.class("studio-fields").children(
+                Object.entries(columns).map(([key, type]) =>
+                  h.label.key(key).children(
+                    key,
+                    h.select
+                      .disabled(!!table)
+                      .value(type)
+                      .on("change", (e) =>
+                        ImportMessage.UpdatedColumns({
+                          columns: { ...columns, [key]: e.value as Columns[string] },
                         }),
                       )
-                  }),
-              ),
-              columns &&
-                h.div.class("studio-fields").children(
-                  Object.entries(columns).map(([key, type]) =>
-                    h.label.key(key).children(
-                      key,
-                      h.select
-                        .disabled(!!table)
-                        .value(type)
-                        .on(
-                          "change",
-                          handle((e) => setColumns({ ...columns, [key]: e.value as Columns[string] })),
-                        )
-                        .children(h.option("TEXT"), h.option("INTEGER"), h.option("REAL")),
-                    ),
+                      .children(h.option("TEXT"), h.option("INTEGER"), h.option("REAL")),
                   ),
                 ),
-              columns &&
-                table &&
-                h.p(
-                  "This replaces all ",
-                  count(table.rows),
-                  " existing rows. The columns and types must match.",
-                ),
-              error && Alert(h, { children: error }),
-            ),
-            h.footer(
-              h.button.attr("type", "button").disabled(busy).on("click", handle(close)).children("Cancel"),
-              h.button
-                .class("primary")
-                .disabled(busy)
-                .children(!columns ? "Check columns" : table ? "Replace rows" : "Import rows"),
-            ),
+              ),
+            columns &&
+              table &&
+              h.p(
+                "This replaces all ",
+                count(table.rows),
+                " existing rows. The columns and types must match.",
+              ),
+            error && Alert(h, { children: error }),
           ),
+          h.footer(
+            h.button.attr("type", "button").disabled(busy).on("click", close).children("Cancel"),
+            h.button
+              .class("primary")
+              .disabled(busy)
+              .children(!columns ? "Check columns" : table ? "Replace rows" : "Import rows"),
+          ),
+        ),
       })
-    }
-  },
-)
+    },
+  })
+  .pipe(Component.provide(ImportRows.layer))
 
-function Schema(h: UI, { columns, sql }: { columns: Columns; sql?: string }) {
+function TableColumns<M>(h: UI<M>, { columns, sql }: { columns: Columns; sql?: string | undefined }) {
   return h.details
     .class("studio-schema")
     .children(
@@ -256,46 +357,96 @@ function Schema(h: UI, { columns, sql }: { columns: Columns; sql?: string }) {
     )
 }
 
-export const Warehouse = screen(
-  "Warehouse",
-  (_: StudioProps & { explore: (table: TableSeed) => void; notify: (message: string) => void }) => ({
-    dialog: undefined as { kind: "model" | "import"; table?: TableInfo } | undefined,
-    filter: "",
+const WarehouseMessage = UiSchema.TaggedEnum({
+  UpdatedFilter: { value: Schema.String },
+  RequestedEdit: { kind: Schema.Literals(["model", "import"]), table: Schema.optional(TableSchema) },
+  ClickedRefresh: { name: Schema.String },
+  ClickedSync: { name: Schema.String, relation: Schema.String },
+  RequestedExplore: { table: Schema.String, engine: Schema.Literals(["iceberg", "local"]) },
+  RequestedCloseForm: {},
+  SavedTable: { notice: Schema.String },
+  SucceededRefreshTable: { notice: Schema.String },
+  FailedRefreshTable: { error: Schema.String },
+})
+const WarehouseEvents = UiSchema.TaggedEnum({
+  RequestedExplore: { table: Schema.String, engine: Schema.Literals(["iceberg", "local"]) },
+  ChangedWarehouse: { notice: Schema.String },
+})
+class RefreshTable extends Command.Service<RefreshTable>()("warehouse/RefreshTable", {
+  args: { session: Session, name: Schema.String, relation: Schema.optional(Schema.String) },
+  success: WarehouseMessage,
+  mode: "queue",
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const { post } = yield* ConsoleApi
+      return ({ session, name, relation }) =>
+        (relation
+          ? post<{ status: string }>(session, { op: "syncLake", name }).pipe(
+              Effect.map((r) => relation + " · " + r.status),
+            )
+          : post(session, { op: "refresh", name }).pipe(Effect.as("Refreshed " + name + "."))
+        ).pipe(
+          Effect.matchCause({
+            onSuccess: (notice) => WarehouseMessage.SucceededRefreshTable({ notice }),
+            onFailure: (c) => WarehouseMessage.FailedRefreshTable({ error: failureMessage(c) }),
+          }),
+        )
+    }),
+  )
+}
+export const Warehouse = Html.component({
+  name: "Warehouse",
+  props: Schema.Struct(StudioProps),
+  message: WarehouseMessage,
+  events: WarehouseEvents,
+  model: Schema.Struct({
+    filter: Schema.String,
+    dialog: Schema.UndefinedOr(
+      Schema.Struct({ kind: Schema.Literals(["model", "import"]), table: Schema.optional(TableSchema) }),
+    ),
+    error: Schema.String,
   }),
-  (ui, { session, catalog, reload, explore, notify }) => {
-    const [dialog, edit] = ui.bind("dialog")
-    const [filter, search] = ui.bind("filter")
-    const { busy, error, run } = ui.action()
-    function done(message: string) {
-      edit(undefined)
-      notify(message)
-      reload()
-    }
-    const form = { session, table: dialog?.table, close: () => edit(undefined), done }
-    function refresh(name: string) {
-      run(
-        Effect.gen(function* () {
-          yield* post(session, { op: "refresh", name })
-          done("Refreshed " + name + ".")
-        }),
-      )
-    }
-    const matches = (name: string) => name.includes(filter.trim().toLowerCase())
-    const names = [...new Set([...catalog.tables, ...catalog.sources].map((t) => t.name))].filter(matches)
-    // A registry dataset named "events" is exposed as "dataset_events".
-    // SQL uses the alias. Sync must still target the original registry key.
-    const datasets = new Map(catalog.lake?.map((d) => [d.name, d]))
-    const relations = (catalog.iceberg ?? []).map((table) => {
-      const key = table.dataset ?? table.name
-      const dataset = table.kind === "dataset" ? datasets.get(key) : undefined
-      if (dataset) datasets.delete(key)
-      return { name: table.name, table, dataset }
-    })
-    const iceberg = [
-      ...relations,
-      ...Array.from(datasets, ([name, dataset]) => ({ name, table: undefined, dataset })),
-    ].filter(({ name, dataset }) => matches(name) || (dataset && matches(dataset.name)))
-    return (h) => {
+})
+  .make({
+    init: () => ({ filter: "", dialog: undefined, error: "" }),
+    update: {
+      UpdatedFilter: ($, { value }) => $.evolve({ filter: value }),
+      RequestedEdit: ($, { kind, table }) => $.evolve({ dialog: { kind, table } }),
+      ClickedRefresh: ($, { name }) =>
+        $.evolve({ error: "" }).run(RefreshTable.make({ session: $.props.session, name })),
+      ClickedSync: ($, { name, relation }) =>
+        $.evolve({ error: "" }).run(RefreshTable.make({ session: $.props.session, name, relation })),
+      RequestedExplore: ($, { table, engine }) => $.emit(WarehouseEvents.RequestedExplore({ table, engine })),
+      RequestedCloseForm: ($) => $.evolve({ dialog: undefined }),
+      SavedTable: ($, { notice }) =>
+        $.evolve({ dialog: undefined }).emit(WarehouseEvents.ChangedWarehouse({ notice })),
+      SucceededRefreshTable: ($, { notice }) => $.emit(WarehouseEvents.ChangedWarehouse({ notice })),
+      FailedRefreshTable: ($, { error }) => $.evolve({ error }),
+    },
+    view: (h, { filter, dialog, error }) => {
+      const { session, catalog } = h.props
+      const busy = h.isRunning(RefreshTable)
+      const form = { session, table: dialog?.table }
+      const onEmit = {
+        RequestedClose: () => WarehouseMessage.RequestedCloseForm(),
+        Saved: ({ notice }: { notice: string }) => WarehouseMessage.SavedTable({ notice }),
+      }
+      const matches = (name: string) => name.includes(filter.trim().toLowerCase())
+      const names = [...new Set([...catalog.tables, ...catalog.sources].map((t) => t.name))].filter(matches)
+      // A registry dataset named "events" is exposed as "dataset_events".
+      // SQL uses the alias. Sync must still target the original registry key.
+      const datasets = new Map(catalog.lake?.map((d) => [d.name, d]))
+      const relations = (catalog.iceberg ?? []).map((table) => {
+        const key = table.dataset ?? table.name
+        const dataset = table.kind === "dataset" ? datasets.get(key) : undefined
+        if (dataset) datasets.delete(key)
+        return { name: table.name, table, dataset }
+      })
+      const iceberg = [
+        ...relations,
+        ...Array.from(datasets, ([name, dataset]) => ({ name, table: undefined, dataset })),
+      ].filter(({ name, dataset }) => matches(name) || (dataset && matches(dataset.name)))
       return h.div.class("stack").children(
         h.div.class("between studio-wrap").children(
           h.input
@@ -304,10 +455,7 @@ export const Warehouse = screen(
             .value(filter)
             .attr("aria-label", "Find table")
             .attr("placeholder", "Find a table…")
-            .on(
-              "input",
-              handle((e) => search(e.value)),
-            ),
+            .on("input", (e) => WarehouseMessage.UpdatedFilter({ value: e.value })),
         ),
         error && Alert(h, { children: error }),
         !iceberg.length && !names.length && filter.trim() && h.p("No tables match this search."),
@@ -354,30 +502,17 @@ export const Warehouse = screen(
                             .attr("aria-label", "Query Iceberg " + name)
                             .on(
                               "click",
-                              handle(() => explore({ table: name, engine: "iceberg" })),
+                              WarehouseMessage.RequestedExplore({ table: name, engine: "iceberg" }),
                             )
                             .children(SquareTerminal(h), " Query Iceberg"),
                         dataset &&
                           h.button
                             .disabled(busy)
-                            .on(
-                              "click",
-                              handle(() =>
-                                run(
-                                  Effect.gen(function* () {
-                                    const result = yield* post<{ status: string }>(session, {
-                                      op: "syncLake",
-                                      name: dataset.name,
-                                    })
-                                    done(name + " · " + result.status)
-                                  }),
-                                ),
-                              ),
-                            )
+                            .on("click", WarehouseMessage.ClickedSync({ name: dataset.name, relation: name }))
                             .children(RefreshCw(h), " Sync Iceberg"),
                       ),
                     ),
-                    table && Schema(h, { columns: table.columns }),
+                    table && TableColumns(h, { columns: table.columns }),
                   ),
               ),
             ),
@@ -386,17 +521,11 @@ export const Warehouse = screen(
           h.h2("Local SQLite"),
           h.div.class("inline studio-wrap").children(
             h.button
-              .on(
-                "click",
-                handle(() => edit({ kind: "import" })),
-              )
+              .on("click", WarehouseMessage.RequestedEdit({ kind: "import" }))
               .children(Upload(h), "Import snapshot"),
             h.button
               .class("primary")
-              .on(
-                "click",
-                handle(() => edit({ kind: "model" })),
-              )
+              .on("click", WarehouseMessage.RequestedEdit({ kind: "model" }))
               .children(Plus(h), "New model"),
           ),
         ),
@@ -436,48 +565,36 @@ export const Warehouse = screen(
                       table &&
                         h.button
                           .attr("aria-label", "Query " + name)
-                          .on(
-                            "click",
-                            handle(() => explore({ table: name, engine: "local" })),
-                          )
+                          .on("click", WarehouseMessage.RequestedExplore({ table: name, engine: "local" }))
                           .children(SquareTerminal(h), "Query local"),
                       table?.kind === "import"
                         ? h.button
-                            .on(
-                              "click",
-                              handle(() => edit({ kind: "import", table })),
-                            )
+                            .on("click", WarehouseMessage.RequestedEdit({ kind: "import", table }))
                             .children(Upload(h), "Replace")
                         : h.button
                             .attr("aria-label", "Sync " + name)
                             .disabled(busy)
-                            .on(
-                              "click",
-                              handle(() => refresh(name)),
-                            )
+                            .on("click", WarehouseMessage.ClickedRefresh({ name }))
                             .children(RefreshCw(h), "Sync"),
                       table?.kind === "model" &&
                         h.button
                           .class("icon")
                           .attr("aria-label", "Edit " + name)
-                          .on(
-                            "click",
-                            handle(() => edit({ kind: "model", table })),
-                          )
+                          .on("click", WarehouseMessage.RequestedEdit({ kind: "model", table }))
                           .children(Pencil(h)),
                     ),
                   ),
                   status && Alert(h, { children: status }),
-                  table && Schema(h, { columns: table.columns, sql: table.sql }),
+                  table && TableColumns(h, { columns: table.columns, sql: table.sql }),
                 )
             }),
           ),
         h.small(
           "Scheduled sources are configured on the Worker. Sync refreshes the selected table. Models keep their last successful snapshot if a refresh fails.",
         ),
-        dialog?.kind === "model" && Model(h, { ...form }),
-        dialog?.kind === "import" && ImportTable(h, { ...form, catalog }),
+        dialog?.kind === "model" && Model(h, { props: form, onEmit }),
+        dialog?.kind === "import" && ImportTable(h, { props: { ...form, catalog }, onEmit }),
       )
-    }
-  },
-)
+    },
+  })
+  .pipe(Component.provide(RefreshTable.layer))

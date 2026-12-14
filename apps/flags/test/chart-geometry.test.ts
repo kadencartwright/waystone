@@ -1,15 +1,14 @@
-import type { Markup } from "../src/console/view"
-import { HtmlServer } from "@effect/ui/html"
-import { Effect } from "effect"
+import { renderToHtml } from "./render-chart"
 import { expect, it } from "vitest"
-import { Root } from "../src/console/screen"
 import { Chart } from "../src/console/studio-chart"
 import type { Chart as Display, Row } from "../src/core/studio"
 
-async function draw(mode: Display, rows: Row[], options: { format?: "percent"; onDrill?: () => void } = {}) {
-  const view: Markup = (h) => Chart(h, { mode, rows, columns: Object.keys(rows[0]), ...options })
-  const { html, failures } = await Effect.runPromise(HtmlServer.renderToHtml(Root, view))
-  expect(failures).toHaveLength(0)
+async function draw(
+  mode: Display,
+  rows: Row[],
+  options: { format?: "percent"; onDrill?: () => string } = {},
+) {
+  const html = await renderToHtml((h) => Chart(h, { mode, rows, columns: Object.keys(rows[0]), ...options }))
   expect(html).not.toMatch(/NaN|Infinity/)
   return html
 }
@@ -62,7 +61,7 @@ it("shows retention bases on a fixed scale and disables inspection of unobserved
       { label: "Day 2", series: "A", value: 0, retained: 0, eligible: 4 },
       { label: "Day 1", series: "B", value: 75, retained: 3, eligible: 4 },
     ],
-    { format: "percent", onDrill: () => {} },
+    { format: "percent", onDrill: () => "Selected" },
   )
   expect(html).toContain("Retained / eligible")
   expect(html).toContain("<span>100%</span>")

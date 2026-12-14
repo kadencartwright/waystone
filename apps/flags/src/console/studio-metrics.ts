@@ -1,140 +1,227 @@
-import { group, type DomEvent, handle, SelectDefault } from "./view"
-import { Effect } from "effect"
-import { screen, validateInput } from "./screen"
+import { group, SelectDefault } from "./view"
+import { UiSchema, Command, Component } from "@effect/ui"
+import { Html } from "@effect/ui/html"
+import { Effect, Schema } from "effect"
+import { ConsoleApi, ConfigSchema, Session } from "./api"
+import { validateInput, failureMessage } from "./effects"
 import { metricBinding, metricQueries, type MetricSpec, type PublishedMetric } from "../core/metrics"
 import type { Config } from "../core/types"
 import { validateConfig } from "../core/validation"
 import { Alert } from "./ui"
 import { SqlEditor } from "./sql-editor"
-import { Identifier, post, type StudioProps } from "./studio-ui"
+import { Identifier, StudioProps } from "./studio-ui"
 
 const defaultSql = "SELECT user_id FROM events"
 
-export const Metrics = screen(
-  "Metrics",
-  (
-    _: StudioProps & {
-      inspect: (report: { name: string; version: number }) => void
-      draft: Config
-      update: (draft: Config) => void
-      notify: (message: string) => void
-    },
-  ) => ({
-    selected: undefined as PublishedMetric | undefined,
-    key: "",
-    kind: "people" as MetricSpec["kind"],
-    target: "",
-    sql: defaultSql,
-    source: "iceberg",
-  }),
-  (ui, { catalog, session, reload, inspect, draft, update, notify }) => {
-    const [selected, set] = ui.bind("selected")
-    const [key, changeKey] = ui.bind("key")
-    const [kind, changeKind] = ui.bind("kind")
-    const { busy, error, run } = ui.action()
-    const latest = catalog.metrics.find((m) => m.key === key)
-    const [target, choose] = ui.bind("target")
-    const [sql, setSql] = ui.bind("sql")
-    const [source, setSource] = ui.bind("source")
-    const registered = source.startsWith("report/")
-    const disconnected = kind === "sql" && source !== "local" && !catalog.iceberg?.length
-    function restoreSql(m?: PublishedMetric) {
-      setSql(m?.kind === "sql" ? m.sql : defaultSql)
-      setSource(m?.kind !== "sql" ? "iceberg" : m.report ? "report/" + m.report : (m.engine ?? "local"))
-    }
-    const eligible = draft.flags.filter(
-      (f) =>
-        f.experiment?.measurement &&
-        (!f.experiment.primary.aggregation || f.experiment.primary.aggregation === "binary"),
-    )
-    function edit(m?: PublishedMetric) {
-      set(m)
-      changeKey(m?.key ?? "")
-      changeKind(m?.kind ?? "people")
-      restoreSql(m)
-    }
-    function pin(m: PublishedMetric) {
-      run(
-        validateInput(() => {
-          const next = structuredClone(draft)
-          const study = next.flags.find((f) => f.key === target)?.experiment
-          if (!study?.measurement) throw Error("Choose a mapped binary experiment in the flag draft.")
-          const binding = metricBinding(m)
-          if (binding.windowHours !== study.windowHours)
-            throw Error("The experiment window must match this metric.")
-          next.events ??= {}
-          const previous = next.events[binding.ref]
-          if (previous && JSON.stringify(previous) !== JSON.stringify(binding.rule))
-            throw Error("The draft already contains a different rule with this key.")
-          next.events[binding.ref] = binding.rule
-          study.measurement.outcomes[study.primary.key] = binding.ref
-          study.primary.definition = binding.definition
-          update(validateConfig(next))
-          notify(
-            "Pinned " +
-              m.key +
+const MetricSchema = Schema.declare<PublishedMetric>(
+  (v): v is PublishedMetric => !!v && typeof v === "object" && "revision" in v && "key" in v && "kind" in v,
+)
+const MetricKind = Schema.Literals(["people", "sql"])
+const Report = { name: Schema.String, version: Schema.Number }
+const Fields = Schema.Record(Schema.String, Schema.String)
+const Definition = { key: Schema.String, kind: MetricKind, source: Schema.String, sql: Schema.String }
+const MetricsMessage = UiSchema.TaggedEnum({
+  ClickedNewMetric: {},
+  ClickedRevise: { metric: MetricSchema },
+  UpdatedKey: { key: Schema.String },
+  SelectedKind: { kind: MetricKind },
+  SelectedSource: { source: Schema.String },
+  UpdatedSql: { sql: Schema.String },
+  SelectedTarget: { target: Schema.String },
+  SubmittedMetric: { fields: Fields },
+  ClickedReport: Report,
+  ClickedPin: { metric: MetricSchema },
+  SucceededPublishMetric: { metric: MetricSchema },
+  FailedPublishMetric: { error: Schema.String },
+  SucceededPinMetric: { config: ConfigSchema, notice: Schema.String },
+  FailedPinMetric: { error: Schema.String },
+})
+const MetricsEvents = UiSchema.TaggedEnum({
+  RequestedInspect: Report,
+  Published: { notice: Schema.String },
+  RequestedConfig: { config: ConfigSchema, notice: Schema.String },
+})
+function sourceFor(m?: PublishedMetric) {
+  return {
+    sql: m?.kind === "sql" ? m.sql : defaultSql,
+    source: m?.kind !== "sql" ? "iceberg" : m.report ? "report/" + m.report : (m.engine ?? "local"),
+  }
+}
+function definitionFor(selected?: PublishedMetric) {
+  return {
+    selected,
+    key: selected?.key ?? "",
+    kind: selected?.kind ?? "people",
+    ...sourceFor(selected),
+    error: "",
+  }
+}
+function pinMetric(draft: Config, target: string, m: PublishedMetric) {
+  const next = structuredClone(draft)
+  const study = next.flags.find((f) => f.key === target)?.experiment
+  if (!study?.measurement) throw Error("Choose a mapped binary experiment in the flag draft.")
+  const binding = metricBinding(m)
+  if (binding.windowHours !== study.windowHours) throw Error("The experiment window must match this metric.")
+  next.events ??= {}
+  const previous = next.events[binding.ref]
+  if (previous && JSON.stringify(previous) !== JSON.stringify(binding.rule))
+    throw Error("The draft already contains a different rule with this key.")
+  next.events[binding.ref] = binding.rule
+  study.measurement.outcomes[study.primary.key] = binding.ref
+  study.primary.definition = binding.definition
+  return validateConfig(next)
+}
+const PinMetric = Command.make(
+  "metrics/PinMetric",
+  { args: { draft: ConfigSchema, target: Schema.String, metric: MetricSchema } },
+  ({ draft, target, metric }) =>
+    validateInput(() => pinMetric(draft, target, metric)).pipe(
+      Effect.matchCause({
+        onSuccess: (config) =>
+          MetricsMessage.SucceededPinMetric({
+            config,
+            notice:
+              "Pinned " +
+              metric.key +
               " v" +
-              m.revision +
+              metric.revision +
               " to the draft. Use a new study ID for an existing experiment.",
-          )
+          }),
+        onFailure: (c) => MetricsMessage.FailedPinMetric({ error: failureMessage(c) }),
+      }),
+    ),
+)
+class PublishMetric extends Command.Service<PublishMetric>()("metrics/PublishMetric", {
+  args: { ...Definition, session: Session, expected: Schema.Number, fields: Fields },
+  success: MetricsMessage,
+  mode: "queue",
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const { post } = yield* ConsoleApi
+      return ({ session, expected, kind, key, source, fields }) =>
+        Effect.gen(function* () {
+          const registered = source.startsWith("report/")
+          const title = fields.title
+          const engine = registered
+            ? { report: source.slice(7) }
+            : source === "iceberg"
+              ? { engine: "iceberg" as const }
+              : {}
+          const metric: MetricSpec =
+            kind === "sql"
+              ? { kind, key, title, sql: String(fields.sql), ...engine }
+              : {
+                  kind,
+                  key,
+                  title,
+                  windowHours: Number(fields.hours),
+                  rule: {
+                    event: String(fields.event),
+                    source: fields.source as "server" | "browser" | "either",
+                    where: yield* validateInput(() => JSON.parse(String(fields.filters) || "{}")),
+                  },
+                }
+          const published = yield* post<PublishedMetric>(session, {
+            op: "defineMetric",
+            expected: expected,
+            metric,
+          })
+
+          return MetricsMessage.SucceededPublishMetric({ metric: published })
+        }).pipe(
+          Effect.catchCause((c) =>
+            Effect.succeed(MetricsMessage.FailedPublishMetric({ error: failureMessage(c) })),
+          ),
+        )
+    }),
+  )
+}
+export const Metrics = Html.component({
+  name: "Metrics",
+  props: Schema.Struct({ ...StudioProps, draft: ConfigSchema }),
+  events: MetricsEvents,
+  message: MetricsMessage,
+  model: Schema.Struct({
+    ...Definition,
+    selected: Schema.UndefinedOr(MetricSchema),
+    target: Schema.String,
+    error: Schema.String,
+  }),
+})
+  .make({
+    init: () => ({ ...definitionFor(), target: "" }),
+    update: {
+      ClickedNewMetric: ($) => $.evolve(definitionFor()),
+      ClickedRevise: ($, { metric }) => $.evolve(definitionFor(metric)),
+      UpdatedKey: ($, { key }) => $.evolve({ key }),
+      SelectedKind: ($, { kind }) => $.evolve({ kind, ...sourceFor($.model.selected) }),
+      SelectedSource: ($, { source }) =>
+        $.evolve({
+          source,
+          sql: source.startsWith("report/")
+            ? ($.props.catalog.lakeReports?.find((q) => q.name === source.slice(7))?.sql ?? "")
+            : $.model.source.startsWith("report/")
+              ? defaultSql
+              : $.model.sql,
         }),
+      UpdatedSql: ($, { sql }) => $.evolve({ sql }),
+      SelectedTarget: ($, { target }) => $.evolve({ target }),
+      SubmittedMetric: ($, { fields }) => {
+        const { key, kind, source, sql, selected } = $.model
+        return $.evolve({ error: "" }).run(
+          PublishMetric.make({
+            fields,
+            session: $.props.session,
+            expected: selected?.revision ?? 0,
+            key,
+            kind,
+            source,
+            sql,
+          }),
+        )
+      },
+      ClickedPin: ($, { metric }) =>
+        $.evolve({ error: "" }).run(PinMetric.make({ metric, target: $.model.target, draft: $.props.draft })),
+      ClickedReport: ($, { name, version }) => $.emit(MetricsEvents.RequestedInspect({ name, version })),
+      SucceededPublishMetric: ($, { metric }) =>
+        $.evolve(definitionFor(metric)).emit(
+          MetricsEvents.Published({
+            notice: "Published " + metric.key + " v" + metric.revision + ". Earlier revisions remain pinned.",
+          }),
+        ),
+      FailedPublishMetric: ($, { error }) => $.evolve({ error }),
+      SucceededPinMetric: ($, { config, notice }) =>
+        $.emit(MetricsEvents.RequestedConfig({ config, notice })),
+      FailedPinMetric: ($, { error }) => $.evolve({ error }),
+    },
+    view: (h, { key, kind, target, selected, sql, source, error }) => {
+      const { catalog, draft } = h.props
+      const busy = h.isRunning(PublishMetric) || h.isRunning(PinMetric)
+      const latest = catalog.metrics.find((m) => m.key === key)
+      const registered = source.startsWith("report/")
+      const disconnected = kind === "sql" && source !== "local" && !catalog.iceberg?.length
+      const eligible = draft.flags.filter(
+        (f) =>
+          f.experiment?.measurement &&
+          (!f.experiment.primary.aggregation || f.experiment.primary.aggregation === "binary"),
       )
-    }
-    return (h) => {
       return h.div.class("studio-workbench").children(
         h.form
           .class("card pad stack")
-          .prop("onsubmit", (e: DomEvent<HTMLFormElement, globalThis.SubmitEvent>) => {
-            e.preventDefault()
-            const fields = new FormData(e.currentTarget)
-            run(
-              Effect.gen(function* () {
-                const title = String(fields.get("title"))
-                const engine = registered
-                  ? { report: source.slice(7) }
-                  : source === "iceberg"
-                    ? { engine: "iceberg" as const }
-                    : {}
-                const metric: MetricSpec =
-                  kind === "sql"
-                    ? { kind, key, title, sql: String(fields.get("sql")), ...engine }
-                    : {
-                        kind,
-                        key,
-                        title,
-                        windowHours: Number(fields.get("hours")),
-                        rule: {
-                          event: String(fields.get("event")),
-                          source: fields.get("source") as "server" | "browser" | "either",
-                          where: yield* validateInput(() =>
-                            JSON.parse(String(fields.get("filters")) || "{}"),
-                          ),
-                        },
-                      }
-                const published = yield* post<PublishedMetric>(session, {
-                  op: "defineMetric",
-                  expected: selected?.revision ?? 0,
-                  metric,
-                })
-                edit(published)
-                notify("Published " + key + " v" + published.revision + ". Earlier revisions remain pinned.")
-                reload()
-              }),
-            )
-          })
+          .on("submit", ({ fields }) => MetricsMessage.SubmittedMetric({ fields }))
           .key(selected ? selected.key + selected.revision : "new")
           .children(
-            h.div.class("between").children(
-              h.h2(selected ? "Revise metric" : "New metric"),
-              selected &&
-                h.button
-                  .attr("type", "button")
-                  .on(
-                    "click",
-                    handle(() => edit()),
-                  )
-                  .children("New metric"),
-            ),
+            h.div
+              .class("between")
+              .children(
+                h.h2(selected ? "Revise metric" : "New metric"),
+                selected &&
+                  h.button
+                    .attr("type", "button")
+                    .on("click", MetricsMessage.ClickedNewMetric())
+                    .children("New metric"),
+              ),
             h.label(
               "Metric title",
               h.input
@@ -144,17 +231,18 @@ export const Metrics = screen(
                 .prop("defaultValue", selected?.title)
                 .attr("placeholder", "Weekly active listeners"),
             ),
-            Identifier(h, { label: "Metric key", value: key, change: changeKey, locked: !!selected }),
+            Identifier(h, {
+              label: "Metric key",
+              value: key,
+              change: (key) => MetricsMessage.UpdatedKey({ key }),
+              locked: !!selected,
+            }),
             h.label(
               "Definition",
               h.select
                 .value(kind)
-                .on(
-                  "change",
-                  handle((e) => {
-                    changeKind(e.value as MetricSpec["kind"])
-                    restoreSql(selected)
-                  }),
+                .on("change", ({ value }) =>
+                  MetricsMessage.SelectedKind({ kind: value === "sql" ? "sql" : "people" }),
                 )
                 .children(
                   h.option.attr("value", "people").children("Unique people who performed an event"),
@@ -223,16 +311,7 @@ export const Metrics = screen(
                     "Query engine",
                     h.select
                       .value(source)
-                      .on(
-                        "change",
-                        handle((e) => {
-                          const next = e.value
-                          setSource(next)
-                          if (next.startsWith("report/"))
-                            setSql(catalog.lakeReports?.find((q) => q.name === next.slice(7))?.sql ?? "")
-                          else if (registered) setSql(defaultSql)
-                        }),
-                      )
+                      .on("change", ({ value }) => MetricsMessage.SelectedSource({ source: value }))
                       .children(
                         h.option.attr("value", "iceberg").children("Iceberg · Basin SQL"),
                         h.option.attr("value", "local").children("Local SQLite · local tables only"),
@@ -256,7 +335,7 @@ export const Metrics = screen(
                     rows: 7,
                     required: true,
                     value: sql,
-                    change: setSql,
+                    change: (sql) => MetricsMessage.UpdatedSql({ sql }),
                   }),
                   h.small(
                     "Return a user_id column. Use the result for reports or eligibility. Only event metrics can measure a live outcome.",
@@ -277,10 +356,7 @@ export const Metrics = screen(
               "Draft experiment",
               h.select
                 .value(target)
-                .on(
-                  "change",
-                  handle((e) => choose(e.value)),
-                )
+                .on("change", (e) => MetricsMessage.SelectedTarget({ target: e.value }))
                 .children(
                   h.option.attr("value", "").children("Choose a flag"),
                   eligible.map((f) =>
@@ -309,38 +385,24 @@ export const Metrics = screen(
                   Object.entries(m.models).map(([n, v]) => " · " + n + " v" + v),
                 ),
                 h.div.class("inline studio-wrap").children(
+                  h.button.on("click", MetricsMessage.ClickedRevise({ metric: m })).children("Definition"),
                   h.button
-                    .on(
-                      "click",
-                      handle(() => edit(m)),
-                    )
-                    .children("Definition"),
-                  h.button
-                    .on(
-                      "click",
-                      handle(() => inspect(metricQueries(m).count)),
-                    )
+                    .on("click", MetricsMessage.ClickedReport(metricQueries(m).count))
                     .children("Count"),
                   h.button
-                    .on(
-                      "click",
-                      handle(() => inspect(metricQueries(m).members)),
-                    )
+                    .on("click", MetricsMessage.ClickedReport(metricQueries(m).members))
                     .children("Members"),
                   m.kind === "people" &&
                     target &&
                     h.button
                       .disabled(busy)
-                      .on(
-                        "click",
-                        handle(() => pin(m)),
-                      )
+                      .on("click", MetricsMessage.ClickedPin({ metric: m }))
                       .children("Pin as primary"),
                 ),
               ),
           ),
         ),
       )
-    }
-  },
-)
+    },
+  })
+  .pipe(Component.provide(PublishMetric.layer))

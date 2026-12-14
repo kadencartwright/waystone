@@ -1,17 +1,9 @@
-import { HtmlServer } from "@effect/ui/html"
-import { Effect } from "effect"
-import { Root } from "../src/console/screen"
-import type { Markup } from "../src/console/view"
+import { renderToHtml } from "./render-chart"
 import { expect, it } from "vitest"
 import { chartTypes } from "../src/core/insights.ts"
 import { Chart } from "../src/console/studio-chart.ts"
 import { displayChange, InsightBuilder, newTrend } from "../src/console/studio-insight.ts"
 
-async function renderToHtml(view: Markup) {
-  const { html, failures } = await Effect.runPromise(HtmlServer.renderToHtml(Root, view))
-  expect(failures).toHaveLength(0)
-  return html
-}
 const columns = ["label", "series", "value"]
 const rows = [
   { label: "2026-01-01", series: "Web", value: 20 },
@@ -43,7 +35,7 @@ it("renders every display mode, handles mixed-sign stacks, and avoids invalid SV
   expect(stacked).toContain("<span>30</span>")
   expect(stacked).toContain("<span>-8</span>")
   const cumulative = await renderToHtml((h) =>
-    Chart(h, { rows, columns, mode: "cumulative", onDrill: () => {} }),
+    Chart(h, { rows, columns, mode: "cumulative", onDrill: () => "Selected" }),
   )
   expect(cumulative).toContain("<span>35</span>")
   expect(cumulative).not.toContain("inspect people")
@@ -62,11 +54,13 @@ it("shows date annotations, preserves missing measurements, and offers table and
   expect(line).not.toContain("Earlier")
   expect(line).toContain("2026-01-03")
   const heat = await renderToHtml((h) =>
-    Chart(h, { rows: samples, columns, mode: "heatmap", format: "percent", onDrill: () => {} }),
+    Chart(h, { rows: samples, columns, mode: "heatmap", format: "percent", onDrill: () => "Selected" }),
   )
   expect(heat).toContain("Web · 2026-01-01 · 20% · Inspect people")
   expect(heat).toContain("—")
-  const table = await renderToHtml((h) => Chart(h, { rows, columns, mode: "table", onDrill: () => {} }))
+  const table = await renderToHtml((h) =>
+    Chart(h, { rows, columns, mode: "table", onDrill: () => "Selected" }),
+  )
   expect(table).toContain(">People</button>")
 })
 
@@ -77,7 +71,7 @@ it("exposes the visual editors with their own controls", async () => {
         insight: { ...newTrend(), kind, events: ["Read", "Write"] },
         sources: ["events"],
         suggestions: [],
-        change: () => {},
+        change: () => "Selected",
       }),
     )
   expect(await render("trend")).toContain("Previous period")

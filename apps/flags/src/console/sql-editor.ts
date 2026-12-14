@@ -1,8 +1,10 @@
-import { type UI, type DomEvent } from "./view"
+import type { UI } from "./view"
+import { Component, Mount } from "@effect/ui"
+import { Effect, Schema } from "effect"
 import { sqlTokens } from "./sql-tokens"
 import "./sql-editor.css"
 
-function highlight(h: UI, sql: string) {
+function highlight<M>(h: UI<M>, sql: string) {
   return sqlTokens(sql).map(({ kind, text }, index) =>
     kind
       ? h.span
@@ -13,26 +15,57 @@ function highlight(h: UI, sql: string) {
   )
 }
 
-export function SqlText(h: UI, { sql }: { sql: string }) {
+export function SqlText<M>(h: UI<M>, { sql }: { sql: string }) {
   return h.pre.class("sql-source").children(highlight(h, sql))
 }
 
-type Props = {
+type Props<M> = {
   label: string
   value: string
-  change: (sql: string) => void
-  run?: () => void
+  change: (sql: string) => M
+  shortcut?: boolean
   required?: boolean
   readOnly?: boolean
   rows: number
   placeholder?: string
 }
 
+const SyncEditor = Mount.make(
+  "SyncEditor",
+  { args: { shortcut: Schema.Boolean } },
+  (field: HTMLTextAreaElement, { shortcut }) => {
+    const sync = () => {
+      const paint = field.previousElementSibling
+      if (!paint) return
+      paint.scrollTop = field.scrollTop
+      paint.scrollLeft = field.scrollLeft
+    }
+    const submit = (event: KeyboardEvent) => {
+      if (shortcut && !event.isComposing && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault()
+        field.form?.requestSubmit()
+      }
+    }
+    return Effect.acquireUseRelease(
+      Effect.sync(() => {
+        sync()
+        field.addEventListener("scroll", sync)
+        field.addEventListener("keydown", submit)
+      }),
+      () => Effect.never,
+      () =>
+        Effect.sync(() => {
+          field.removeEventListener("scroll", sync)
+          field.removeEventListener("keydown", submit)
+        }),
+    ).pipe(Effect.as(Component.noop))
+  },
+)
 // The textarea owns selection, undo, IME and form validation. The inert
 // layer below it mirrors scrolling, including a blank final line.
-export function SqlEditor(
-  h: UI,
-  { label, value, change, run, required, readOnly, rows, placeholder }: Props,
+export function SqlEditor<M>(
+  h: UI<M>,
+  { label, value, change, shortcut = false, required, readOnly, rows, placeholder }: Props<M>,
 ) {
   return h.label(
     label,
@@ -54,19 +87,8 @@ export function SqlEditor(
         .attr("required", required ? "" : undefined)
         .attr("readonly", readOnly ? "" : undefined)
         .attr("placeholder", placeholder)
-        .prop("oninput", (e: DomEvent<HTMLTextAreaElement>) => change(e.currentTarget.value))
-        .prop("onscroll", (e: DomEvent<HTMLTextAreaElement>) => {
-          const field = e.currentTarget
-          const paint = field.previousElementSibling!
-          paint.scrollTop = field.scrollTop
-          paint.scrollLeft = field.scrollLeft
-        })
-        .prop("onkeydown", (e: DomEvent<HTMLTextAreaElement, globalThis.KeyboardEvent>) => {
-          if (run && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault()
-            run()
-          }
-        }),
+        .on("input", ({ value }) => change(value))
+        .onMount(SyncEditor({ shortcut })),
     ),
   )
 }

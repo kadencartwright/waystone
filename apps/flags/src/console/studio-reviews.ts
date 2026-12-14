@@ -1,10 +1,12 @@
-import { group, type UI, handle, BindElement } from "./view"
-import { Effect } from "effect"
-import { screen } from "./screen"
+import { group, type UI } from "./view"
+import { Command, Component, Mount, Query, UiSchema } from "@effect/ui"
+import { Html } from "@effect/ui/html"
+import { Effect, Schema } from "effect"
+import { AsyncResult } from "effect/reactivity"
+import { failureMessage } from "./effects"
 import { ChevronRight, RefreshCw } from "./icons"
 import type { StudioReview } from "../core/studio"
-import type { Session } from "./api"
-import { post } from "./studio-ui"
+import { Session, ConsoleApi, RequestError } from "./api"
 import { Alert, Modal, pretty } from "./ui"
 import { SqlText } from "./sql-editor"
 import "./studio-reviews.css"
@@ -69,11 +71,11 @@ function compare(review: StudioReview) {
   return result
 }
 
-function fieldValue(h: UI, field: string, value: unknown) {
+function fieldValue<M>(h: UI<M>, field: string, value: unknown) {
   return field === "sql" && typeof value === "string" ? SqlText(h, { sql: value }) : h.pre(pretty(value))
 }
 
-function Diff(h: UI, { review }: { review: StudioReview }) {
+function Diff<M>(h: UI<M>, { review }: { review: StudioReview }) {
   const rows = compare(review)
   return h.section(
     h.h3("Proposed changes"),
@@ -107,176 +109,232 @@ function Diff(h: UI, { review }: { review: StudioReview }) {
         ),
     h.details(
       h.summary(ChevronRight(h), "Full definition before"),
-      review.before ? h.pre(pretty(review.before)) : h.p("New getResource"),
+      review.before ? h.pre(pretty(review.before)) : h.p("New resource"),
     ),
     h.details(h.summary(ChevronRight(h), "Full definition after"), h.pre(pretty(definition(review)))),
   )
 }
 
-const Decision = screen(
-  "Decision",
-  (_: {
-    session: Session
-    review: StudioReview
-    close: () => void
-    complete: (approved: boolean) => void
-  }) => {
-    return {}
+const ReviewSchema = Schema.declare<StudioReview>(
+  (x): x is StudioReview =>
+    object(x) && typeof x.id === "string" && typeof x.digest === "string" && object(x.change),
+)
+const DecisionMessage = UiSchema.TaggedEnum({
+  ClickedApprove: {},
+  ClickedReject: {},
+  RequestedClose: {},
+  SucceededRecordDecision: { approved: Schema.Boolean },
+  FailedRecordDecision: { error: Schema.String },
+})
+const DecisionEvents = UiSchema.TaggedEnum({ RequestedClose: {}, Decided: { approved: Schema.Boolean } })
+class RecordDecision extends Command.Service<RecordDecision>()("reviews/RecordDecision", {
+  args: { session: Session, id: Schema.String, digest: Schema.String, approve: Schema.Boolean },
+  success: DecisionMessage,
+  mode: "queue",
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const { post } = yield* ConsoleApi
+      return ({ session, id, digest, approve }) =>
+        post(session, { op: "studioReview", id, digest, approve }).pipe(
+          Effect.matchCause({
+            onSuccess: () => DecisionMessage.SucceededRecordDecision({ approved: approve }),
+            onFailure: (c) => DecisionMessage.FailedRecordDecision({ error: failureMessage(c) }),
+          }),
+        )
+    }),
+  )
+}
+const DecisionDef = Html.component({
+  name: "Decision",
+  props: Schema.Struct({ session: Session, review: ReviewSchema }),
+  message: DecisionMessage,
+  events: DecisionEvents,
+  model: Schema.Struct({ error: Schema.String }),
+})
+const record = (approve: boolean) =>
+  DecisionDef.update(($) => {
+    const {
+      session,
+      review: { id, digest },
+    } = $.props
+    return $.evolve({ error: "" }).run(RecordDecision.make({ session, id, digest, approve }))
+  })
+const Decision = DecisionDef.make({
+  init: () => ({ error: "" }),
+  update: {
+    ClickedApprove: record(true),
+    ClickedReject: record(false),
+    RequestedClose: ($) => $.emit(DecisionEvents.RequestedClose()),
+    SucceededRecordDecision: ($, { approved }) => $.emit(DecisionEvents.Decided({ approved })),
+    FailedRecordDecision: ($, { error }) => $.evolve({ error }),
   },
-  (ui, { session, review, close, complete }) => {
-    const { busy, error, run } = ui.action()
+  view: (h, { error }) => {
+    const { review } = h.props
+    const busy = h.isRunning(RecordDecision)
+    const close = DecisionMessage.RequestedClose()
     const { id, digest, author, createdAt, expiresAt, change, reviewer } = review
     const { name, title } = definition(review)
     const pending = state(review) === "pending"
-    const decide = (approve: boolean) =>
-      run(
-        Effect.gen(function* () {
-          yield* post(session, { op: "studioReview", id, digest, approve })
-          complete(approve)
-        }),
-      )
-    return (h) => {
-      return Modal(h, {
-        wide: true,
-        title,
-        label: kind(review) + " · " + name + " · " + state(review),
-        close: () => !busy && close(),
-        children: group(
-          h.div
-            .class("studio-review stack modal-body")
-            .children(
-              h.div(
-                h.strong(author),
-                " submitted ",
-                date(createdAt).toLocaleString(),
-                h.p(
-                  change.expected === 0 ? "New resource" : "Changes revision " + change.expected,
-                  " ·",
-                  " ",
-                  state(review) === "expired" ? "Expired" : "Expires",
-                  " ",
-                  date(expiresAt).toLocaleString(),
-                ),
-                reviewer &&
-                  h.p("Reviewed by ", reviewer, !!review.version && " · Applied v" + review.version),
+    return Modal(h, {
+      wide: true,
+      title,
+      label: kind(review) + " · " + name + " · " + state(review),
+      close: busy ? undefined : close,
+      children: group(
+        h.div
+          .class("studio-review stack modal-body")
+          .children(
+            h.div(
+              h.strong(author),
+              " submitted ",
+              date(createdAt).toLocaleString(),
+              h.p(
+                change.expected === 0 ? "New resource" : "Changes revision " + change.expected,
+                " ·",
+                " ",
+                state(review) === "expired" ? "Expired" : "Expires",
+                " ",
+                date(expiresAt).toLocaleString(),
               ),
-              change.op === "dashboard" &&
-                change.expected > 0 &&
-                h.p
-                  .class("studio-review-warning")
-                  .children(
-                    "Applying this revision revokes existing public links and embeds. Subscriptions on the previous revision will stop.",
-                  ),
-              Diff(h, { review }),
-              h.div(
-                h.small("Request ID"),
-                h.div.class("mono").children(id),
-                h.small("Change digest"),
-                h.div.class("mono").children(digest),
-              ),
-              pending &&
-                h.p(
-                  review.canReview
-                    ? "Approval authorizes this exact change. The author must apply it through MCP before the request expires."
-                    : "A different administrator must review this request.",
-                ),
-              error && Alert(h, { children: error }),
+              reviewer && h.p("Reviewed by ", reviewer, !!review.version && " · Applied v" + review.version),
             ),
-          h.footer(
-            h.button.attr("type", "button").on("click", handle(close)).disabled(busy).children("Close"),
+            change.op === "dashboard" &&
+              change.expected > 0 &&
+              h.p
+                .class("studio-review-warning")
+                .children(
+                  "Applying this revision revokes existing public links and embeds. Subscriptions on the previous revision will stop.",
+                ),
+            Diff(h, { review }),
+            h.div(
+              h.small("Request ID"),
+              h.div.class("mono").children(id),
+              h.small("Change digest"),
+              h.div.class("mono").children(digest),
+            ),
             pending &&
-              review.canReview && [
-                h.button
-                  .attr("type", "button")
-                  .disabled(busy)
-                  .on(
-                    "click",
-                    handle(() => decide(false)),
-                  )
-                  .children("Reject"),
-                h.button
-                  .attr("type", "button")
-                  .class("primary")
-                  .disabled(busy)
-                  .on(
-                    "click",
-                    handle(() => decide(true)),
-                  )
-                  .children("Approve"),
-              ],
+              h.p(
+                review.canReview
+                  ? "Approval authorizes this exact change. The author must apply it through MCP before the request expires."
+                  : "A different administrator must review this request.",
+              ),
+            error && Alert(h, { children: error }),
           ),
+        h.footer(
+          h.button.attr("type", "button").on("click", close).disabled(busy).children("Close"),
+          pending &&
+            review.canReview && [
+              h.button
+                .attr("type", "button")
+                .disabled(busy)
+                .on("click", DecisionMessage.ClickedReject())
+                .children("Reject"),
+              h.button
+                .attr("type", "button")
+                .class("primary")
+                .disabled(busy)
+                .on("click", DecisionMessage.ClickedApprove())
+                .children("Approve"),
+            ],
         ),
-      })
-    }
+      ),
+    })
   },
-)
+}).pipe(Component.provide(RecordDecision.layer))
 
-export const StudioReviews = screen(
-  "StudioReviews",
-  (_: { session: Session; reload: () => void }) => ({
-    request: 0,
-    error: "",
-    loading: true,
-    reviews: [] as StudioReview[],
-    selected: undefined as StudioReview | undefined,
-    notice: "",
-  }),
-  (ui, { session, reload }) => {
-    const panel = ui.ref<HTMLDetailsElement>("panel", null)
-    const [request, refresh] = ui.bind("request")
-    const [error, setError] = ui.bind("error")
-    const [loading, wait] = ui.bind("loading")
-    const [reviews, update] = ui.bind("reviews")
-    const [selected, select] = ui.bind("selected")
-    const [notice, notify] = ui.bind("notice")
-    ui.observe(
-      "open-reviews",
-      () => {
-        const jump = () => {
-          if (location.hash === "#studio-reviews" && panel.current) {
-            panel.current.open = true
-            panel.current.scrollIntoView({ block: "start" })
-          }
-        }
-        jump()
-        window.addEventListener("hashchange", jump)
-        return () => window.removeEventListener("hashchange", jump)
-      },
-      [],
-    )
-    ui.effect(
-      "load-reviews",
-      Effect.gen(function* () {
-        setError("")
-        wait(true)
-        yield* post<{ reviews: StudioReview[] }>(session, { op: "studioReviews" }).pipe(
-          Effect.match({
-            onSuccess: ({ reviews }) => {
-              update(
-                reviews
-                  .slice()
-                  .sort(
-                    (a, b) =>
-                      Number(state(b) === "pending") - Number(state(a) === "pending") ||
-                      b.createdAt - a.createdAt,
-                  ),
-              )
-              if (panel.current && reviews.some((item) => state(item) === "pending"))
-                panel.current.open = true
-            },
-            onFailure: (error) => setError(error.message),
-          }),
+class GetReviews extends Query.Service<GetReviews>()("reviews/GetReviews", {
+  args: { session: Session, revision: Schema.Number },
+  success: Schema.Array(ReviewSchema),
+  error: RequestError,
+  staleTime: 0,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const { post } = yield* ConsoleApi
+      return ({ session }) =>
+        post<{ reviews: StudioReview[] }>(session, { op: "studioReviews" }).pipe(
+          Effect.map(({ reviews }) =>
+            reviews.toSorted(
+              (a, b) =>
+                Number(state(b) === "pending") - Number(state(a) === "pending") || b.createdAt - a.createdAt,
+            ),
+          ),
         )
-        wait(false)
-      }),
-      [session, request],
-    )
-    const pending = reviews.filter((r) => state(r) === "pending").length
-    return (h) => {
+    }),
+  )
+}
+const FollowReviewLink = Mount.make("FollowReviewLink", {}, (node: HTMLDetailsElement) => {
+  const jump = () => {
+    if (location.hash === "#studio-reviews") {
+      node.open = true
+      node.scrollIntoView({ block: "start" })
+    }
+  }
+  return Effect.acquireUseRelease(
+    Effect.sync(() => {
+      jump()
+      window.addEventListener("hashchange", jump)
+    }),
+    () => Effect.never,
+    () => Effect.sync(() => window.removeEventListener("hashchange", jump)),
+  ).pipe(Effect.as(Component.noop))
+})
+const ReviewsMessage = UiSchema.TaggedEnum({
+  ClickedRefresh: {},
+  SelectedReview: { item: ReviewSchema },
+  RequestedCloseDecision: {},
+  DecidedReview: { approved: Schema.Boolean },
+  ToggledReviews: { open: Schema.Boolean },
+})
+const ReviewsEvents = UiSchema.TaggedEnum({ RequestedReload: {} })
+export const StudioReviews = Html.component({
+  name: "StudioReviews",
+  props: Schema.Struct({ session: Session }),
+  message: ReviewsMessage,
+  events: ReviewsEvents,
+  model: Schema.Struct({
+    revision: Schema.Number,
+    notice: Schema.String,
+    selected: Schema.UndefinedOr(ReviewSchema),
+    open: Schema.UndefinedOr(Schema.Boolean),
+  }),
+  queries: {
+    reviews: {
+      query: GetReviews,
+      args: ({ model, props }) => ({ session: props.session, revision: model.revision }),
+    },
+  },
+})
+  .make({
+    init: () => ({ revision: 0, notice: "", selected: undefined, open: undefined }),
+    update: {
+      ClickedRefresh: ($) => $.evolve({ revision: (n) => n + 1, notice: "" }),
+      SelectedReview: ($, { item }) => $.evolve({ selected: item }),
+      RequestedCloseDecision: ($) => $.evolve({ selected: undefined }),
+      DecidedReview: ($, { approved }) =>
+        $.evolve({
+          selected: undefined,
+          revision: (n) => n + 1,
+          notice: approved
+            ? "Approved. The author can now apply this revision through MCP."
+            : "Request rejected.",
+        }).emit(ReviewsEvents.RequestedReload()),
+      ToggledReviews: ($, { open }) => $.evolve({ open }),
+    },
+    view: (h, { selected, notice, open }) => {
+      const { session } = h.props
+      const result = h.queries.reviews
+      const reviews = AsyncResult.isSuccess(result) ? result.value : []
+      const error = AsyncResult.isFailure(result) ? failureMessage(result.cause) : ""
+      const loading = AsyncResult.isInitial(result) || result.waiting
+      const pending = reviews.filter((r) => state(r) === "pending").length
       return h.details
         .attr("id", "studio-reviews")
         .class("card studio-reviews")
-        .onMount(BindElement({ ref: panel }))
+        .onMount(FollowReviewLink())
+        .attr("open", (open ?? pending > 0) ? "" : undefined)
+        .on("toggle", ({ open }) => ReviewsMessage.ToggledReviews({ open }))
         .children(
           h.summary(
             ChevronRight(h),
@@ -286,20 +344,16 @@ export const StudioReviews = screen(
               .children(error ? "Unavailable" : loading ? "Loading…" : pending + " pending"),
           ),
           h.div.class("stack pad").children(
-            h.div.class("between studio-wrap").children(
-              h.p("Review dashboard and report changes proposed through MCP."),
-              h.button
-                .attr("type", "button")
-                .disabled(loading)
-                .on(
-                  "click",
-                  handle(() => {
-                    notify("")
-                    refresh((n) => n + 1)
-                  }),
-                )
-                .children(RefreshCw(h), "Refresh reviews"),
-            ),
+            h.div
+              .class("between studio-wrap")
+              .children(
+                h.p("Review dashboard and report changes proposed through MCP."),
+                h.button
+                  .attr("type", "button")
+                  .disabled(loading)
+                  .on("click", ReviewsMessage.ClickedRefresh())
+                  .children(RefreshCw(h), "Refresh reviews"),
+              ),
             error && Alert(h, { children: error }),
             notice && Alert(h, { success: true, children: notice }),
             !loading && !error && !reviews.length && h.p("No review requests yet."),
@@ -318,10 +372,7 @@ export const StudioReviews = screen(
                       h.button
                         .attr("type", "button")
                         .disabled(loading || !!error)
-                        .on(
-                          "click",
-                          handle(() => select(item)),
-                        )
+                        .on("click", ReviewsMessage.SelectedReview({ item }))
                         .children(state(item) === "pending" && item.canReview ? "Review" : "Inspect"),
                     ),
                 ),
@@ -329,21 +380,13 @@ export const StudioReviews = screen(
           ),
           selected &&
             Decision(h, {
-              session,
-              review: selected,
-              close: () => select(undefined),
-              complete: (approved) => {
-                select(undefined)
-                notify(
-                  approved
-                    ? "Approved. The author can now apply this revision through MCP."
-                    : "Request rejected.",
-                )
-                refresh((n) => n + 1)
-                reload()
+              props: { session, review: selected },
+              onEmit: {
+                RequestedClose: () => ReviewsMessage.RequestedCloseDecision(),
+                Decided: ({ approved }) => ReviewsMessage.DecidedReview({ approved }),
               },
             }),
         )
-    }
-  },
-)
+    },
+  })
+  .pipe(Component.provide(GetReviews.layer))

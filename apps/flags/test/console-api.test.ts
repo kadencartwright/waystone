@@ -1,8 +1,14 @@
-import { Effect, Fiber } from "effect"
+import { Effect, Fiber, Redacted } from "effect"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { request } from "../src/console/api"
+import { transport } from "../src/console/api"
+import { FetchHttpClient, HttpClient } from "effect/http"
+const request = (...args: Parameters<ReturnType<typeof transport>["request"]>) =>
+  Effect.gen(function* () {
+    const client = yield* HttpClient.HttpClient
+    return yield* transport(client, Redacted.make("example"), "https://console.invalid").request(...args)
+  }).pipe(Effect.provide(FetchHttpClient.layer))
 
-const session = { env: "staging", token: "example" }
+const session = { env: "staging", scope: "session" }
 
 describe("console requests", () => {
   afterEach(() => {
@@ -16,16 +22,14 @@ describe("console requests", () => {
     const preview = request(session, "studio", body, "POST")
     expect(fetch).not.toHaveBeenCalled()
     await expect(Effect.runPromise(preview)).resolves.toEqual({ rows: [] })
-    expect(fetch).toHaveBeenCalledExactlyOnceWith(
-      "/v1/staging/studio",
-      expect.objectContaining({
-        method: "POST",
-        cache: "no-store",
-        redirect: "error",
-        headers: { Authorization: "Bearer example", "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      }),
-    )
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const [url, init] = fetch.mock.calls[0]
+    expect(String(url)).toBe("https://console.invalid/v1/staging/studio")
+    expect(init).toMatchObject({ method: "POST", cache: "no-store", redirect: "error" })
+    const headers = new Headers(init.headers)
+    expect(headers.get("authorization")).toBe("Bearer example")
+    expect(headers.get("content-type")).toContain("application/json")
+    expect(new TextDecoder().decode(init.body)).toBe(JSON.stringify(body))
   })
 
   it("preserves HTTP errors and hides malformed responses and raw transport failures", async () => {
@@ -59,8 +63,9 @@ describe("console requests", () => {
       reading = resolve
     })
     vi.stubGlobal("fetch", async (_url: string, { signal }: { signal: AbortSignal }) => ({
-      ok: true,
-      json: () =>
+      status: 200,
+      headers: new Headers(),
+      arrayBuffer: () =>
         new Promise((_resolve, reject) => {
           signal.addEventListener("abort", () => reject(signal.reason), { once: true })
           reading(signal)
