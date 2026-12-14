@@ -6,7 +6,7 @@ Start with [Studio](studio.md), the [fixture walkthrough](examples.md) or the [M
 
 ## Compose and organize
 
-Compare [PostHog dashboards](https://posthog.com/docs/product-analytics/dashboards) and [dashboard authoring over MCP](https://posthog.com/docs/product-analytics/surfaces/mcp) with the [Waystone editor](../apps/flags/src/console/studio-dashboards.tsx), [layout](../apps/flags/src/console/dashboard-layout.css) and [storage model](../apps/flags/src/worker/dashboards.ts).
+Compare [PostHog dashboards](https://posthog.com/docs/product-analytics/dashboards) and [dashboard authoring over MCP](https://posthog.com/docs/product-analytics/surfaces/mcp) with the [Waystone editor](../apps/flags/src/console/studio-dashboards.ts), [layout](../apps/flags/src/console/dashboard-layout.css) and [storage model](../apps/flags/src/worker/dashboards.ts).
 
 | Workflow | PostHog | Waystone today | Coverage |
 | --- | --- | --- | --- |
@@ -25,7 +25,7 @@ Stable tile IDs survive a move. Every save checks the expected revision, records
 
 ## Filter and investigate
 
-Compare [dashboard and tile overrides](https://posthog.com/docs/product-analytics/dashboards), [SQL variables](https://posthog.com/docs/data-warehouse/sql/variables), [trends interactions](https://posthog.com/docs/product-analytics/trends/tips) and [annotations](https://posthog.com/docs/data/annotations) with [Studio types](../apps/flags/src/core/studio.ts), [tile execution](../apps/flags/src/worker/warehouse.ts) and [result display](../apps/flags/src/console/studio-ui.tsx).
+Compare [dashboard and tile overrides](https://posthog.com/docs/product-analytics/dashboards), [SQL variables](https://posthog.com/docs/data-warehouse/sql/variables), [trends interactions](https://posthog.com/docs/product-analytics/trends/tips) and [annotations](https://posthog.com/docs/data/annotations) with [Studio types](../apps/flags/src/core/studio.ts), [tile execution](../apps/flags/src/worker/warehouse.ts) and [result display](../apps/flags/src/console/studio-ui.ts).
 
 | Workflow | PostHog | Waystone today | Coverage |
 | --- | --- | --- | --- |
@@ -41,7 +41,7 @@ The [Series Analytics example](series-analytics.md) binds a single approved choi
 
 ## Analyze and reuse
 
-Compare [PostHog insight types](https://posthog.com/docs/product-analytics/insights), [charts](https://posthog.com/docs/product-analytics/trends/charts), [query tools](https://posthog.com/docs/product-analytics/surfaces/mcp) and [endpoints](https://posthog.com/docs/endpoints/surfaces/web-app) with the [insight compiler](../apps/flags/src/core/insights.ts), [chart renderer](../apps/flags/src/console/studio-chart.tsx), [Studio queries and metrics](studio.md) and [Iceberg registry](iceberg.md).
+Compare [PostHog insight types](https://posthog.com/docs/product-analytics/insights), [charts](https://posthog.com/docs/product-analytics/trends/charts), [query tools](https://posthog.com/docs/product-analytics/surfaces/mcp) and [endpoints](https://posthog.com/docs/endpoints/surfaces/web-app) with the [insight compiler](../apps/flags/src/core/insights.ts), [chart renderer](../apps/flags/src/console/studio-chart.ts), [Studio queries and metrics](studio.md) and [Iceberg registry](iceberg.md).
 
 | Workflow | PostHog | Waystone today | Coverage |
 | --- | --- | --- | --- |

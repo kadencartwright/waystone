@@ -7,7 +7,7 @@
     "node": ">=24.10.0"
   },
   "scripts": {
-    "dev": "npm run build:console && node scripts/dev.ts && alchemy dev alchemy.dev.ts --stage local --env-file .local/secrets.env --no-input",
+    "dev": "npm run build:console && ALCHEMY_TELEMETRY_DISABLED=1 alchemy dev alchemy.dev.ts --stage local --no-input",
     "build:console": "vite build src/console --outDir ../../dist --emptyOutDir",
     "build": "npm run build:console && npm run build:server",
     "typecheck": "tsc --noEmit",
@@ -59,9 +59,5 @@
     "typescript": "5.9.3",
     "vite": "8.4.2",
     "vitest": "5.1.2"
-  },
-  "imports": {
-    "#views/jsx-runtime": "./src/console/jsx-runtime.ts",
-    "#views/jsx-dev-runtime": "./src/console/jsx-runtime.ts"
   }
 }

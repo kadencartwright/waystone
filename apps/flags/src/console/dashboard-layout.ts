@@ -1,3 +1,4 @@
+import { Effect } from "effect"
 import type { Dashboard, Result, Tile } from "../core/studio"
 
 export const newId = () => "d_" + crypto.randomUUID().replaceAll("-", "")
@@ -34,21 +35,22 @@ export function groupTiles(board: Dashboard, search: string) {
 
 // Schedule only reports in open sections or the selected tab. Check visibility again on
 // each completion so jumping to the end of a large board reprioritizes pending work.
-export async function runReports(
-  indices: number[],
+export const runReports = Effect.fn("Dashboard.runReports")(function* (
+  indices: readonly number[],
   visible: (index: number) => boolean,
-  run: (index: number) => Promise<void>,
-  signal: AbortSignal,
+  run: (index: number) => Effect.Effect<void>,
 ) {
-  const queue = indices.slice()
-  async function worker() {
-    while (!signal.aborted && queue.length) {
-      const index = Math.max(0, queue.findIndex(visible))
-      await run(queue.splice(index, 1)[0])
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker))
-}
+  const pending = indices.slice()
+  yield* Effect.forEach(
+    indices,
+    () =>
+      Effect.suspend(() => {
+        const next = Math.max(0, pending.findIndex(visible))
+        return run(pending.splice(next, 1)[0])
+      }),
+    { concurrency: 4, discard: true },
+  )
+})
 
 export function reportCSV(result: Result) {
   const cell = (value: string | number | null) => {

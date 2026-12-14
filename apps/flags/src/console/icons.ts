@@ -1,20 +1,28 @@
 import * as Lucide from "lucide"
-import { jsx, type Markup } from "./jsx-runtime"
+import type { UI } from "./view"
+
 function icon(nodes: Lucide.IconNode) {
-  return (attrs: { className?: string; size?: number }): Markup =>
-    jsx("svg", {
-      className: attrs.className,
-      width: attrs.size ?? 24,
-      height: attrs.size ?? 24,
-      viewBox: "0 0 24 24",
-      fill: "none",
-      stroke: "currentColor",
-      strokeWidth: 2,
-      strokeLinecap: "round",
-      strokeLinejoin: "round",
-      "aria-hidden": "true",
-      children: nodes.map(([shape, props]) => jsx(shape, props)),
-    })
+  return (h: UI, { className, size = 24 }: { className?: string; size?: number } = {}) =>
+    h.svg
+      .class(className)
+      .attrs({
+        width: String(size),
+        height: String(size),
+        viewBox: "0 0 24 24",
+        fill: "none",
+        stroke: "currentColor",
+        "stroke-width": "2",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+        "aria-hidden": "true",
+      })
+      .children(
+        nodes.map(([shape, props]) =>
+          h
+            .el(shape)
+            .attrs(Object.fromEntries(Object.entries(props).map(([key, value]) => [key, String(value)]))),
+        ),
+      )
 }
 export const AlertCircle = /* @__PURE__ */ icon(Lucide.AlertCircle)
 export const Archive = /* @__PURE__ */ icon(Lucide.Archive)

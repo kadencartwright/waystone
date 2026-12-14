@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Data, Effect } from "effect"
 import type { Screen } from "./screen"
 import type { Config } from "../core/types.js"
 
@@ -17,12 +17,19 @@ export type Revision = {
   reviewId?: string
 }
 
-export function requestEffect<T>(
+export class RequestError extends Data.TaggedError("RequestError")<{
+  readonly message: string
+  readonly status?: number
+}> {}
+
+// Keep the browser request and body read inside one interruptible boundary.
+// Unmounting the owner cancels fetch even after headers have arrived.
+export function request<T>(
   session: Session,
   path: string,
   body?: unknown,
-  method = body === undefined ? "GET" : "PUT",
-) {
+  method: "GET" | "PUT" | "POST" = body === undefined ? "GET" : "PUT",
+): Effect.Effect<T, RequestError> {
   return Effect.tryPromise({
     try: async (signal) => {
       const response = await fetch(`/v1/${encodeURIComponent(session.env)}/${path}`, {
@@ -36,22 +43,26 @@ export function requestEffect<T>(
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       })
-      const payload = (await response.json()) as T & { error?: string }
-      if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
-      return payload
+      const payload: unknown = await response.json()
+      if (!response.ok) {
+        const message =
+          payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string"
+            ? payload.error
+            : `Request failed (${response.status})`
+        throw new RequestError({ status: response.status, message })
+      }
+      return payload as T
     },
-    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    catch: (cause) =>
+      cause instanceof RequestError
+        ? cause
+        : new RequestError({
+            message:
+              cause instanceof SyntaxError
+                ? "Unexpected response from the server."
+                : "Unable to reach the server. Check your connection and retry.",
+          }),
   })
-}
-
-export function request<T>(
-  session: Session,
-  path: string,
-  body?: unknown,
-  signal?: AbortSignal,
-  method?: string,
-): Promise<T> {
-  return Effect.runPromise(requestEffect<T>(session, path, body, method), { signal })
 }
 
 type ResourceFields<T> = { resourceAttempt: number; resourceResult: { data?: T; error?: string } }
@@ -66,7 +77,7 @@ export function getResource<T>(
     "resource",
     Effect.gen(function* () {
       setResult({})
-      yield* requestEffect<T>(session, path).pipe(
+      yield* request<T>(session, path).pipe(
         Effect.match({
           onSuccess: (data) => setResult({ data }),
           onFailure: (error) => setResult({ error: error.message }),

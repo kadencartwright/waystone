@@ -2,7 +2,7 @@ import { UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Schema } from "effect"
 import type { Row } from "../core/studio"
-import type { Markup } from "./jsx-runtime"
+import type { UI } from "./view"
 import { journeyTrees, layers, rankedChildren } from "./journey-model"
 import { count, percent } from "./ui"
 import "./journey-chart.css"
@@ -206,14 +206,13 @@ const Journey = Html.component({
   },
 })
 
-export function JourneyChart(props: Props): Markup {
-  return (h, key) =>
-    Journey(h, {
-      key,
-      props,
-      onEmit: ({ label, segment }) => {
-        props.onDrill?.(label, segment ?? undefined)
-        return undefined
-      },
-    })
+export function JourneyChart(h: UI, props: Props) {
+  return Journey(h, {
+    key: "journey",
+    props,
+    onEmit: ({ label, segment }) => {
+      props.onDrill?.(label, segment ?? undefined)
+      return undefined
+    },
+  })
 }

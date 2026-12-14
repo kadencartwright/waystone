@@ -1,3 +1,4 @@
+import { Deferred, Effect, Fiber } from "effect"
 import { describe, expect, it } from "vitest"
 import type { Dashboard, Tile } from "../src/core/studio"
 import { groupTiles, move, reportCSV, runReports } from "../src/console/dashboard-layout"
@@ -24,40 +25,58 @@ describe("dashboard view", () => {
     expect(board.tiles[0].id).toBe("a")
   })
   it("prioritizes visible reports on each round and limits parallel work to four", async () => {
-    const controller = new AbortController()
     const started: number[] = []
     let active = 0
     let peak = 0
     let visible = 92
-    await runReports(
-      Array.from({ length: 100 }, (_, i) => i),
-      (i) => i === visible,
-      async (i) => {
-        started.push(i)
-        peak = Math.max(peak, ++active)
-        await Promise.resolve()
-        visible = 99
-        --active
-      },
-      controller.signal,
+    await Effect.runPromise(
+      runReports(
+        Array.from({ length: 100 }, (_, i) => i),
+        (i) => i === visible,
+        (i) =>
+          Effect.gen(function* () {
+            started.push(i)
+            peak = Math.max(peak, ++active)
+            yield* Effect.yieldNow
+            visible = 99
+            --active
+          }),
+      ),
     )
     expect(peak).toBe(4)
     expect(started.slice(0, 5)).toEqual([92, 0, 1, 2, 99])
     expect(new Set(started).size).toBe(100)
   })
   it("stops launching requests on navigation or a filter change", async () => {
-    const controller = new AbortController()
     const started: number[] = []
-    await runReports(
-      [0, 1, 2, 3, 4, 5],
-      () => true,
-      async (i) => {
-        started.push(i)
-        controller.abort()
-      },
-      controller.signal,
+    const stopped: number[] = []
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const ready = yield* Deferred.make<void>()
+        const fiber = yield* Effect.forkChild(
+          runReports(
+            [0, 1, 2, 3, 4, 5],
+            () => true,
+            (i) =>
+              Effect.gen(function* () {
+                started.push(i)
+                if (started.length === 4) yield* Deferred.succeed(ready, undefined)
+                yield* Effect.never
+              }).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    stopped.push(i)
+                  }),
+                ),
+              ),
+          ),
+        )
+        yield* Deferred.await(ready)
+        yield* Fiber.interrupt(fiber)
+      }),
     )
-    expect(started).toEqual([0])
+    expect(started).toEqual([0, 1, 2, 3])
+    expect(stopped.sort()).toEqual(started)
   })
   it("quotes CSV headers and rows, preserving numbers and escaping spreadsheet formulas", () => {
     expect(

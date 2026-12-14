@@ -1,7 +1,8 @@
+import type { Markup } from "../src/console/view"
 import { HtmlServer } from "@effect/ui/html"
 import { Effect } from "effect"
 import { expect, it } from "vitest"
-import { FlowChart, type FlowState } from "../src/console/flow-chart.tsx"
+import { FlowChart, type FlowState } from "../src/console/flow-chart.ts"
 import { Root } from "../src/console/screen.ts"
 
 const rows = [
@@ -11,7 +12,8 @@ const rows = [
 ]
 
 async function render(state: FlowState) {
-  const chart = FlowChart({ rows, columns: Object.keys(rows[0]), state, onDrill: () => {}, truncated: true })
+  const chart: Markup = (h) =>
+    FlowChart(h, { rows, columns: Object.keys(rows[0]), state, onDrill: () => {}, truncated: true })
   const { html, failures } = await Effect.runPromise(HtmlServer.renderToHtml(Root, chart))
   expect(failures).toHaveLength(0)
   return html

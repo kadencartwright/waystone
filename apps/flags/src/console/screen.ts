@@ -1,12 +1,17 @@
 import { Command, Subscription, UiSchema, type View } from "@effect/ui"
 import { BrowserHost, Html } from "@effect/ui/html"
 import { Effect, Layer, Queue, Redacted, Scheduler, Schema, Stream } from "effect"
-import { type Markup, contentRoot } from "./jsx-runtime"
+import { render, type Markup, type UI } from "./view"
 
 type Fields = Record<string, unknown>
 type Update = (current: unknown) => unknown
-type Task = () => Promise<void>
-const action = Schema.declare<Task>((x): x is Task => typeof x === "function")
+type Task = Effect.Effect<void, Error>
+// Effects can close over input values and credentials. Keep them opaque to
+// the UI inspector and let Command own the entire request fiber.
+const action = Schema.Redacted(
+  Schema.declare<Task>((x): x is Task => Effect.isEffect(x)),
+  { disallowJsonEncode: true },
+)
 const Messages = UiSchema.TaggedEnum({
   ChangedField: {
     name: Schema.String,
@@ -14,16 +19,17 @@ const Messages = UiSchema.TaggedEnum({
   },
   RequestedAction: { name: Schema.String, task: action },
   FinishedAction: { name: Schema.String, error: Schema.String },
+  ClearedError: { name: Schema.String },
 })
 export type Message = typeof Messages.Type
 const RunAction = Command.make(
   "RunAction",
   { args: { name: Schema.String, task: action } },
   ({ name, task }) =>
-    Effect.tryPromise({ try: task, catch: (e) => (e instanceof Error ? e.message : String(e)) }).pipe(
+    Redacted.value(task).pipe(
       Effect.match({
         onSuccess: () => Messages.FinishedAction({ name, error: "" }),
-        onFailure: (error) => Messages.FinishedAction({ name, error }),
+        onFailure: ({ message }) => Messages.FinishedAction({ name, error: message }),
       }),
     ),
 )
@@ -68,6 +74,13 @@ class Lifetime {
   }
 }
 
+// Synchronous form parsers and validators report expected input failures by throwing.
+export const validateInput = <A>(parse: () => A) =>
+  Effect.try({ try: parse, catch: (cause) => (cause instanceof Error ? cause : new Error("Invalid input")) })
+
+export const copyText = (text: string, fallback: string) =>
+  Effect.tryPromise({ try: () => navigator.clipboard.writeText(text), catch: () => new Error(fallback) })
+
 type Setter<T> = (next: T | ((prior: T) => T)) => void
 export class Screen<M extends Fields> {
   readonly subscriptions: Subscription.Subscription<Message>[] = []
@@ -93,7 +106,8 @@ export class Screen<M extends Fields> {
     const { lifetime, actions } = this.current
     return {
       ...(actions[name] ?? { busy: false, error: "" }),
-      run: (task: Task) => lifetime.send(Messages.RequestedAction({ name, task })),
+      run: (task: Task) => lifetime.send(Messages.RequestedAction({ name, task: Redacted.make(task) })),
+      clearError: () => lifetime.send(Messages.ClearedError({ name })),
     }
   }
   memo<T>(name: string, make: () => T, deps: readonly unknown[]) {
@@ -167,6 +181,13 @@ export function screen<P extends object, M extends Fields>(
           RunAction.make({ name, task }),
         )
       },
+      ClearedError: ({ model }, { name }) =>
+        !model.actions[name]?.error
+          ? model
+          : {
+              ...model,
+              actions: { ...model.actions, [name]: { ...model.actions[name], error: "" } },
+            },
       FinishedAction: ({ model }, { name, error }) => ({
         ...model,
         actions: { ...model.actions, [name]: { busy: false, error } },
@@ -176,14 +197,11 @@ export function screen<P extends object, M extends Fields>(
       model.lifetime.inbox,
       ...project(model, Redacted.value(props)).ui.subscriptions,
     ],
-    view: (h, model) => contentRoot(h, project(model, Redacted.value(h.props)).body),
+    view: (h, model) => render(h, project(model, Redacted.value(h.props)).body),
   })
-  return Object.assign(
-    (props: P): Markup =>
-      (h, key) =>
-        Panel(h, { props: Redacted.make(props), key }),
-    { component: Panel },
-  )
+  return Object.assign((h: UI, props: P, key = name) => Panel(h, { props: Redacted.make(props), key }), {
+    component: Panel,
+  })
 }
 
 export const Root = Html.component({
@@ -191,7 +209,7 @@ export const Root = Html.component({
   props: Schema.declare<Markup>((v): v is Markup => typeof v === "function"),
   model: Schema.Null,
   message: Messages,
-}).make({ init: () => null, update: () => null, view: (h) => contentRoot(h, h.props) })
+}).make({ init: () => null, update: () => null, view: (h) => render(h, h.props) })
 export function viewChild<Msg>(h: View.Helper<Msg, unknown>, key: string, render: Markup) {
   return Root(h, { key, props: render })
 }
