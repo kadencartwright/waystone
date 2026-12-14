@@ -1,0 +1,26 @@
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import { Stack } from "alchemy";
+import { Config, Effect, Redacted } from "effect";
+import { resources } from "./infra/resources.ts";
+import { parseProjects } from "./src/config.ts";
+
+export default Stack(
+  "WaystoneIngest",
+  {
+    providers: Cloudflare.providers(),
+    state: Cloudflare.state({
+      workerName: "waystone-ingest-alchemy-state",
+    }),
+  },
+  Effect.gen(function* () {
+    const token = yield* Config.Redacted("BASIN_CATALOG_TOKEN");
+    const projects = yield* Config.Redacted("PROJECTS");
+    if (!Redacted.value(token).trim())
+      throw new Error("Missing BASIN_CATALOG_TOKEN");
+    const raw = Redacted.value(projects);
+    if (Buffer.byteLength(raw) > 5_000)
+      throw new Error("PROJECTS exceeds 5 KB");
+    parseProjects(raw);
+    return yield* resources(projects, token);
+  }),
+);

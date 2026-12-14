@@ -1,0 +1,126 @@
+# Waystone flags and console
+
+Self-host feature flags and controlled experiments on Cloudflare. A single Worker runs the Effect API and serves the React console through Workers Static Assets. D1 stores releases, approvals, immutable experiment designs, deduplicated outcomes and optional evaluation history. Alchemy v2 provisions the stack, migrations, secret bindings and Cloudflare-hosted deployment state. Product events and release records are forwarded through a D1 outbox to the [ingestion Worker](../ingest/README.md). Start with the [integrated demo](../../README.md) and [paired deployment guide](../../docs/deploy.md).
+
+## Guides
+
+| Workflow | Where to start |
+| --- | --- |
+| Map events to exposures and outcomes | [Measurement contract](../../docs/measurement.md) |
+| Target a behavioral audience and estimate impact | [Audiences and previews](docs/audiences.md) |
+| Propose a rollout from experiment results | [Guarded reviews](../../docs/proposals.md) |
+| Use one assignment for several typed values | [Multivariate flags and DevCycle comparison](docs/devcycle.md) and [schema validation](docs/schemas.md) |
+| Evaluate flags from Effect or TypeScript | [Effect service, Layer, typed errors and OpenFeature](docs/sdks.md) |
+| Use C# from a trusted backend | [.NET 8+ server SDK](dotnet/README.md) |
+| Deliver public-safe decisions to a web app | [Browser SDK and OpenFeature](docs/delivery.md) |
+| Test revenue, bounded numeric values or conversions | [Metrics, event IDs, inference and guardrails](docs/statistics.md) |
+| Delegate releases to a team | [Roles, approvals and audit log](docs/governance.md) |
+| Investigate past decisions and send release notifications | [Evaluation history and webhooks](docs/delivery.md#evaluation-history) |
+| Manage the environment configuration as code | [Alchemy release resource](docs/alchemy.md) |
+
+## Run locally
+
+Run the following from the repository root with Node 24.11.1 or later in the Node 24 series. This starts the standalone flags Worker with local state and no connected ingestion project. The root `npm run dev` starts both Workers together.
+
+```sh
+npm ci
+cd apps/flags
+npm run dev
+```
+
+Open the URL printed by Alchemy (normally `http://localhost:1337`). Sign in with the **local admin token** printed above the Alchemy output. It is stored in the ignored `.local/secrets.env` file. The development database lives in `.alchemy/local`. Worker code reloads automatically. Rebuild console changes with `npm run build:console`.
+
+1. Open the empty `production` environment on your local machine. Choose **Load sample as draft**. Nothing is live until you publish.
+2. Open **Variables** to see how one checkout offer controls copy, a badge, a trial duration and styling together. Try **New multivariate flag** to create your own. See the [DevCycle comparison and migration guide](docs/devcycle.md) for the full workflow and remaining gaps.
+3. In **Simulator**, run the sample context. Inspect the prerequisite, group bucket and variant trace. Expand **Compare release impact** to test a JSON array of contexts against the draft and current release. This calculation stays in the browser.
+4. Choose **Review & publish**, enter a release message and publish. **History** can restore a previous configuration as a draft. Publishing a restore creates another revision.
+5. In **Experiments**, expand **Plan sample size** or view results. While the local process is running on its default port, run `npm run demo` in another terminal to publish into an empty `demo` environment, evaluate a private snapshot and record a real test exposure and conversion there. Switch to `demo` to inspect it. The sample window is 24 hours. The unit remains pending until the window closes. Repeating the command does not double-count it.
+
+## Standalone serving cost
+
+Use the [combined model](../../docs/cost.md) to include ingestion, shared allowances, product receipts and export queues.
+
+At **100 million billable remote requests per month**, the [reproducible pricing model](docs/cost.md) estimates **$41.90/month** for serving on Cloudflare with scheduled maintenance versus **$1,960/month** at [PostHog list pricing](https://posthog.com/docs/billing/what-you-pay-for-per-feature-flag). That is **46.8×** at 5 ms average CPU, 1M exposures, 200K events, 120 reports, 43,200 scheduled invocations and no prior enrollments. A call that returns 50 flags counts once. Estimates include the Workers Paid subscription and assume the account's monthly allowances are available.
+
+```sh
+npm run cost
+npm run cost -- --requests 100000000 --exposures 1000000 --events 200000 --cpu-ms 5 --cron-runs 43200 --json
+npm run bench
+```
+
+**The target depends on the workload.** PostHog's first million requests are free. In-memory evaluation can also make a PostHog deployment inexpensive. At 100 ms average CPU the same 100M workload misses the 10× target. The calculator excludes staff, operations, negotiated rates and deployment tooling. The benchmark compares SDK and Worker decisions on local workerd and times the warm path. Use production Worker CPU, D1 usage and retained data to calibrate the model.
+
+The [expanded workload](docs/cost.md) adds browser authorization and preflight requests, numeric events, maintenance and seven days of 1% sampled history. Its estimate is $43.10/month under the same 5 ms CPU assumption. Full sampling at this volume exceeds the capacity of one D1 database. Use **Analytics** to configure sampling and retention. History starts off.
+
+## What to try
+
+- **Keep related values together.** Configure up to 32 named variants with up to 64 typed variables each. Set different traffic splits for different audiences, then read all assigned values from one SDK evaluation. Download the TypeScript definitions from **Variables**. [Try the checkout example](docs/devcycle.md#try-a-checkout-offer).
+- **Target across entities.** Combine nested Boolean expressions over users and multiple named groups, reusable segments and flag prerequisites. Match IPv4/IPv6 networks, arrays and strict semantic versions. Apply scheduled ramps with separate enrollment and variant hashes. The [targeting guide](docs/targeting.md) includes a complete example.
+- **Keep tests independent.** Split traffic between disjoint layer ranges, reserve gaps for holdouts and randomize by user or group. Each experiment ID freezes its allocation, metric definitions and transitive targeting dependencies. You can pause and resume the same design.
+- **Look at a test while it runs.** For binary conversions and bounded numeric outcomes the [statistics engine](docs/statistics.md) uses anytime-valid confidence sequences with simultaneous coverage across arms and metrics. Recommendations incorporate a minimum practical effect, guardrail tolerances, mature sample sizes and a sample ratio check. No recommendation changes a flag automatically.
+- **Know the scope.** Compared with [PostHog's frequentist engine](https://posthog.com/docs/experiments/statistics-frequentist), Flagstone focuses on repeated monitoring and explicit decision rules. It supports per-unit sums and averages including revenue. Use [rolling or frozen behavioral audiences](docs/audiences.md) for targeted delivery. Percentile and retention analyses and session replay remain outside the console.
+
+## Integrate a backend
+
+Use **SDK key** as an owner or admin to get the environment-specific credential. Keep it on trusted servers. Run `npm run build:server`, then install the local SDK package in your application.
+
+```sh
+npm install /path/to/waystone/apps/flags/build/sdk effect@^4.2.1
+```
+
+Use the Effect service to evaluate the published sample and record an exposure when delivering a search layout.
+
+```ts
+import { Effect, Redacted } from "effect"
+import { Flagstone, variablesFor } from "@waystone/server/effect"
+
+const layer = Flagstone.layer({
+  origin: "https://your-worker.workers.dev",
+  environment: "production",
+  key: Redacted.make(process.env.FLAGSTONE_KEY!),
+})
+
+const renderSearch = Effect.gen(function* () {
+  const flags = yield* Flagstone
+  const context = { id: "user-981", attributes: { country: "CA" } }
+  const result = yield* flags.evaluate(context, { keys: ["search-layout", "checkout-offer"] })
+  const label = variablesFor(result).variableValue("checkout-label", "Subscribe")
+  const layout = result.decisions["search-layout"]
+  if (layout?.experiment) yield* flags.expose("search-layout", context, layout)
+  return { label, layout }
+})
+
+const page = await Effect.runPromise(renderSearch.pipe(Effect.provide(layer)))
+```
+
+Keep the original unit and experiment ID on the server to track a later outcome. The [SDK guide](docs/sdks.md) also covers the Promise client, periodic refresh and typed failures. For local Effect evaluation, call `yield* flags.refresh()` and then `yield* flags.local(context)` as often as needed. Refresh again before the default 30-second age limit. The [API guide](docs/api.md) covers freshness, fallback handling, attribution and authorization. A [runnable example](examples/demo.ts) exercises local decisions and measurement.
+
+## Deploy to Cloudflare
+
+For the integrated application, use the [paired deployment guide](../../docs/deploy.md). The following commands in `apps/flags` start a flags-only deployment. The first two commands are for a new installation. Existing installations must supply their existing secrets and use the original Alchemy profile and stage.
+
+```sh
+npm run secrets
+npx alchemy profile edit --profile default --add Cloudflare
+npm run plan -- --stage prod
+npm run deploy -- --stage prod
+```
+
+`npm run secrets` creates an ignored, owner-readable `.env` with two random keys and refuses to overwrite a file. Securely back up **both** values. The standalone script sets `WAYSTONE_BRIDGES={}`. A disconnected deployment accumulates queued event and release records in D1. Alchemy reads them as redacted Worker secrets. The production stack uses `Cloudflare.state()`, which may prompt to bootstrap an account-level state store. Check the target account and stage before accepting a plan. After deployment, use the returned Worker URL and the production `ADMIN_TOKEN`.
+
+Optionally configure `WEBHOOK_HOSTS` as an allowlist of comma-separated HTTPS hostnames. The production stack provisions a one-minute cron to deliver queued webhooks and exports and purge expired evaluation, receipt and audience data. To manage flags declaratively, deploy the [separate Alchemy release stack](docs/alchemy.md). For upgrades, update local snapshot consumers to the 0.3 SDK before publishing configurations with 0.3 fields.
+
+**Operating boundaries**
+
+- The console keeps the current credential in tab-scoped session storage. `ADMIN_TOKEN` grants owner access across all environments. Reserve it for bootstrap and policy management. Issue individual environment-scoped tokens through **Governance** and enable required approvals for production. Rotating the owner credential invalidates server keys and browser sessions. Revoke individual team credentials separately. Keep `UNIT_SECRET` stable for the lifetime of the D1 database. It pseudonymizes unit IDs per environment and experiment. Changing it breaks attribution and can double-count returning units.
+- Separate environments share one database. Deploy separate Alchemy stages for stronger isolation. Monitor [D1 limits](https://developers.cloudflare.com/d1/platform/limits/) including the paid 10 GB per database and query duration. Reports group the rows of one experiment on demand. Large reports can delay writes. History and enrollments accumulate without automatic deletion. Plan capacity, backup and retention before production traffic.
+- Application invocation logging and evaluation history start off. Monitor Worker errors, CPU, D1 size and query latency. The SDK can submit outcomes for any unit in its environment. Validate identities and outcomes in your application. Keep server credentials, targeting rules and full decisions out of client bundles. Expose only safe payloads via scoped browser sessions. Feature flags are unsuitable as an authorization boundary.
+
+## Verify
+
+```sh
+npx playwright install chromium
+npm run verify
+```
+
+The complete suite requires a .NET 8 or newer SDK with .NET 8 targeting packs. Set `DOTNET_ROOT` if needed. Run individual steps with `npm run check`, `npm run test:console`, `npm run test:browser`, `npm run test:alchemy`, `npm run test:dotnet` or `npm run bench`. These use local workerd isolates, D1, Chromium and the local Alchemy CLI. No live Cloudflare account is required. The .NET test packs the NuGet artifact under `build/nuget`.

@@ -1,0 +1,11 @@
+node_modules/
+.alchemy/
+.env*
+!.env.example
+.wrangler/
+.local/
+dist/
+build/
+coverage/
+*.log
+.DS_Store

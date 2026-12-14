@@ -1,0 +1,31 @@
+.history-chart {
+  display: flex;
+  gap: clamp(1px, 0.5%, 10px);
+  height: 135px;
+  align-items: end;
+  padding-top: 21px;
+  border-bottom: 1px solid var(--border);
+  background: repeating-linear-gradient(0deg, transparent, transparent 32px, var(--border) 33px);
+}
+.history-chart > div {
+  background: var(--accent);
+  flex: 1;
+  position: relative;
+  min-width: 0;
+  border-radius: 3px 3px 0 0;
+}
+.history-chart > div:is(:hover, :focus) {
+  background: #257870;
+}
+.history-chart small {
+  position: absolute;
+  bottom: 100%;
+  width: 100%;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 580px) {
+  .history-chart small {
+    display: none;
+  }
+}

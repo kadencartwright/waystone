@@ -1,0 +1,140 @@
+import * as Effect from "effect/Effect"
+import { evaluate, validateContext } from "../core/engine.js"
+import { authenticated, fault, json, readBody, sdkKey, validated, type Env } from "./common.js"
+import { historical, history, latest, snapshot } from "./releases.js"
+import { audiences, enrich, purgeAudiences } from "./audiences.js"
+import { capture, journey } from "./capture.js"
+import { exportsRoute, scheduledExports } from "./export.js"
+import { convert, expose, results } from "./experiments.js"
+
+import { authenticateActor, govern } from "./governance.js"
+import { analytics, record, activity } from "./analytics.js"
+import { drainHooks, hooks } from "./hooks.js"
+import { browser, cors, mintSession } from "./browser.js"
+
+const sdkRoutes = new Set([
+  "snapshot",
+  "evaluate",
+  "exposures",
+  "events",
+  "sessiontoken",
+  "capture",
+  "context",
+])
+
+const route = (request: Request, env: Env) =>
+  Effect.gen(function* () {
+    const { pathname } = new URL(request.url)
+    if (pathname === "/health" && request.method === "GET") return json({ ok: true })
+    const path = /^\/v1\/([a-z][a-z0-9-]{0,47})\/([a-z]+)(?:\/([A-Za-z0-9][A-Za-z0-9._-]{0,95}))?$/.exec(
+      pathname,
+    )
+    if (!path) return yield* fault(404, "Not found")
+    const [, name, action, param] = path
+    if (
+      !env.ADMIN_TOKEN ||
+      !env.UNIT_SECRET ||
+      env.ADMIN_TOKEN.length < 32 ||
+      env.UNIT_SECRET.length < 32 ||
+      env.ADMIN_TOKEN === env.UNIT_SECRET
+    )
+      return yield* fault(503, "Worker secrets must be configured")
+    if (action === "browser") return yield* browser(request, env, name, param)
+    if (sdkRoutes.has(action)) {
+      if (!authenticated(request, sdkKey(env, name)))
+        return yield* fault(401, "Invalid credentials for this environment")
+    } else {
+      const actor = yield* authenticateActor(request, env, name)
+      const managed = yield* govern(request, env, name, action, param, actor)
+      if (managed) return managed
+      if (action === "journey" && !param) return yield* journey(request, env, name, actor)
+      if (action === "exports" && !param) return yield* exportsRoute(request, env, name, actor)
+      if (action === "audiences" && !param) return yield* audiences(request, env, name, actor)
+      if (action === "hooks") return yield* hooks(request, env, name, actor, param)
+      if (action === "activity" && !param && request.method === "GET") return yield* activity(env, name)
+      if (action === "analytics" && !param && ["GET", "POST"].includes(request.method))
+        return yield* analytics(request, env, name, actor.role === "admin" || actor.role === "owner")
+    }
+    const db = env.DB
+    if (param) {
+      if (action === "history" && request.method === "GET" && /^[1-9]\d{0,14}$/.test(param))
+        return json(yield* historical(db, name, Number(param)))
+      if (action === "experiments" && request.method === "GET") return json(yield* results(db, name, param))
+      return yield* fault(404, "Not found")
+    }
+    switch (request.method + " " + action) {
+      case "GET config":
+        return json(yield* latest(db, name))
+      case "POST capture":
+      case "POST context": {
+        const body = yield* readBody(request)
+        const context = yield* validated(() => validateContext(body.context))
+        return action === "capture"
+          ? json(yield* capture(env, name, context, body))
+          : json({ context: yield* enrich(env, name, context) })
+      }
+      case "POST sessiontoken":
+        return yield* mintSession(env, name, yield* readBody(request))
+      case "GET history":
+        return json({ history: yield* history(db, name) })
+      case "GET key":
+        return json({ key: sdkKey(env, name) })
+      case "GET snapshot": {
+        const { tag, version, config } = yield* snapshot(db, name, request.headers.get("If-None-Match"))
+        if (!config)
+          return new Response(null, {
+            status: 304,
+            headers: { ETag: tag, "Cache-Control": "private, no-store" },
+          })
+        return json({ version, config }, 200, { ETag: tag })
+      }
+      case "POST evaluate": {
+        const body = yield* readBody(request)
+        const context = yield* enrich(env, name, yield* validated(() => validateContext(body.context)))
+        const keys = body.keys
+        if (
+          keys !== undefined &&
+          (!Array.isArray(keys) || keys.length > 1000 || !keys.every((k) => typeof k === "string"))
+        )
+          return yield* fault(400, "keys must be an array of up to 1000 flag keys")
+        if (body.explain !== undefined && typeof body.explain !== "boolean")
+          return yield* fault(400, "explain must be boolean")
+        if (body.fresh !== undefined && typeof body.fresh !== "boolean")
+          return yield* fault(400, "fresh must be boolean")
+        const { config, version } = yield* latest(db, name, !body.fresh)
+        const decisions = evaluate(config, context, { keys, explain: body.explain })
+        yield* record(env, name, { config, version }, context, decisions, "server")
+        return json({ version, decisions })
+      }
+      case "POST exposures":
+        return json(yield* expose(env, name, yield* readBody(request)))
+      case "POST events":
+        return json(yield* convert(env, name, yield* readBody(request)))
+      default:
+        return yield* fault(404, "Not found")
+    }
+  })
+
+export default {
+  async scheduled(_controller: ScheduledController, env: Env) {
+    await Promise.all([
+      drainHooks(env),
+      purgeAudiences(env),
+      scheduledExports(env),
+      env.DB.prepare(
+        "DELETE FROM evaluations WHERE id IN (SELECT id FROM evaluations WHERE expires<=unixepoch() LIMIT 5000)",
+      ).run(),
+    ])
+  },
+  async fetch(request: Request, env: Env) {
+    const response = await Effect.runPromise(
+      route(request, env).pipe(
+        Effect.catchTag("Fault", (error) => Effect.succeed(json({ error: error.message }, error.status))),
+        Effect.catchCause(() => Effect.succeed(json({ error: "Internal error" }, 500))),
+      ),
+    )
+    return /^\/v1\/[^/]+\/browser(?:\/|$)/.test(new URL(request.url).pathname)
+      ? cors(request, response)
+      : response
+  },
+} satisfies ExportedHandler<Env>

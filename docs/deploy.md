@@ -1,0 +1,59 @@
+# Paired Cloudflare deployment
+
+Local verification needs no cloud access. The steps below provision billable services. Use an isolated staging account or stage first. The [ingestion prerequisites](../apps/ingest/docs/deploy.md) cover Cloudflare permissions, R2, catalog credentials, Basin and Alchemy state. The two stacks pin their respective Alchemy provider versions in the workspace lockfile.
+
+## Create a project pair
+
+Start at the repository root. The example uses one environment called `staging` and the same Alchemy stage on both stacks. A deployment pair belongs to one tenant. An additional environment needs its own ingestion project and bridge secret. Use separate deployment pairs for independent storage and administrative boundaries.
+
+```sh
+npm ci
+npm run check
+npm run configure -- init staging
+```
+
+The initializer creates `apps/ingest/.env` and `apps/flags/.env` with restricted permissions. It generates independent credentials, connects the project IDs, enables signed identity and refuses to overwrite either file. It does not contact Cloudflare. Back up the values in a secret manager. For existing deployments retain the original secrets, state and stage. Configure these variables directly if deploying through CI.
+
+| File | Variable | Purpose |
+| --- | --- | --- |
+| Both | `ALCHEMY_STAGE` | Stable infrastructure stage |
+| Ingestion | `BASIN_CATALOG_TOKEN` | R2 account token used to provision private catalog sinks |
+| Ingestion | `PROJECTS` | JSON array with `id`, public `key`, identity signing `adminKey`, independent `bridgeKey`, `requireSignedIdentity` and optional allowed browser `origins` |
+| Flags | `ADMIN_TOKEN` | Bootstrap owner credential. Rotation changes derived SDK keys and invalidates browser sessions. |
+| Flags | `UNIT_SECRET` | Stable pseudonymization and encryption key. Replacing it breaks attribution, audience lookup and stored preview decryption. |
+| Flags | `WAYSTONE_BRIDGES` | JSON object keyed by environment with `origin` and `key` matching that project's `bridgeKey` |
+| Flags | `WEBHOOK_HOSTS` | Optional comma-separated HTTPS webhook host allowlist |
+
+## Deploy ingestion, then flags
+
+1. Authenticate Alchemy and supply the R2 catalog token in the ingestion file. If using public browser ingestion, set the exact app origins in `PROJECTS`. The public write key routes events and carries no proof of identity.
+2. Inspect and deploy the ingestion plan. Even planning can bootstrap cloud-hosted Alchemy state.
+
+```sh
+npm run plan -w waymark -- --stage staging
+npm run deploy -w waymark -- --stage staging
+```
+
+3. Replace `https://replace-with-ingest-origin.invalid` in the flags file with the returned HTTPS origin, without path or trailing slash. Confirm that the two Workers can exchange authenticated HTTPS requests in the target Cloudflare account. Use a routable custom domain when necessary.
+4. Check both local files and inspect the flags plan. The checker verifies the registry shape, key separation, shared bridge, project identity requirement and stage. It neither evaluates credentials with Cloudflare nor tests connectivity.
+
+```sh
+npm run configure -- check
+npm run plan -w flagstone -- --stage staging
+npm run deploy -w flagstone -- --stage staging
+```
+
+5. Sign in to the flags Worker with the owner credential and environment `staging`. Create individual team credentials and [require approvals](../apps/flags/docs/governance.md). The server SDK key is available from **SDK key**. Use short-lived, origin-bound browser sessions.
+
+## Acceptance and recovery
+
+- Publish the sharing pilot, use the [SDK example](../README.md#instrument-a-feature) with a synthetic account, then check **Event catalog → Recent activity** and **Lake delivery**. Confirm one enrollment and one conversion. Keep this separate from any current assignment provider.
+- Inspect all three tables after their independent commit intervals. Run the [reconciliation queries](../apps/ingest/docs/bridge.md), restricted to your project. The release version links to `GET /v1/staging/history/{version}`. Compare D1 with the accepted facts and [offline replay](shadow.md) after the attribution window and grace period.
+- Cron drains up to 32 batches per lane per minute per connected environment. Each request carries at most 100 rows and roughly 768 KiB. Manual drains attempt eight batches per lane. The queue leases records for 60 seconds. Lost acknowledgements can produce duplicate physical deliveries. Readers deduplicate by source and event ID or by fact ID.
+- Transient failures use backoff and stop after 12 attempts. A rejected batch with HTTP 400, 409, 413 or 422 is retried one row at a time so unrelated records can progress. Individual permanent failures stay stopped in D1. Investigate disputed identities, payloads, credentials and destination configuration before choosing **Retry failed rows**. An identity conflict can be an accepted event with a refused relationship change. Review the [journal behavior](../apps/ingest/docs/identity.md) before replaying old writes.
+- A disconnected environment continues queueing records. Monitor oldest pending time, stops, D1 capacity, scheduled job errors, journal backlog and discrepancies in Basin. A lake outage has no synchronous dependency on flag evaluation. A full or unavailable D1 database can interrupt remote operations. Set capacity and retention alerts before a traffic ramp.
+- Product receipts are eligible for deletion after 72 hours. Preview samples expire after seven days, projected traits after 30 days and audience membership on its version or window deadline. Evaluation history is optional. Pending outbox payloads include actor identifiers and sanitized properties until acknowledged. Enrollment, review, release history and lake records have separate lifetimes. Limit database and warehouse access and establish retention and erasure across them before real customer use. This version has no coordinated cross-store deletion job.
+
+## Production boundaries
+
+Measure traffic distribution, payload size, queue recovery, D1 storage, CPU and scan volume in your own deployment. The [cost calculator](cost.md) is a model. Local verification exercises workerd, SQLite, both Worker handlers, the console and simulated stream acknowledgements. It cannot validate live Iceberg commits, account limits, edge networking or production cost.

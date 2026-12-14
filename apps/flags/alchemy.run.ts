@@ -1,0 +1,32 @@
+import * as Cloudflare from "@alchemy.run/cloudflare"
+import * as Alchemy from "alchemy"
+import { Config, Effect } from "effect"
+
+export const stack = (local: boolean) =>
+  Alchemy.Stack(
+    local ? "WaystoneLocal" : "Waystone",
+    {
+      providers: Cloudflare.providers(),
+      state: local ? Alchemy.localState() : Cloudflare.state(),
+    },
+    Effect.gen(function* () {
+      const db = yield* Cloudflare.D1.Database("WaystoneDB", { migrations: "./migrations" })
+      const app = yield* Cloudflare.Worker("Waystone", {
+        main: "./src/worker/index.ts",
+        compatibility: { date: "2026-10-01" },
+        assets: { directory: "./dist" },
+        crons: local ? [] : ["* * * * *"],
+        observability: { enabled: false },
+        env: {
+          DB: db,
+          WEBHOOK_HOSTS: Config.String("WEBHOOK_HOSTS").pipe(Config.withDefault("")),
+          BRIDGES: local ? "{}" : Config.Redacted("WAYSTONE_BRIDGES"),
+          ADMIN_TOKEN: Config.Redacted(local ? "FLAGSTONE_LOCAL_ADMIN" : "ADMIN_TOKEN"),
+          UNIT_SECRET: Config.Redacted(local ? "FLAGSTONE_LOCAL_UNIT" : "UNIT_SECRET"),
+        },
+      })
+      return { url: app.url.as<string>(), database: db.databaseName }
+    }),
+  )
+
+export default stack(false)

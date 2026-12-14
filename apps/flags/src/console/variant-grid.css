@@ -1,0 +1,145 @@
+.variant-grid,
+.split-panel {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.matrix-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.variant-grid .matrix-mode,
+.split-panel button.ghost {
+  margin-left: auto;
+}
+.variant-grid .table-wrap {
+  overflow: auto;
+  max-height: max(370px, 60svh);
+  isolation: isolate;
+  scroll-padding-top: 135px;
+}
+.variant-grid thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.variant-grid thead th:first-child {
+  z-index: 2;
+}
+.variant-grid .table-wrap:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.variant-grid table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.variant-grid th,
+.variant-grid td {
+  min-width: 154px;
+  padding: 11px;
+  white-space: normal;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  border-top: 0;
+}
+.variant-grid th:first-child {
+  min-width: 180px;
+  width: 180px;
+  color: inherit;
+}
+.variant-grid tbody th {
+  background: #fafbfe;
+}
+.variant-grid td:last-child,
+.variant-grid th:last-child {
+  border-right: 0;
+}
+.variant-grid tbody tr:last-child > * {
+  border-bottom: 0;
+}
+.variant-grid .matrix-even {
+  display: flex;
+  width: 100%;
+  color: var(--accent);
+  margin-top: 6px;
+  min-height: 30px;
+  font-size: 0.86rem;
+  padding: 5px 8px;
+}
+.variant-grid table input,
+.variant-grid table select {
+  font-size: 0.93rem;
+  height: 35px;
+  padding: 6px 8px;
+}
+.variant-grid th > * + *:not(br) {
+  margin-top: 6px;
+}
+.variant-grid table .matrix-actions {
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+.variant-grid thead .matrix-actions span {
+  flex: 1;
+}
+.variant-grid button.icon.ghost {
+  min-height: 27px;
+  padding: 4px;
+  width: 27px;
+}
+.variant-grid button.icon svg {
+  width: 15px;
+  height: 15px;
+}
+.variant-grid td textarea {
+  display: block;
+  min-width: 115px;
+  padding: 8px;
+  line-height: 1.35;
+}
+.variant-grid td .text-cell {
+  font-family: inherit;
+  background: var(--surface);
+}
+.split-panel {
+  padding: 14px;
+  background: var(--hover);
+  border-radius: 9px;
+}
+.split-weights {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr));
+}
+.split-weights label {
+  overflow-wrap: anywhere;
+}
+@media (min-width: 350px) {
+  .variant-grid .table-wrap {
+    scroll-padding-left: 180px;
+  }
+  .variant-grid th:first-child {
+    position: sticky;
+    left: 0;
+  }
+}
+@media (max-width: 560px) {
+  .variant-grid th:first-child {
+    min-width: 139px;
+    width: 139px;
+  }
+  .variant-grid th,
+  .variant-grid td {
+    padding: 8px;
+    min-width: 140px;
+  }
+  .variant-grid .matrix-mode,
+  .split-panel button.ghost {
+    margin-left: 0;
+  }
+  .variant-grid > .matrix-actions > button {
+    flex-grow: 1;
+  }
+}

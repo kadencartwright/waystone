@@ -1,0 +1,21 @@
+{
+  "environment": "staging",
+  "version": 0,
+  "message": "Start the welcome banner rollout",
+  "config": {
+    "segments": {},
+    "flags": [
+      {
+        "key": "welcome",
+        "enabled": true,
+        "browser": true,
+        "fallback": "off",
+        "variants": [
+          { "key": "off", "weight": 0, "value": false },
+          { "key": "on", "weight": 10000, "value": true }
+        ],
+        "rules": [{ "name": "First quarter", "when": { "all": [] }, "rollout": 2500 }]
+      }
+    ]
+  }
+}

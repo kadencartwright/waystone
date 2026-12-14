@@ -1,0 +1,192 @@
+import * as Effect from "effect/Effect"
+import type { Experiment, Flag } from "../core/types.js"
+import { evaluate, validateContext } from "../core/engine.js"
+import { analyze, type StatRow } from "../core/stats.js"
+import { admission, observation, subjectId } from "./facts.js"
+import { enrich } from "./audiences.js"
+import { dbCall, fault, validated, type Env } from "./common.js"
+import { latest } from "./releases.js"
+
+const design = (db: D1Database, name: string, id: string) =>
+  Effect.gen(function* () {
+    const row = yield* dbCall(() =>
+      db
+        .prepare("SELECT flag FROM experiments WHERE env = ? AND id = ?")
+        .bind(name, id)
+        .first<{ flag: string }>(),
+    )
+    if (!row) return yield* fault(404, "Unknown experiment")
+    return JSON.parse(row.flag) as Flag & { experiment: Experiment }
+  })
+
+export const expose = (env: Env, name: string, body: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    if (
+      typeof body.key !== "string" ||
+      typeof body.experiment !== "string" ||
+      typeof body.variant !== "string"
+    )
+      return yield* fault(400, "Expected key, experiment, variant and context")
+    const context = yield* enrich(env, name, yield* validated(() => validateContext(body.context)))
+    const { config, version } = yield* latest(env.DB, name)
+    const decision = evaluate(config, context, { keys: [body.key] })[body.key]
+    if (
+      !decision?.experiment ||
+      !decision.unit ||
+      decision.experiment !== body.experiment ||
+      decision.variant !== body.variant
+    )
+      return yield* fault(409, "The exposure does not match the current assignment")
+    const study = config.flags.find((f) => f.key === body.key)!
+    if (!study.experiment || study.experiment.measurement)
+      return yield* fault(409, "Use capture for this experiment")
+    const result = yield* dbCall(() =>
+      admission(
+        env,
+        name,
+        { ...study, experiment: study.experiment! },
+        decision.unit!,
+        decision.variant,
+        version,
+        {
+          subject: subjectId(env, name, context.id),
+          uuid: "",
+          at: Date.now(),
+          source: "manual",
+        },
+      ).all(),
+    )
+    if (!result.results.length && (yield* latest(env.DB, name)).version !== version)
+      return yield* fault(409, "The release changed during exposure. Check the assignment again.")
+    return { recorded: result.results.length === 1 }
+  })
+
+export const convert = (env: Env, name: string, body: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    if (
+      typeof body.experiment !== "string" ||
+      typeof body.metric !== "string" ||
+      typeof body.unit !== "string" ||
+      !body.unit.trim() ||
+      body.unit.length > 256
+    )
+      return yield* fault(400, "Expected experiment, metric and unit")
+    const study = yield* design(env.DB, name, body.experiment)
+    const { experiment } = study
+    if (experiment.measurement) return yield* fault(409, "Use capture for this experiment")
+    const metrics = [experiment.primary, ...(experiment.guardrails ?? [])]
+    const index = metrics.findIndex((m) => m.key === body.metric)
+    if (index < 0) return yield* fault(400, "Unknown metric")
+    const raw = body.unit
+    const metric = metrics[index]
+    if (metric.aggregation === "sum" || metric.aggregation === "average") {
+      const { eventId, value } = body
+      if (
+        typeof eventId !== "string" ||
+        !eventId.trim() ||
+        eventId.length > 256 ||
+        typeof value !== "number" ||
+        !Number.isFinite(value) ||
+        Math.abs(value) > 1e12
+      )
+        return yield* fault(
+          400,
+          "Numeric events need a nonblank eventId up to 256 characters and a value within ±1e12",
+        )
+    } else if (body.value !== undefined || body.eventId !== undefined) {
+      return yield* fault(400, "Binary events do not accept a value or eventId")
+    }
+    const result = yield* dbCall(() =>
+      observation(
+        env,
+        name,
+        study,
+        raw,
+        index,
+        {
+          subject: study.group ? "" : subjectId(env, name, raw),
+          uuid: "",
+          at: Date.now(),
+          source: "manual",
+        },
+        body.value as number | undefined,
+        body.eventId as string | undefined,
+      ).all(),
+    )
+    return { recorded: result.results.length === 1 }
+  })
+
+export const results = (db: D1Database, name: string, id: string) =>
+  Effect.gen(function* () {
+    const { experiment, variants } = yield* design(db, name, id)
+    const metrics = [experiment.primary, ...(experiment.guardrails ?? [])]
+    // Aggregate every metric in one D1 snapshot. Only server-generated column
+    // indices and aggregate names are interpolated. All values use bindings.
+    const params = [
+      (experiment.windowHours * 3600 + (experiment.measurement?.latenessMinutes ?? 0) * 60) * 1000,
+      name,
+      id,
+    ]
+    const maturity = experiment.measurement
+      ? "first_ms + ? <= unixepoch('subsec')*1000"
+      : "enrolled*1000 + ? <= unixepoch()*1000"
+    const unitColumns: string[] = []
+    const totals = metrics
+      .map((metric, i) => {
+        if (metric.aggregation !== "sum" && metric.aggregation !== "average")
+          return `SUM((outcomes >> ${i}) & 1) AS m${i}`
+        const fn = metric.aggregation === "sum" ? "TOTAL" : "AVG"
+        const filter = `FILTER (WHERE x.slot = ${i})`
+        unitColumns.push(
+          `COALESCE(${fn}(x.value) ${filter}, 0) AS v${i}`,
+          `COUNT(x.value) ${filter} AS c${i}`,
+        )
+        const min = metric.min ?? 0
+        params.push(min, metric.max, min, metric.max)
+        return `TOTAL(MIN(MAX(v${i}, ?), ?)) AS m${i}, SUM(c${i}) AS events${i},
+              SUM(v${i} < ? OR v${i} > ?) AS clipped${i}`
+      })
+      .join(", ")
+    // Keep the compact binary-only query. In a mixed experiment, left-join all
+    // events then reduce to one record per unit before counting binary outcomes.
+    const sql = unitColumns.length
+      ? `
+      WITH per_unit AS (
+        SELECT e.variant, ${maturity} AS mature, e.outcomes, ${unitColumns.join(", ")}
+        FROM enrollments AS e
+        LEFT JOIN numeric_events AS x USING (env, experiment, unit)
+        WHERE e.env = ? AND e.experiment = ?
+        GROUP BY e.unit
+      )
+      SELECT variant, mature, COUNT(*) AS n, ${totals} FROM per_unit GROUP BY variant, mature`
+      : `SELECT variant, ${maturity} AS mature, COUNT(*) AS n, ${totals}
+         FROM enrollments WHERE env = ? AND experiment = ? GROUP BY variant, mature`
+    const groups = yield* dbCall(() =>
+      db
+        .prepare(sql)
+        .bind(...params)
+        .all<{
+          variant: string
+          mature: number
+          n: number
+          [k: `m${number}` | `events${number}` | `clipped${number}`]: number
+        }>(),
+    )
+    let pending = 0
+    const rows: StatRow[] = []
+    for (const row of groups.results) {
+      if (!row.mature) pending += row.n
+      else
+        metrics.forEach((m, i) =>
+          rows.push({
+            variant: row.variant,
+            metric: m.key,
+            n: row.n,
+            ...(m.aggregation === "sum" || m.aggregation === "average"
+              ? { sum: row[`m${i}`], events: row[`events${i}`], clipped: row[`clipped${i}`] }
+              : { conversions: row[`m${i}`] }),
+          }),
+        )
+    }
+    return { experiment, pending, report: analyze(experiment, variants, rows) }
+  })

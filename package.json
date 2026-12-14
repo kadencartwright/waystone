@@ -1,0 +1,27 @@
+{
+  "name": "waystone",
+  "type": "module",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "apps/flags",
+    "apps/ingest"
+  ],
+  "engines": {
+    "node": ">=24.11.1 <25"
+  },
+  "scripts": {
+    "dev": "npm run build:console -w flagstone && node scripts/demo.mjs --serve",
+    "build": "npm run build -w flagstone",
+    "typecheck": "npm run typecheck --workspaces",
+    "test": "npm test --workspaces && node --test scripts/*.test.mjs",
+    "check": "npm run typecheck && npm run build && npm test && npm run demo",
+    "verify": "npm run check && npm run test:ui && npm run test:extra",
+    "test:ui": "npm run test:console -w flagstone && npm run test:browser -w flagstone",
+    "test:extra": "npm run test:alchemy -w flagstone && npm run test:dotnet -w flagstone",
+    "demo": "node scripts/demo.mjs",
+    "cost": "node scripts/cost.mjs",
+    "shadow": "node scripts/shadow.mjs",
+    "configure": "node scripts/configure.mjs"
+  }
+}

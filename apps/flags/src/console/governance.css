@@ -1,0 +1,51 @@
+.account .operator {
+  padding: 4px 14px 10px;
+}
+.operator small {
+  text-transform: capitalize;
+}
+.flag-name:disabled {
+  cursor: default;
+  color: inherit;
+  background: none;
+}
+.governance .tabs {
+  padding: 0;
+}
+.governance .tabs button[aria-pressed="true"] {
+  background: var(--tint);
+  border-radius: 8px 8px 0 0;
+}
+.governance .audit-table {
+  border-inline: none;
+  border-radius: 0;
+  border-bottom: none;
+}
+.audit-table td {
+  vertical-align: top;
+}
+.audit-table :is(td:nth-child(2), td:last-child) {
+  min-width: 125px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.governance-team .danger {
+  margin: 0;
+}
+@media (max-width: 940px) {
+  .account .operator {
+    display: none;
+  }
+}
+@media (max-width: 640px) {
+  .governance-team form {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .governance .tabs button {
+    font-size: 0.85rem;
+  }
+  .governance .tabs svg {
+    display: none;
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "events": {
+    "option-viewed-v1": {
+      "event": "Share Access Option Viewed",
+      "source": "either",
+      "where": { "enabled": true }
+    },
+    "link-created-v1": {
+      "event": "Episode Access Link Creation Resolved",
+      "source": "either",
+      "where": { "outcome": "created" }
+    },
+    "creation-failed-v1": {
+      "event": "Episode Access Link Creation Resolved",
+      "source": "either",
+      "where": { "outcome": "failed" }
+    }
+  },
+  "segments": {
+    "plus-members": { "path": "attributes.plan", "op": "eq", "value": "member_plus" }
+  },
+  "flags": [
+    {
+      "key": "episode-share-unlocks",
+      "description": "Does preselecting access increase successful link creation?",
+      "enabled": true,
+      "browser": true,
+      "fallback": "control",
+      "variables": [{ "key": "access-preselected", "type": "boolean" }],
+      "variants": [
+        { "key": "control", "weight": 5000, "value": { "access-preselected": false } },
+        { "key": "test", "weight": 5000, "value": { "access-preselected": true } }
+      ],
+      "rules": [{ "name": "Members", "when": { "segment": "plus-members" } }],
+      "experiment": {
+        "id": "share-v1",
+        "control": "control",
+        "windowHours": 24,
+        "minPerArm": 500,
+        "primary": { "key": "link-created", "direction": "increase", "threshold": 0.01 },
+        "guardrails": [{ "key": "creation-failed", "direction": "decrease", "threshold": 0.005 }],
+        "measurement": {
+          "exposure": "option-viewed-v1",
+          "outcomes": { "link-created": "link-created-v1", "creation-failed": "creation-failed-v1" },
+          "latenessMinutes": 30
+        }
+      }
+    }
+  ]
+}

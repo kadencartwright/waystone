@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "jsx": "react-jsx",
+    "types": ["@cloudflare/workers-types", "node"]
+  },
+  "include": [
+    "alchemy.run.ts",
+    "alchemy.dev.ts",
+    "alchemy.flags.ts",
+    "alchemy.flags.local.ts",
+    "src",
+    "scripts",
+    "test",
+    "examples"
+  ]
+}
