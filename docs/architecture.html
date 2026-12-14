@@ -1,0 +1,2416 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Waystone · Architecture walkthrough · a2396e6</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --background: light-dark(#fbfbf8, #121b20);
+        --card: light-dark(#fff, #1b282f);
+        --foreground: light-dark(#172d34, #e3eceb);
+        --muted-foreground: light-dark(#506269, #a8bec3);
+        --muted: light-dark(#edf1f0, #25343c);
+        --border: light-dark(#d4dfdc, #374b51);
+        --primary: light-dark(#07594f, #a5ebdc);
+        --primary-foreground: light-dark(white, #092621);
+        --chart-1: light-dark(#087b6c, #74deca);
+        --chart-2: light-dark(#295f9b, #99bff3);
+        --chart-3: light-dark(#b4511b, #ffb77c);
+        --chart-4: light-dark(#7357a0, #c5a5ff);
+        --font-sans: system-ui, sans-serif;
+        --font-mono: ui-monospace, monospace;
+        --radius: 12px;
+      }
+      body {
+        margin: 0;
+        background: var(--background);
+        color: var(--foreground);
+      }
+      #waystone {
+        max-width: 1390px;
+        margin: auto;
+        padding: 0 3%;
+        font: 15px/1.5 var(--font-sans, system-ui);
+        color: var(--foreground);
+        --line: color-mix(in srgb, var(--foreground) 55%, var(--background));
+        --hair: color-mix(in srgb, var(--foreground) 23%, var(--background));
+      }
+      #waystone * {
+        box-sizing: border-box;
+      }
+      #waystone :is(button, select, textarea) {
+        color: inherit;
+        font: inherit;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--card);
+        padding: 8px 13px;
+        min-width: 0;
+      }
+      #waystone :is(button, select, summary) {
+        cursor: pointer;
+      }
+      #waystone button:disabled {
+        opacity: 0.48;
+        cursor: default;
+      }
+      #waystone button:not(:disabled):hover {
+        background: var(--muted);
+      }
+      #waystone a {
+        color: var(--primary);
+        text-decoration-thickness: 1px;
+        text-underline-offset: 3px;
+      }
+      #waystone :is(h1, h2, h3, p, figure) {
+        margin: 0;
+      }
+      #waystone :is(.mast, .stepper, .actions, .caption, .refhead, .meta) {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      #waystone :is(.meta, .mast, .caption, .refhead) {
+        justify-content: space-between;
+        flex-wrap: wrap;
+      }
+      #waystone .mast {
+        padding: 19px 0;
+        border-bottom: 1px solid var(--border);
+      }
+      #waystone .brand {
+        font-size: 21px;
+        font-weight: 650;
+        letter-spacing: -0.035em;
+      }
+      #waystone .version {
+        font: 12px var(--font-mono);
+        color: var(--muted-foreground);
+        margin-left: 12px;
+      }
+      #waystone .grid {
+        display: grid;
+        grid-template-columns: 226px minmax(0, 1fr);
+        gap: 3.7%;
+        padding: 26px 0 40px;
+      }
+      #waystone .chapters {
+        display: grid;
+        align-content: start;
+        gap: 1px;
+      }
+      #waystone :is(.eyebrow, .chapters h2, .ref, .printhead) {
+        font: 500 12px/1.4 var(--font-mono);
+        text-transform: uppercase;
+        letter-spacing: 0.07em;
+      }
+      #waystone .chapters h2 {
+        color: var(--muted-foreground);
+        margin: 21px 9px 6px;
+      }
+      #waystone .chapters h2:first-child {
+        margin-top: 7px;
+      }
+      #waystone .chapters button {
+        display: flex;
+        gap: 10px;
+        font-size: 14px;
+        align-items: baseline;
+        text-align: left;
+        border: 0;
+        background: none;
+        padding: 8px 9px;
+      }
+      #waystone .chapters span {
+        font: 12px var(--font-mono);
+        color: var(--muted-foreground);
+      }
+      #waystone .chapters button[aria-current="step"] {
+        background: var(--primary);
+        color: var(--primary-foreground);
+      }
+      #waystone .chapters button[aria-current="step"] span {
+        color: inherit;
+      }
+      #waystone .stepper {
+        margin-bottom: 16px;
+        gap: 8px;
+      }
+      #waystone .stepper .position {
+        font: 13px var(--font-mono);
+        flex: 1;
+        color: var(--muted-foreground);
+      }
+      #waystone .stepper select {
+        display: none;
+        flex: 1;
+        max-width: 100%;
+      }
+      #waystone .stepper button {
+        font-size: 14px;
+      }
+      #waystone .stepper .forward {
+        background: var(--primary);
+        color: var(--primary-foreground);
+        border-color: var(--primary);
+      }
+      #waystone .stepper .forward:hover {
+        background: color-mix(in srgb, var(--primary) 92%, var(--primary-foreground));
+      }
+      #waystone .eyebrow {
+        color: var(--primary);
+      }
+      #waystone h1 {
+        font-weight: 600;
+        font-size: clamp(25px, 2.4vw, 36px);
+        letter-spacing: -0.04em;
+        line-height: 1.17;
+        margin: 7px 0 10px;
+        text-wrap: balance;
+      }
+      #waystone .intro {
+        max-width: 88ch;
+        color: var(--muted-foreground);
+        font-size: 16px;
+      }
+      #waystone .stage {
+        margin: 22px 0 18px;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(250px, 30%);
+        gap: 24px;
+        align-items: start;
+      }
+      #waystone .caption {
+        font-size: 13px;
+        margin: 0 0 12px;
+        gap: 3px;
+        color: var(--muted-foreground);
+      }
+      #waystone .level {
+        display: grid;
+        grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+        align-items: stretch;
+        gap: 0;
+      }
+      #waystone .part {
+        margin: 0 4px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        padding: 7px 4px 9px;
+        position: relative;
+        text-align: center;
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: var(--radius);
+        --ink: var(--chart-1);
+        overflow-wrap: anywhere;
+      }
+      #waystone [data-art="db"],
+      #waystone [data-art="lake"] {
+        --ink: var(--chart-2);
+      }
+      #waystone [data-art="gate"],
+      #waystone [data-art="queue"] {
+        --ink: var(--chart-3);
+      }
+      #waystone [data-art="screen"] {
+        --ink: var(--chart-4);
+      }
+      #waystone .part[aria-pressed="true"] {
+        background: color-mix(in srgb, var(--ink) 8%, var(--background));
+        border: 1px solid var(--ink);
+      }
+      #waystone .part .ref {
+        position: absolute;
+        top: 7px;
+        left: 9px;
+        color: var(--muted-foreground);
+        font-size: 11px;
+      }
+      #waystone .drawing {
+        width: 78px;
+        max-width: 72%;
+        height: 44px;
+        display: block;
+        margin-bottom: 3px;
+        color: var(--ink);
+      }
+      #waystone .name {
+        font-weight: 600;
+        line-height: 1.25;
+      }
+      #waystone .sub {
+        display: block;
+        color: var(--muted-foreground);
+        font-size: 13px;
+        margin-top: 3px;
+        line-height: 1.3;
+      }
+      #waystone .links {
+        width: 100%;
+        height: 32px;
+        display: block;
+        overflow: visible;
+        color: var(--line);
+      }
+      #waystone .links [data-active] {
+        color: var(--primary);
+        stroke-width: 2;
+      }
+      #waystone .part.onpath .ref {
+        color: var(--primary);
+        font-weight: 650;
+      }
+      #waystone .inspector {
+        background: var(--card);
+        padding: 18px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        overflow-wrap: anywhere;
+      }
+      #waystone .inspector h2 {
+        font-size: 20px;
+        font-weight: 600;
+        letter-spacing: -0.025em;
+        margin: 9px 0 7px;
+        line-height: 1.25;
+      }
+      #waystone .refhead {
+        color: var(--muted-foreground);
+        font: 12px var(--font-mono);
+      }
+      #waystone .source {
+        font: 12px/1.5 var(--font-mono);
+        overflow-wrap: anywhere;
+        display: block;
+        margin-top: 12px;
+      }
+      #waystone .routes {
+        border-top: 1px solid var(--border);
+        margin-top: 15px;
+        padding-top: 12px;
+        display: grid;
+        gap: 9px;
+      }
+      #waystone .routes div {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      #waystone .routes span {
+        font-size: 13px;
+        color: var(--muted-foreground);
+      }
+      #waystone .routes button {
+        padding: 3px 6px;
+        font-size: 13px;
+      }
+      #waystone .review {
+        border-top: 1px solid var(--border);
+        padding-top: 15px;
+        display: grid;
+        gap: 6px;
+      }
+      #waystone details {
+        margin-top: 15px;
+        color: var(--muted-foreground);
+      }
+      #waystone summary {
+        width: fit-content;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      #waystone textarea {
+        margin: 10px 0 4px;
+        width: 100%;
+        min-height: 85px;
+        resize: vertical;
+        color: var(--foreground);
+        font-size: 16px;
+      }
+      #waystone .all,
+      #waystone .printhead {
+        display: none;
+      }
+      #waystone .page:not(.active) {
+        display: none;
+      }
+      #waystone .notehelp {
+        font-size: 13px;
+      }
+      #waystone .callout {
+        color: var(--muted-foreground);
+        font-size: 13px;
+        margin: 20px 9px 0;
+        max-width: 26ch;
+      }
+      #waystone .comparison {
+        padding-top: 15px;
+      }
+      #waystone .comparison table {
+        border-collapse: collapse;
+        width: 100%;
+        table-layout: fixed;
+        font-size: 14px;
+        margin: 14px 0;
+      }
+      #waystone .comparison :is(th, td) {
+        padding: 10px 8px;
+        text-align: left;
+        vertical-align: top;
+        overflow-wrap: anywhere;
+        border-bottom: 1px solid var(--border);
+      }
+      #waystone .comparison th {
+        font-weight: 550;
+      }
+      #waystone .comparison thead {
+        background: var(--muted);
+      }
+      #waystone .comparison td[data-impact="yes"] {
+        background: color-mix(in srgb, var(--chart-1) 7%, var(--background));
+      }
+      #waystone .comparison button {
+        display: block;
+        padding: 2px 0;
+        border: none;
+        background: none;
+        color: var(--primary);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+        font: 13px var(--font-mono);
+      }
+      #waystone .compareToggle {
+        justify-self: start;
+        margin-top: 7px;
+      }
+      #waystone .comparison .printonly {
+        display: none;
+      }
+      #waystone .comparison:not(.shown) {
+        display: none;
+      }
+      @media (max-width: 1150px) {
+        #waystone .stage {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 15px;
+        }
+        #waystone .inspector .routes {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 16px;
+        }
+      }
+      @media (max-width: 910px) {
+        #waystone .chapters,
+        #waystone .position {
+          display: none;
+        }
+        #waystone .stepper select {
+          display: block;
+        }
+        #waystone .grid {
+          grid-template-columns: minmax(0, 1fr);
+          padding: 18px 0 25px;
+        }
+        #waystone .stepper select {
+          font-size: 16px;
+        }
+      }
+      @media (max-width: 560px) {
+        #waystone .comparison thead {
+          display: none;
+        }
+        #waystone .comparison :is(table, tbody, tr, th, td) {
+          display: block;
+        }
+        #waystone .comparison th {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 5px 0;
+        }
+        #waystone .comparison button {
+          min-height: 44px;
+          min-width: 44px;
+        }
+        #waystone .comparison td {
+          display: grid;
+          grid-template-columns: 34% minmax(0, 1fr);
+          gap: 6px;
+        }
+        #waystone .comparison td::before {
+          content: attr(data-path);
+          color: var(--muted-foreground);
+        }
+        #waystone .mast {
+          padding: 10px 0;
+          font-size: 13px;
+        }
+        #waystone .brand {
+          font-size: 17px;
+        }
+        #waystone .version {
+          margin-left: 4px;
+          font-size: 11px;
+        }
+        #waystone .actions {
+          gap: 6px;
+        }
+        #waystone :is(.actions, .stepper) button {
+          min-height: 44px;
+          padding: 6px 9px;
+        }
+        #waystone .stepper {
+          gap: 5px;
+          flex-wrap: wrap;
+        }
+        #waystone .stepper select {
+          padding: 6px;
+          min-height: 44px;
+        }
+        #waystone .intro {
+          font-size: 14px;
+        }
+        #waystone .level .part {
+          margin: 0 1px;
+        }
+        #waystone .drawing {
+          height: 34px;
+          max-width: 62%;
+        }
+        #waystone .part {
+          padding: 5px 2px;
+          font-size: 13px;
+        }
+        #waystone .part .ref {
+          left: 4px;
+          top: 3px;
+        }
+        #waystone .sub {
+          display: none;
+        }
+        #waystone .links {
+          height: 25px;
+        }
+        #waystone .inspector {
+          padding: 13px;
+        }
+        #waystone .stage {
+          margin: 15px 0;
+        }
+        #waystone .routes button {
+          min-height: 44px;
+        }
+        #waystone .caption {
+          font-size: 12px;
+        }
+      }
+      @media (max-width: 400px) {
+        #waystone .stepper select {
+          flex-basis: 100%;
+        }
+        #waystone .stepper button {
+          flex: 1;
+        }
+        #waystone .name {
+          font-size: 12px;
+        }
+      }
+      @page {
+        size: 900px 1280px;
+        margin: 0;
+      }
+      @media print {
+        :root {
+          color-scheme: light;
+        }
+        #waystone {
+          padding: 0;
+          font-size: 14px;
+          print-color-adjust: exact;
+        }
+        #waystone .grid {
+          display: block;
+          padding: 0;
+        }
+        #waystone :is(.mast, .chapters, .stepper, .inspector, details, .caption, .eyebrow.topic) {
+          display: none;
+        }
+        #waystone .page,
+        #waystone .page:not(.active) {
+          display: block;
+          padding: 30px 40px;
+          break-after: page;
+        }
+        #waystone .comparison,
+        #waystone .comparison:not(.shown) {
+          display: block;
+          padding: 30px 40px;
+        }
+        #waystone .compareToggle {
+          display: none;
+        }
+        #waystone .comparison .printonly {
+          display: block;
+        }
+        #waystone .comparison :is(th, td) {
+          padding: 14px 9px;
+        }
+        #waystone .comparison button {
+          text-decoration: none;
+        }
+        #waystone .printhead {
+          display: flex;
+          justify-content: space-between;
+          padding-bottom: 10px;
+          border-bottom: 1px solid var(--border);
+          margin-bottom: 12px;
+        }
+        #waystone h1 {
+          font-size: 28px;
+        }
+        #waystone .intro {
+          font-size: 15px;
+        }
+        #waystone .stage {
+          display: block;
+          margin: 12px 0;
+        }
+        #waystone .level {
+          gap: 0;
+        }
+        #waystone .part,
+        #waystone .part[aria-pressed="true"] {
+          background: var(--muted);
+          border: 0;
+          border-radius: 7px;
+          padding: 6px 14px;
+        }
+        #waystone .drawing {
+          height: 30px;
+          margin-bottom: 2px;
+        }
+        #waystone .links {
+          height: 24px;
+        }
+        #waystone .links [data-active] {
+          color: inherit;
+          stroke-width: 1.4;
+        }
+        #waystone .sub {
+          font-size: 12px;
+          display: block;
+        }
+        #waystone .part .ref {
+          color: var(--foreground);
+          font-weight: 600;
+          font-size: 13px;
+        }
+        #waystone .all {
+          display: block;
+        }
+        #waystone .entry {
+          border-top: 1px solid var(--border);
+          padding: 5px 0;
+          line-height: 1.29;
+          font-size: 13px;
+          break-inside: avoid;
+        }
+        #waystone .source {
+          margin: 1px 0 0;
+          font-size: 11.5px;
+          color: var(--muted-foreground);
+        }
+        #waystone .review {
+          margin-top: 6px;
+          padding-top: 10px;
+          gap: 3px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main id="waystone">
+      <header class="mast">
+        <div><span class="brand">Waystone</span><span class="version">Architecture · a2396e6</span></div>
+        <div class="actions">
+          <button id="export" disabled>Export notes</button><button id="print">Print walkthrough</button>
+        </div>
+      </header>
+      <div class="grid">
+        <nav class="chapters" aria-label="All chapters"></nav>
+        <section aria-label="Architecture walkthrough">
+          <nav class="stepper" aria-label="Walkthrough navigation">
+            <span class="position"></span>
+            <select aria-label="Chapter"></select>
+            <button id="prev">Previous</button><button id="next" class="forward">Next</button>
+          </nav>
+          <div class="pages"></div>
+          <section id="comparison" class="comparison" aria-label="Where one listen appears">
+            <div class="printhead">
+              <span>Waystone · a2396e6</span><span>Reference / Consumer coverage</span>
+            </div>
+            <h2>Where would one listen appear?</h2>
+            <p class="intro">
+              Trace a single accepted listen after successful delivery. Assume the flags bridge is connected,
+              the listener group publishes both outputs, and the listen qualifies for the snapshot. Each
+              column starts independently.
+            </p>
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Consumer</th>
+                  <th scope="col">Direct event</th>
+                  <th scope="col">Flags capture</th>
+                  <th scope="col">Legacy feeds</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+            <p class="intro">
+              A loose Parquet object in an existing R2 bucket enters none of these paths automatically. The
+              pilot fixtures also bypass the listener index. See steps 06B and 03D.
+            </p>
+            <p class="printonly">
+              The reference beside each consumer points to a step on the corresponding chapter page.
+            </p>
+          </section>
+        </section>
+      </div>
+      <noscript
+        >JavaScript renders the diagrams. Use the printed walkthrough if scripts are disabled.</noscript
+      >
+    </main>
+    <script>
+      (() => {
+        "use strict";
+        // A row names its parents by the letters of the preceding row. Letters are assigned in reading order.
+        const chapters = [
+          {
+            group: "The system",
+            label: "Three paths",
+            title: "Where does a listen go?",
+            focus: "F",
+            intro:
+              "An application can send a listen directly to ingestion or through feature measurement. An optional importer combines four legacy feeds. Neither event endpoint invokes that importer.",
+            review:
+              "Which decisions require a listen immediately, and which reports can wait for a committed Parquet file?",
+            rows: [
+              [
+                [
+                  "",
+                  "sheet",
+                  "Direct event",
+                  "POST /batch",
+                  "A producer sends an event with a project key, source and UUID. Choose one route per occurrence. Sending it again through measurement can yield another event if the keys differ.",
+                  "i/handler.ts:287",
+                ],
+                [
+                  "",
+                  "sheet",
+                  "Measured event",
+                  "Flags capture API",
+                  "The app reports a product event or rendered exposure to the flags Worker. Of these three routes, only this one can update experiments at capture time.",
+                  "w/capture.ts:122",
+                ],
+                [
+                  "",
+                  "sheet",
+                  "Legacy feeds",
+                  "Optional configuration",
+                  "This example names listens, history, observations and content. It reconstructs a split upstream system. The default pilot has no managed listener job.",
+                  "f/examples/listener-lake.json:5",
+                ],
+              ],
+              [
+                [
+                  "A",
+                  "db",
+                  "Journal",
+                  "One object per project",
+                  "Ingestion records deduplication, identity changes and pending deliveries in a SQLite Durable Object. Direct events skip the flags database and its Studio queue.",
+                  "i/journal.ts:123",
+                ],
+                [
+                  "B",
+                  "db",
+                  "Flags database",
+                  "D1 receipts and facts",
+                  "D1 keeps operational results and queues work. The event export goes through the same ingestion journal as a direct event. Facts have their own stream. A separate copy feeds Studio.",
+                  "w/export.ts:61",
+                ],
+                [
+                  "C",
+                  "db",
+                  "Listener index",
+                  "One object per environment",
+                  "When configured, a Warehouse job feeds a separate SQLite Durable Object. It retains source records and reconciles them before publishing the derived tables. This is the single-object capacity concern. Its limit under your workload is unmeasured.",
+                  "w/listenerRun.ts:118",
+                ],
+              ],
+              [
+                [
+                  "DE",
+                  "lake",
+                  "Event history",
+                  "Via journal · R2 Iceberg",
+                  "Measured events go through the project journal after D1 export. Both routes reach waymark.events. Identity links and experiment facts commit independently. The files are Parquet. Queries reach them through Basin.",
+                  "infra/ingestion.ts:17",
+                ],
+                [
+                  "E",
+                  "db",
+                  "Studio projection",
+                  "Recent SQLite rows",
+                  "The environment’s Warehouse object drains a second queue. Visual insights use these rows. Direct ingestion needs a separately configured import to reach this copy.",
+                  "w/studio.ts:71",
+                ],
+                [
+                  "F",
+                  "lake",
+                  "Listener reports",
+                  "R2 · waymark.datasets",
+                  "The Warehouse sends source pages and derived rows to the datasets stream. Reports query published generations in the lake. They do not query the listener object directly.",
+                  "w/listenerRun.ts:375",
+                ],
+              ],
+            ],
+          },
+          {
+            label: "Deployment",
+            title: "What Alchemy creates",
+            focus: "E",
+            intro:
+              "The pnpm workspace contains four apps. The flags Worker serves the console, ingestion runs in a second Worker, and MCP runs as a separate local process. The wiring below shows the two Worker deployments.",
+            review:
+              "Which resources should exist for an installation that already owns a consolidated Parquet archive?",
+            rows: [
+              [
+                [
+                  "",
+                  "sheet",
+                  "pnpm dev",
+                  "One local Alchemy stack",
+                  "The dev stack binds the same Worker definitions to local services. The pilot uses generated local keys and blank external sources, delivery and webhook settings. Alchemy starts the seed command.",
+                  "f/alchemy.dev.ts:22",
+                ],
+                [
+                  "",
+                  "sheet",
+                  "Cloud deployment",
+                  "Two Alchemy entry points",
+                  "Ingestion provisions a catalog and streams. The application can connect through an authenticated HTTP bridge. A matching environment and project name route measured events.",
+                  "f/alchemy.run.ts:15",
+                ],
+              ],
+              [
+                [
+                  "AB",
+                  "worker",
+                  "Shared Worker definitions",
+                  "Different service bindings",
+                  "The local stack binds Workers to each other and to the local SQL service. Cloud deployments connect the two Workers over HTTP and use Basin streams. A deployment pair covers one tenant. Each environment maps to its own project.",
+                  "d/deploy.md:7",
+                ],
+              ],
+              [
+                [
+                  "C",
+                  "worker",
+                  "Ingestion Worker",
+                  "Collector and internal routes",
+                  "Locally this is the Worker on port 1338. In the cloud it receives project settings, the Journal binding and three stream bindings. Its direct batch route can run independently of flags.",
+                  "infra/ingestion.ts:87",
+                ],
+                [
+                  "C",
+                  "worker",
+                  "Flags Worker",
+                  "Console, APIs and cron",
+                  "Port 1337 serves the Effect UI build locally. The application declares D1, the Warehouse binding and a minute schedule. Server and browser SDKs call its APIs. MCP uses the same APIs.",
+                  "f/infra-app.ts:20",
+                ],
+              ],
+              [
+                [
+                  "D",
+                  "db",
+                  "Journal",
+                  "Project scope",
+                  "The project selects a journal. Its durable outbox feeds event and identity streams. The internal facts route bypasses that journal.",
+                  "i/handler.ts:229",
+                ],
+                [
+                  "E",
+                  "db",
+                  "D1 + Warehouse",
+                  "Application and environment",
+                  "D1 stores releases, approvals and measurements. A Warehouse Durable Object per environment owns the Studio catalog, SQLite data, refresh state and dataset publication pointers.",
+                  "w/studio.ts:27",
+                ],
+                [
+                  "E",
+                  "gate",
+                  "Dataset bindings",
+                  "Optional in the cloud",
+                  "WAYSTONE_LAKE_BUCKET provisions the dataset stream, R2 landing bucket binding and ListenerIndex binding. WAYSTONE_LAKE can configure reads without provisioning that pipeline. A binding alone starts no listener sync.",
+                  "f/infra-lake.ts:16",
+                ],
+              ],
+            ],
+          },
+          {
+            label: "The pilot",
+            title: "What the demo actually exercises",
+            focus: "D",
+            intro:
+              "The pilot draws a convincing listening dashboard from fixtures. Its Iceberg example runs a separate query. A working demo therefore says little about importing the existing archive or keeping up with a production listener feed.",
+            review:
+              "What real input and expected counts would establish that Series Analytics can switch providers?",
+            rows: [
+              [
+                [
+                  "",
+                  "worker",
+                  "Alchemy seed",
+                  "Fresh pilot",
+                  "The seed uses SDK and Worker calls to install examples. The pilot has dataset bindings but empty managed datasets and reports. It never enables the four-feed listener group.",
+                  "f/alchemy.dev.ts:78",
+                ],
+              ],
+              [
+                [
+                  "A",
+                  "sheet",
+                  "Synthetic rows",
+                  "Four listening tables",
+                  "The example imports listener_warehouse, listener_mixpanel, listener_observations and listener_content. These rows already match the shapes expected by the example SQL.",
+                  "f/examples/studio.ts:527",
+                ],
+                [
+                  "A",
+                  "sheet",
+                  "Pilot events",
+                  "SDK and capture API",
+                  "The seed also exercises flags, rendered exposures, outcomes and event export. The Year in Review recap example shows eight opens, six starts and four finishes.",
+                  "f/scripts/seed.ts:123",
+                ],
+              ],
+              [
+                [
+                  "B",
+                  "db",
+                  "SQLite models",
+                  "Refresh every 15 minutes",
+                  "Studio materializes listener_blended and listener_snapshot inside the Warehouse. This code path can work even if the optional listener index has never received a single row.",
+                  "d/examples.md:7",
+                ],
+                [
+                  "C",
+                  "lake",
+                  "Local Iceberg",
+                  "PyIceberg and DataFusion",
+                  "A custom Alchemy provider launches the local service. Worker bindings send rows and query local files. The default simulated commit delay is one second. This does not measure cloud commit latency.",
+                  "f/infra-local-basin.ts:27",
+                ],
+              ],
+              [
+                [
+                  "D",
+                  "screen",
+                  "Series Analytics",
+                  "Monthly, weekly and daily",
+                  "The listening tiles query the SQLite snapshot. They count distinct listeners over each whole bucket. The resource-click tile uses recent events separately.",
+                  "d/examples.md:13",
+                ],
+                [
+                  "E",
+                  "screen",
+                  "Event counts",
+                  "Explicit Iceberg query",
+                  "Run the saved Event counts · Iceberg query after export and commit. This demonstrates lake event reads. It does not test a Parquet archive import or the managed listener model.",
+                  "f/scripts/seed.ts:134",
+                ],
+              ],
+            ],
+          },
+          {
+            group: "Listening data",
+            label: "Legacy imports",
+            title: "Why the listener index exists",
+            focus: "F",
+            intro:
+              "The optional listener model assumes that the split across providers will continue. It resolves competing records before writing reports. This is the assumption that conflicts with a single Parquet feed going forward.",
+            review:
+              "Which of these rules are needed only once to reconcile history? Which still describe a listen after consolidation?",
+            rows: [
+              [
+                [
+                  "",
+                  "sheet",
+                  "SQL Server",
+                  "Base listens",
+                  "The example uses an HTTPS cursor export with the sql-server-listens profile. It expects an upstream service to provide pages. The Worker does not open a SQL Server connection.",
+                  "f/examples/listener-lake.json:5",
+                ],
+                [
+                  "",
+                  "sheet",
+                  "Mixpanel",
+                  "Historical listens",
+                  "A second cursor endpoint supplies history. Its listen identifiers occupy their own namespace, so overlap with the other two feeds can survive reconciliation.",
+                  "w/listenerIncremental.ts:145",
+                ],
+                [
+                  "",
+                  "sheet",
+                  "R2 feed",
+                  "Observations and progress",
+                  "The r2-observations profile describes fields. The example still uses an HTTPS JSON endpoint, even though its name contains R2.",
+                  "f/examples/listener-lake.json:18",
+                ],
+                [
+                  "",
+                  "sheet",
+                  "Sanity",
+                  "Content metadata",
+                  "A fourth cursor export supplies episode titles and series membership. A content edit can affect many listening groups. The index processes these updates in batches with a saved cursor.",
+                  "w/listenerIncremental.ts:298",
+                ],
+              ],
+              [
+                [
+                  "ABCD",
+                  "worker",
+                  "Warehouse coordinator",
+                  "Three listen feeds + one content feed",
+                  "Configuring even one listener output requires exactly four distinct source profiles on one cadence. Syncing any member runs the group. The example requests a refresh every 15 minutes.",
+                  "w/listenerRun.ts:62",
+                ],
+              ],
+              [
+                [
+                  "E",
+                  "db",
+                  "ListenerIndex",
+                  "One SQLite Durable Object per environment",
+                  "The object stores source fields, user IDs, active groups, cursors and pending updates. Each command is transactional. A missing or mismatched index session requires a full backfill.",
+                  "w/listenerIndex.ts:43",
+                ],
+              ],
+              [
+                [
+                  "F",
+                  "sheet",
+                  "Blended listens",
+                  "Resolve one ID at a time",
+                  "Example for listen L7. SQL says 90% complete. An older R2 observation says 60% and a newer one omits progress. The result is 60%. Each field takes its latest non-null R2 value. SQL is used only when no R2 row exists.",
+                  "w/listenerIncremental.ts:145",
+                ],
+                [
+                  "F",
+                  "sheet",
+                  "Listener snapshot",
+                  "User × episode × UTC day",
+                  "Keep the highest progress and earliest occurrence in each group. Join title and series, then convert that earliest time to a Chicago reporting date. Distinct people must be counted again for each reporting window.",
+                  "w/listenerIncremental.ts:337",
+                ],
+              ],
+            ],
+          },
+          {
+            label: "Index and publication",
+            title: "When can a report see a change?",
+            focus: "E",
+            intro:
+              "The listener job crosses three storage boundaries. A source page can already be in the index while its lake rows are still invisible. Readers stay on the last published set until verification succeeds.",
+            review:
+              "Does a consolidated source already supply the ordering, corrections and completeness information this job recreates?",
+            rows: [
+              [
+                [
+                  "",
+                  "queue",
+                  "Stage a page",
+                  "Warehouse saves pending work",
+                  "The coordinator records the page before side effects. A run advances up to 16 transitions per step. A one-second alarm continues staging. Scheduled passes handle verification and retries.",
+                  "w/listenerRun.ts:233",
+                ],
+              ],
+              [
+                [
+                  "A",
+                  "db",
+                  "Update the index",
+                  "Insert, correct or delete",
+                  "For a nonempty source page the Worker first applies changes to ListenerIndex. Refresh removes active entries older than UTC midnight 32 days ago. Base records can remain until deletion, a replacement sweep or reset.",
+                  "w/listenerIncremental.ts:284",
+                ],
+              ],
+              [
+                [
+                  "B",
+                  "queue",
+                  "Send source rows",
+                  "Then checkpoint the cursor",
+                  "The same staged page goes to DATASETS. Only after sending does the coordinator advance its cursor. A retry can resend a page. The stream and object do not share a transaction.",
+                  "w/listenerRun.ts:248",
+                ],
+                [
+                  "B",
+                  "queue",
+                  "Send derived rows",
+                  "After all inputs finish",
+                  "The job finishes each source, refreshes groups and reads each requested output. Sixteen logical buckets limit rewrites to at most one bucket per output per run. All keys still live in the same index.",
+                  "w/listenerRun.ts:185",
+                ],
+              ],
+              [
+                [
+                  "CD",
+                  "gate",
+                  "Verify in Basin",
+                  "Count distinct row ordinals",
+                  "The Worker checks each nonempty generation against its expected row count in waymark.datasets. A short count leaves the run verifying. This checks delivery completeness. Business rules need separate validation.",
+                  "w/listenerRun.ts:375",
+                ],
+              ],
+              [
+                [
+                  "E",
+                  "lake",
+                  "Publish together",
+                  "Acknowledge changes, then advance pointers",
+                  "Once the index acknowledges the output changes, the Warehouse advances the group’s generation pointers together. In flight, a prior result is marked stale. Without a first publication there is no report to serve.",
+                  "w/listenerRun.ts:285",
+                ],
+              ],
+            ],
+          },
+          {
+            label: "Parquet boundary",
+            title: "What “R2 support” means today",
+            focus: "B",
+            intro:
+              "Waystone writes Parquet through Iceberg streams. The managed R2 importer expects JSON. It cannot use a directory of existing Parquet files as a listener source. Catalog registration and schema compatibility are separate questions.",
+            review:
+              "Is the current archive already an Iceberg table with a compatible schema, or a set of Parquet objects? This walkthrough assumes neither.",
+            rows: [
+              [
+                [
+                  "",
+                  "sheet",
+                  "HTTPS pages",
+                  "Cursor and snapshot",
+                  "WAYSTONE_LAKE accepts managed cursor sources. The export returns structured JSON pages with stable keys and a snapshot. Pinned SQL transforms can produce additional datasets.",
+                  "w/lake.ts:357",
+                ],
+                [
+                  "",
+                  "sheet",
+                  "R2 landing prefix",
+                  "latest.json and JSON pages",
+                  "The landing connector reads a prefix, follows page paths and calls file.json(). It limits each object to 2 MiB. There is no Parquet decoder or automatic table registration in this path.",
+                  "w/lake.ts:346",
+                ],
+                [
+                  "",
+                  "sheet",
+                  "Catalog table",
+                  "Existing project-scoped data",
+                  "The separate WAYSTONE_SOURCES mechanism can pull from an already registered Iceberg table with project scoping. It can also read bounded HTTPS JSON or CSV exports.",
+                  "w/sources.ts:85",
+                ],
+              ],
+              [
+                [
+                  "AB",
+                  "worker",
+                  "Managed dataset sync",
+                  "Validate rows and track generations",
+                  "Both managed formats feed dataset publication. A source can run without the listener group. Generic transforms can run full SQL or eligible keyed updates over pinned inputs.",
+                  "w/lake.ts:323",
+                ],
+                [
+                  "C",
+                  "gate",
+                  "Bounded import",
+                  "10,000 rows · 3 MiB · 12 pages",
+                  "A normal Studio source pull must fit these bounds. Over-limit pulls fail. This path materializes a local copy and cannot transparently query an entire archive.",
+                  "w/sources.ts:25",
+                ],
+              ],
+              [
+                [
+                  "D",
+                  "lake",
+                  "waymark.datasets",
+                  "Iceberg on R2 · Zstd Parquet",
+                  "The physical table wraps rows in project_id, dataset, generation, row_key, payload_json, ordinal and deleted. The user fields sit inside JSON. Ingestion event tables have different typed schemas.",
+                  "f/infra-lake.ts:5",
+                ],
+                [
+                  "E",
+                  "db",
+                  "Warehouse SQLite",
+                  "Local to the object, even in production",
+                  "Ordinary pulls replace snapshots. A special lake-events source targeting events merges by source and UUID. Its default lookback is 24 hours. Neither variant replays experiments.",
+                  "w/warehouse.ts:404",
+                ],
+              ],
+            ],
+          },
+          {
+            group: "Events and decisions",
+            label: "Direct ingestion",
+            title: "Direct ingestion ends at the lake",
+            focus: "B",
+            intro:
+              "Follow a listen sent to the collector. An accepted batch is durable in the project journal. Event and identity rows become queryable later. This path never writes a flags receipt, enrolls a unit or starts a listener refresh.",
+            review:
+              "If high-volume listens enter only here, which downstream consumers lose information they need?",
+            rows: [
+              [
+                [
+                  "",
+                  "worker",
+                  "POST /batch",
+                  "Authenticate the project and validate",
+                  "The collector checks the request and dispatches the batch to that project’s journal. A suppressed identity can reject a mixed batch with HTTP 422, so other events in it may need resubmission.",
+                  "i/handler.ts:287",
+                ],
+              ],
+              [
+                [
+                  "A",
+                  "db",
+                  "Project journal",
+                  "Commit before replying",
+                  "A SQLite Durable Object checks source and UUID against today and the prior three UTC partitions. It records identity decisions, suppression checks and pending deliveries together. This is a bounded duplicate check.",
+                  "i/journal.ts:123",
+                ],
+              ],
+              [
+                [
+                  "B",
+                  "queue",
+                  "Identity changes",
+                  "Alarm sends first",
+                  "Identity claims can connect anonymous activity to a person. A disputed link is withheld. The alarm sends identities before events and clears delivered work after sending.",
+                  "i/identity.ts:124",
+                ],
+                [
+                  "B",
+                  "queue",
+                  "Event rows",
+                  "Alarm sends second",
+                  "Pending deliveries survive retries. A successful send and subsequent journal cleanup can precede query visibility. Failed cleanup can cause a repeat delivery.",
+                  "i/journal.ts:285",
+                ],
+              ],
+              [
+                [
+                  "C",
+                  "lake",
+                  "waymark.identities",
+                  "Independent commit",
+                  "Ingestion declares separate Iceberg streams writing compressed Parquet on R2. The 300-second rolling policy is configuration. It gives no end-to-end visibility guarantee.",
+                  "infra/ingestion.ts:17",
+                ],
+                [
+                  "D",
+                  "lake",
+                  "waymark.events",
+                  "Independent commit",
+                  "An event may be visible before a corresponding identity update. Only a separately configured lake-events pull can bring these direct events into Studio’s built-in recent table.",
+                  "w/warehouse.ts:404",
+                ],
+              ],
+              [
+                [
+                  "EF",
+                  "screen",
+                  "Iceberg events view",
+                  "Resolve duplicates and current identity",
+                  "The relation scopes the project first, keeps the earliest accepted event per source and UUID and applies the latest identity link. Historical person counts can change after linking. Previously assigned experiment units stay fixed.",
+                  "w/icebergRelations.ts:52",
+                ],
+              ],
+            ],
+          },
+          {
+            label: "Feature evaluation",
+            title: "Choosing a variant and seeing it are separate",
+            focus: "F",
+            intro:
+              "A release controls what the application should show. A rendered exposure records what someone actually saw. A flag lookup alone never supplies the exposure needed for experiment enrollment.",
+            review: "Where does the application know that a person actually saw the chosen treatment?",
+            rows: [
+              [
+                [
+                  "",
+                  "sheet",
+                  "Draft and policy",
+                  "Console or management API",
+                  "An actor edits a flag configuration. Environment policy and roles govern who can publish or approve a change. Personal development overrides are distinct from a published rollout.",
+                  "w/governance.ts:394",
+                ],
+              ],
+              [
+                [
+                  "A",
+                  "db",
+                  "Published release",
+                  "Versioned in D1",
+                  "Publishing validates the design and records a release version. The version allows later capture to check which configuration the client rendered.",
+                  "w/releases.ts:138",
+                ],
+              ],
+              [
+                [
+                  "B",
+                  "worker",
+                  "Server SDK",
+                  "Fetch and evaluate locally",
+                  "The server SDK refreshes a private snapshot using an ETag. Local evaluation uses the supplied context. A local decision alone creates no measurement receipt.",
+                  "server/sdk.ts:296",
+                ],
+                [
+                  "B",
+                  "worker",
+                  "Remote evaluation",
+                  "Worker selects a result",
+                  "The Worker can evaluate for a client using its supplied context and applicable membership rules. Sampled evaluation telemetry is separate from exposure capture.",
+                  "w/analytics.ts:5",
+                ],
+              ],
+              [
+                [
+                  "CD",
+                  "screen",
+                  "Application renders",
+                  "A treatment is actually visible",
+                  "The application identifies the rendered flags and sends the decision information with a unit and event. A fetch or preloaded screen can occur without a render.",
+                  "d/measurement.md:32",
+                ],
+              ],
+              [
+                [
+                  "E",
+                  "gate",
+                  "Capture verifies exposure",
+                  "Version, design, unit and time",
+                  "The Worker checks the rendered release, eligibility, variant and compatible experiment design. A recent prior release can qualify after an unrelated edit. The exposure age check is five minutes. A stored event can carry a measurement warning.",
+                  "w/capture.ts:169",
+                ],
+              ],
+            ],
+          },
+          {
+            label: "Measured capture",
+            title: "One receipt, two independent queues",
+            focus: "B",
+            intro:
+              "A successful capture means D1 accepted the write. The flags Worker schedules lake export and Studio projection independently. A single event can produce several rows, so both queues can grow at different rates.",
+            review:
+              "Which event types justify D1 writes, two queues and a 90-day local copy in addition to Parquet history?",
+            rows: [
+              [
+                [
+                  "",
+                  "worker",
+                  "Flags capture",
+                  "Validate and deduplicate",
+                  "For a given environment and source, an identical UUID and payload returns a duplicate receipt. Reusing that UUID for different data returns 409. Eligible exposures and outcomes add measurement statements.",
+                  "w/capture.ts:122",
+                ],
+              ],
+              [
+                [
+                  "A",
+                  "db",
+                  "D1 batch",
+                  "Receipt, measurements and delivery work",
+                  "An accepted product event and eligible measurements commit with export work. A database trigger also copies export payloads into studio_queue. Measurement can succeed while both delivery paths are behind.",
+                  "m/0008_studio.sql:9",
+                ],
+              ],
+              [
+                [
+                  "B",
+                  "queue",
+                  "Event exports",
+                  "Up to 3,200 rows per run",
+                  "For each connected environment, the minute job attempts up to 32 batches of 100 per lane, about 768 KiB per request. Leases last 60 seconds. A lost response can lead to redelivery.",
+                  "w/export.ts:157",
+                ],
+                [
+                  "B",
+                  "queue",
+                  "Fact exports",
+                  "Separate lane, same limit",
+                  "An exposure, activation or credited outcome creates separate fact work. Permanent failures can stop individually. Transient retries back off and stop after 12 attempts.",
+                  "w/export.ts:61",
+                ],
+                [
+                  "B",
+                  "queue",
+                  "Studio queue",
+                  "Up to 2,400 rows per run",
+                  "The environment drains up to 12 pages of 200 rows, each bounded by 1 MiB. It acknowledges exact row IDs after the Warehouse accepts them. These ceilings come from code. Actual throughput is unmeasured.",
+                  "w/studio.ts:71",
+                ],
+              ],
+              [
+                [
+                  "C",
+                  "lake",
+                  "Events + identities",
+                  "Via project journal",
+                  "The authenticated internal batch route reaches the same journal as direct ingestion. A bridge is required to export to ingestion. Disconnected buffering is limited.",
+                  "i/handler.ts:253",
+                ],
+                [
+                  "D",
+                  "lake",
+                  "Fact history",
+                  "waymark.facts",
+                  "The internal facts route sends directly to the facts stream and skips the event journal. Commit time can differ from event visibility. Consumers reconcile deliveries by fact ID and must handle conflicting payloads.",
+                  "i/handler.ts:229",
+                ],
+                [
+                  "E",
+                  "db",
+                  "Warehouse",
+                  "Recent events and facts",
+                  "This Durable Object projects both types of rows in SQLite and keeps a 90-day window. A local dashboard can update before a lake query, or the reverse.",
+                  "w/warehouse.ts:334",
+                ],
+              ],
+            ],
+          },
+          {
+            label: "Experiment credit",
+            title: "Which clock decides a conversion?",
+            focus: "D",
+            intro:
+              "Illustrative example with a 24-hour window and an activation event. A person sees a treatment at hour 0, activates at hour 20 and converts at hour 30. Assume timely delivery and no extra grace period.",
+            review:
+              "Should any lake-derived comparison be used for a rollout before it reproduces activation, lateness and the exact denominator?",
+            rows: [
+              [
+                [
+                  "",
+                  "sheet",
+                  "Hour 0 · Exposure",
+                  "Record the original assignment",
+                  "The first qualifying exposure enrolls a person or group under a design and variant. With activation configured, an exposure alone is insufficient for the mature denominator.",
+                  "w/facts.ts:94",
+                ],
+              ],
+              [
+                [
+                  "A",
+                  "gate",
+                  "Hour 20 · Activation",
+                  "First qualifying activation",
+                  "The activation arrived before the initial window closed. For this design, the outcome clock now starts at hour 20. A unit that never activates will be excluded.",
+                  "w/facts.ts:135",
+                ],
+              ],
+              [
+                [
+                  "B",
+                  "sheet",
+                  "Hour 30 · Outcome",
+                  "10 hours since activation",
+                  "The outcome occurs within the activation-based window. The Worker checks event and receipt times, including any allowed lateness. Backfilling a lake table cannot create this D1 evidence.",
+                  "w/facts.ts:144",
+                ],
+              ],
+              [
+                [
+                  "C",
+                  "db",
+                  "D1 decision report",
+                  "Eligible at hour 44",
+                  "The mature report uses the activation clock. The review trigger also checks the activated population. Decision statistics use mature units and the experiment’s measurement rules.",
+                  "w/experiments.ts:137",
+                ],
+                [
+                  "C",
+                  "lake",
+                  "Example lake SQL",
+                  "Exposure cutoff at hour 24",
+                  "The bundled experiment_outcomes.sql reconciliation example uses the exposure time for nonmanual outcomes. It can omit this conversion and include activation as a metric. It is unsafe as a substitute for the decision report.",
+                  "iSql/experiment_outcomes.sql:32",
+                ],
+              ],
+            ],
+          },
+          {
+            group: "Reading and acting",
+            label: "SQL and insights",
+            title: "Which events table did you query?",
+            focus: "E",
+            intro:
+              "Two queries that say FROM events can count different people. The definition’s engine controls where the Worker executes it. In this example a listen went through direct ingestion yesterday and has committed, with no lake-events import.",
+            review:
+              "Should a visual funnel, a SQL report and a saved audience see the same population by default?",
+            rows: [
+              [
+                [
+                  "",
+                  "screen",
+                  "SQL editor",
+                  "New SQL defaults to Iceberg",
+                  "The console creates new SQL definitions with an explicit lake engine. Saved revisions keep their chosen engine. A missing lake configuration returns an error for a lake query.",
+                  "c/studio-query.ts:49",
+                ],
+                [
+                  "",
+                  "screen",
+                  "Visual insight",
+                  "Or SQL without an engine",
+                  "The visual builder compiles structured definitions into local queries. A saved SQL definition without an engine also runs in the Warehouse’s SQLite store.",
+                  "core/studioSql.ts:151",
+                ],
+                [
+                  "",
+                  "sheet",
+                  "Named report",
+                  "engine = basin",
+                  "This is a different interface to the same lake service. It uses a configured report with validated parameters and declared managed inputs.",
+                  "w/lake.ts:677",
+                ],
+              ],
+              [
+                [
+                  "A",
+                  "worker",
+                  "Iceberg compiler",
+                  "Scoped virtual relations",
+                  "The restricted query compiler resolves event and identity streams, facts or managed datasets. Project filtering and deduplication occur before the user’s aggregation.",
+                  "w/icebergRelations.ts:70",
+                ],
+                [
+                  "B",
+                  "db",
+                  "Warehouse SQLite",
+                  "90-day projection",
+                  "The Worker runs local SQL over projected events, facts, imported snapshots and materialized models. The word local describes the store inside the Durable Object, including in the cloud.",
+                  "w/warehouse.ts:575",
+                ],
+                [
+                  "C",
+                  "worker",
+                  "Approved SQL",
+                  "Match a configured report",
+                  "The saved query must match the approved report and its inputs. A report over a managed listener dataset reads published generations, independent of the event streams.",
+                  "w/lake.ts:698",
+                ],
+              ],
+              [
+                [
+                  "D",
+                  "lake",
+                  "Listen visible",
+                  "Freshness unknown",
+                  "Assume a fresh query, matching project and no duplicate. A stream query returns dataAt = 0 because ingestion streams have no shared verified cutoff. Successful execution cannot establish completeness.",
+                  "w/lake.ts:754",
+                ],
+                [
+                  "E",
+                  "screen",
+                  "Listen absent",
+                  "No automatic projection",
+                  "The direct event skipped D1. A recent lake-events import explicitly targeting events can merge it later, subject to pull limits. A forced query refresh alone cannot import it.",
+                  "w/warehouse.ts:404",
+                ],
+                [
+                  "F",
+                  "screen",
+                  "Depends on inputs",
+                  "Published datasets only",
+                  "A managed report uses pinned published generations. Its freshness reflects the oldest input. An independent four-feed job will never discover the example direct event by itself.",
+                  "w/lake.ts:740",
+                ],
+              ],
+            ],
+          },
+          {
+            label: "Dashboard consumers",
+            title: "A saved version can return new numbers",
+            focus: "F",
+            intro:
+              "A dashboard pins query definitions. Its tiles can read different stores, use different caches and see different points in time. A query that looks healthy in Studio can still fail the application’s freshness check.",
+            review:
+              "What evidence of completeness should the application require before it serves a new listener count?",
+            rows: [
+              [
+                [
+                  "",
+                  "sheet",
+                  "Saved revisions",
+                  "SQL, parameters, engine and cache lifetime",
+                  "Studio versions query definitions and tracks their dependencies. Changing the current definition does not silently move a tile that references an older version. Underlying rows continue to change.",
+                  "w/warehouse.ts:686",
+                ],
+              ],
+              [
+                [
+                  "A",
+                  "worker",
+                  "Tile execution",
+                  "Bind dashboard filters",
+                  "Studio supplies the configured variables for each query revision. An experiment widget can also count projected facts. The experiment API remains the source of decision statistics.",
+                  "w/warehouse.ts:708",
+                ],
+                [
+                  "A",
+                  "worker",
+                  "Query endpoint",
+                  "One key per revision",
+                  "The server selects the credential and variables. A key holder can supply valid parameters, so application authorization must constrain which series and pathname a caller may use.",
+                  "d/examples.md:22",
+                ],
+              ],
+              [
+                [
+                  "B",
+                  "screen",
+                  "Dashboard",
+                  "Different data clocks",
+                  "Tiles can combine lake results and Warehouse projections. The pilot’s monthly listener count covers 31 Chicago dates, its weeks begin Sunday, and its daily view includes eight dates with zero fill.",
+                  "d/examples.md:11",
+                ],
+                [
+                  "B",
+                  "queue",
+                  "Scheduled delivery",
+                  "Check stale and partial inputs",
+                  "Scheduled reports and alerts evaluate eligible tiles against their requirements. Stale or incomplete inputs can block delivery even when an interactive chart has a prior result.",
+                  "w/dashboardDelivery.ts:244",
+                ],
+                [
+                  "C",
+                  "gate",
+                  "Series Analytics",
+                  "Positive dataAt required",
+                  "The adapter rejects unknown, stale, future or truncated results. Listener data must be at most 20 minutes old and clicks at most 30. Pointing this adapter at raw event SQL would currently fail the dataAt check.",
+                  "server/series-analytics.ts:40",
+                ],
+              ],
+            ],
+          },
+          {
+            label: "Metrics and targeting",
+            title: "How analytics changes a flag",
+            focus: "D",
+            intro:
+              "A query can supply a fixed list of people. Rolling membership follows a different update path. Sending a Parquet row to the lake alone never updates a live targeting rule.",
+            review:
+              "Which uses need automatic membership updates, and which should remain explicit snapshots?",
+            rows: [
+              [
+                [
+                  "",
+                  "sheet",
+                  "Versioned metric",
+                  "Count and member definitions",
+                  "Studio generates count and member queries for shared metrics. People-event rules use local event history. Only compatible event rules with a matching window can be pinned to an experiment.",
+                  "w/metrics.ts:32",
+                ],
+                [
+                  "",
+                  "screen",
+                  "Saved query",
+                  "Return user_id",
+                  "A custom membership query can explore a broader population. Its engine and input freshness still matter. A SQL membership result alone does not define a per-exposure outcome.",
+                  "w/warehouse.ts:644",
+                ],
+                [
+                  "",
+                  "worker",
+                  "Trusted capture",
+                  "Server event and attributes",
+                  "Eligible events and attributes from trusted server capture feed rolling membership. Public collector ingestion does not perform this projection.",
+                  "w/audienceProjection.ts:174",
+                ],
+              ],
+              [
+                [
+                  "AB",
+                  "gate",
+                  "Freeze a result",
+                  "At most 1,000 rows",
+                  "Studio requests a fresh execution and rejects stale, truncated or malformed results. The gate checks the stale flag, so an unknown stream cutoff can still be recorded. The resulting list is a static audience version.",
+                  "w/studio.ts:316",
+                ],
+                [
+                  "C",
+                  "db",
+                  "Rolling projection",
+                  "Membership and expiration",
+                  "The Worker updates eligibility and expiration for the configured rules. Replaying historical Parquet through a read-only query does not trigger those writes.",
+                  "w/audienceProjection.ts:174",
+                ],
+              ],
+              [
+                [
+                  "DE",
+                  "db",
+                  "D1 membership",
+                  "Used during targeting",
+                  "A release can reference audience membership. A frozen version stays fixed until it is replaced. Rolling membership changes with qualifying traffic and expiry. The evaluation path does not issue an analytical SQL query per request.",
+                  "w/audienceProjection.ts:260",
+                ],
+              ],
+            ],
+          },
+          {
+            label: "Console and MCP",
+            title: "Who can read or change a report?",
+            focus: "G",
+            intro:
+              "The Effect UI console and local MCP process call the flags Worker. MCP restricts what it exposes to the assistant. A two-person review applies to proposals. Direct console operations follow their own role checks.",
+            review: "Which changes need independent approval regardless of the client that submits them?",
+            rows: [
+              [
+                [
+                  "",
+                  "screen",
+                  "MCP client",
+                  "Local standard input and output",
+                  "The adapter uses a dedicated team credential in one environment. It can target a local or deployed Worker. A deployment owner token, SDK key or query key cannot stand in for that credential.",
+                  "mcp/index.mjs:29",
+                ],
+                [
+                  "",
+                  "screen",
+                  "Effect UI console",
+                  "Authenticated Studio user",
+                  "The flags Worker serves the console. Studio users can read and edit according to role and object access, review proposals, and perform other authorized operations directly.",
+                  "f/infra-app.ts:26",
+                ],
+              ],
+              [
+                [
+                  "A",
+                  "gate",
+                  "Read policy",
+                  "Approved outputs",
+                  "Reads use the team member’s permissions plus an adapter policy. Returning saved query rows requires allowed revisions and columns. Transport clipping and query truncation are different conditions.",
+                  "mcp/studio.mjs:415",
+                ],
+                [
+                  "A",
+                  "sheet",
+                  "Opt-in proposal",
+                  "Local SQL, insight or dashboard",
+                  "With write tools enabled, an administrator can stage a limited Studio change. It includes expected revision and dependencies. The adapter cannot grant access, approve itself or change flags.",
+                  "w/warehouse.ts:823",
+                ],
+                [
+                  "B",
+                  "worker",
+                  "Review in Studio",
+                  "Open the proposed change",
+                  "Studio lets a reviewer inspect the change. Direct writes use separate checks. For example, link creation changes Warehouse state before the D1 audit write. A failure between those two steps can leave the audit incomplete.",
+                  "w/studio.ts:348",
+                ],
+              ],
+              [
+                [
+                  "C",
+                  "screen",
+                  "Approved results",
+                  "Role and policy filtered",
+                  "The adapter returns permitted data and execution metadata. Its output limits constrain the response. They do not cap how much data an upstream SQL query scans.",
+                  "d/mcp.md:46",
+                ],
+                [
+                  "DE",
+                  "gate",
+                  "Independent review",
+                  "Different administrator",
+                  "A reviewer opens the proposal in Studio and checks the digest. Approval leaves it unpublished. The original proposer must apply before expiration. Rejection ends the proposal.",
+                  "w/studioReviews.ts:106",
+                ],
+              ],
+              [
+                [
+                  "G",
+                  "db",
+                  "Apply the approved revision",
+                  "Recheck dependencies and store receipt",
+                  "The Worker rechecks the author, digest, approval and dependencies. A changed dependency requires another proposal. A retry with the original idempotency key returns the receipt.",
+                  "w/studioReviews.ts:116",
+                ],
+              ],
+            ],
+          },
+          {
+            group: "Review boundaries",
+            label: "Retention and cleanup",
+            title: "Which copies survive cleanup?",
+            focus: "G",
+            intro:
+              "Withdrawing consent changes future collection. Operational erasure also removes selected active records. Historical Iceberg deletion was deferred from the MVP. The arrows distinguish cleanup scope from retained history.",
+            review:
+              "Which identifiers are acceptable in operational state once listening history lives in Parquet?",
+            rows: [
+              [
+                [
+                  "",
+                  "gate",
+                  "Verified account",
+                  "Consent or operational erasure",
+                  "The application verifies the account, stops its own collection and supplies the canonical ID. Retired IDs stay suppressed. Withdrawal alone leaves previously accepted records in place.",
+                  "d/privacy.md:20",
+                ],
+              ],
+              [
+                [
+                  "A",
+                  "db",
+                  "Flags database",
+                  "Retire the operational subject",
+                  "Cleanup removes matching receipts, samples, queued work, person-level enrollment and audience records. Suppression digests persist to prevent replay. Aggregate group results can remain.",
+                  "d/privacy.md:36",
+                ],
+                [
+                  "A",
+                  "db",
+                  "Collector journal",
+                  "Paired deployments",
+                  "A separate erasure credential coordinates cleanup of linked identities and undelivered rows. A failed remote step requires retry. A local D1 change can already have committed.",
+                  "d/privacy.md:30",
+                ],
+                [
+                  "A",
+                  "gate",
+                  "Outside cleanup",
+                  "History and independent imports",
+                  "Committed Iceberg rows, older snapshots, external files, independent exports and backups can still contain the account. A historical report can still include a retired person.",
+                  "d/privacy.md:28",
+                ],
+              ],
+              [
+                [
+                  "B",
+                  "db",
+                  "Warehouse SQLite",
+                  "Local cleanup",
+                  "Studio removes matching built-in events and facts, cleans relevant local lake snapshots, invalidates affected materializations and clears local query caches. Custom columns can still carry identifiers.",
+                  "w/warehousePrivacy.ts:63",
+                ],
+                [
+                  "B",
+                  "queue",
+                  "Disconnected buffer",
+                  "64 MiB and 72 hours",
+                  "For new writes without a bridge, the two export lanes share one rolling allowance. Age cleanup is scheduled. Connected writes, already leased retries and legacy rows have separate durability rules. Evicted rows cannot be replayed.",
+                  "d/deploy.md:71",
+                ],
+                [
+                  "D",
+                  "db",
+                  "Listener index",
+                  "Separate retention concern",
+                  "When the optional job runs, the index can hold user IDs in source rows beyond the active 32-day window. The Warehouse cleanup code does not establish erasure of this separate object. Verify it independently.",
+                  "w/listenerIncremental.ts:103",
+                ],
+              ],
+            ],
+          },
+          {
+            label: "Evidence and gaps",
+            title: "What the current tests establish",
+            focus: "F",
+            intro:
+              "The repository describes tests on synthetic data. Real-world capacity and cost remain unverified. The current acceptance document still assumes four ongoing feeds. Your stated migration goal is a single consolidated Parquet history.",
+            review:
+              "For each current copy, which application decision depends on it, how fresh must it be, and can the consolidated history answer it?",
+            rows: [
+              [
+                [
+                  "",
+                  "sheet",
+                  "Local fixture",
+                  "Synthetic Series Analytics",
+                  "The seeded reports assert defined counts for populated and empty series. They exercise SQL semantics and the adapter shape over a small, known population.",
+                  "d/examples.md:7",
+                ],
+                [
+                  "",
+                  "sheet",
+                  "Incremental tests",
+                  "Simulated listener changes",
+                  "The migration notes describe 144 comparisons with full SQL across twelve ticks. These check record selection and reporting logic under fixtures, including updates.",
+                  "d/acceptance.md:17",
+                ],
+                [
+                  "",
+                  "sheet",
+                  "Scale script",
+                  "2,902,133 generated rows",
+                  "The script sends synthetic pages through a generic dataset path to a counting sink. Its configuration has one source and zero listener outputs. It never sends those rows through ListenerIndex.",
+                  "f/scripts/test-lake-scale.ts:6",
+                ],
+              ],
+              [
+                [
+                  "A",
+                  "gate",
+                  "Input gap",
+                  "Archive compatibility unverified",
+                  "There is no direct decoder for a loose Parquet prefix on the managed import path. The archive’s actual schema, keys, corrections, partition layout and catalog status were not inspected.",
+                  "w/lake.ts:346",
+                ],
+                [
+                  "B",
+                  "gate",
+                  "Consumer gap",
+                  "Two populations and three clocks",
+                  "Visual insights use SQLite. Raw lake queries have no verified cutoff. Series Analytics requires one. Changing where rows land cannot by itself make these consumers agree.",
+                  "server/series-analytics.ts:40",
+                ],
+                [
+                  "C",
+                  "gate",
+                  "Capacity gap",
+                  "No production throughput result",
+                  "The index uses one SQLite object per environment. The current scale script cannot establish its capacity or a real end-to-end refresh lag. The concern applies only when the listener group is enabled.",
+                  "w/listenerRun.ts:118",
+                ],
+              ],
+              [
+                [
+                  "DEF",
+                  "screen",
+                  "Migration remains unverified",
+                  "Data, freshness, capacity and cost",
+                  "The criteria include exact counts, 15-minute refreshes, a 20-minute freshness limit and recovery. Analytics, flags and the combined platform each have a 10× savings target. Studio overhead is excluded from the base estimate.",
+                  "d/cost.md:17",
+                ],
+              ],
+            ],
+          },
+        ];
+        const root = document.getElementById("waystone");
+        const inline = root.classList.contains("inline");
+        const $ = (selector) => root.querySelector(selector);
+        const prefixes = {
+          f: "apps/flags/",
+          w: "apps/flags/src/worker/",
+          m: "apps/flags/migrations/",
+          i: "apps/ingest/src/",
+          iSql: "apps/ingest/sql/",
+          c: "apps/console/src/",
+          mcp: "apps/mcp/src/",
+          d: "docs/",
+          server: "packages/server/src/",
+          core: "packages/core/src/",
+          infra: "packages/infra/src/",
+        };
+        const pad = (n) => String(n).padStart(2, "0");
+        const el = (tag, cls, value) => {
+          const item = document.createElement(tag);
+          if (cls) item.className = cls;
+          if (value !== undefined) item.textContent = value;
+          return item;
+        };
+        const svgNS = "http://www.w3.org/2000/svg";
+        const svg = (tag, attributes) => {
+          const s = document.createElementNS(svgNS, tag);
+          for (const [k, v] of Object.entries(attributes)) s.setAttribute(k, v);
+          return s;
+        };
+        // The drawings are diagrams of the underlying objects. Stage names stay in the document text.
+        function drawing(kind) {
+          const scene = svg("svg", { viewBox: "0 0 100 60", class: "drawing", "aria-hidden": true });
+          const ink = "currentColor",
+            paper = "var(--background)",
+            line = "var(--line)",
+            faint = "var(--hair)";
+          const tint = "color-mix(in srgb,currentColor 18%,var(--background))";
+          const mid = "color-mix(in srgb,currentColor 42%,var(--background))";
+          const p = (d, fill = "none", stroke = line, width = 1.3) =>
+            scene.append(
+              svg("path", {
+                d,
+                fill,
+                stroke,
+                "stroke-width": width,
+                "stroke-linejoin": "round",
+                "stroke-linecap": "round",
+              }),
+            );
+          const layer = (x, y, w, h, depth, fill) => {
+            const a = x + w,
+              b = y + w * 0.23,
+              c = h * 0.54,
+              e = h * 0.57;
+            p(
+              "M" +
+                x +
+                " " +
+                y +
+                "l" +
+                w +
+                " " +
+                w * 0.23 +
+                "v" +
+                depth +
+                "l-" +
+                c +
+                " " +
+                e +
+                "l-" +
+                w +
+                " -" +
+                w * 0.23 +
+                "v-" +
+                depth +
+                "Z",
+              tint,
+            );
+            p("M" + a + " " + b + "v" + depth + "l-" + c + " " + e + "v-" + depth + "Z", mid);
+            p(
+              "M" +
+                x +
+                " " +
+                y +
+                "l" +
+                w +
+                " " +
+                w * 0.23 +
+                "l-" +
+                c +
+                " " +
+                e +
+                "l-" +
+                w +
+                " -" +
+                w * 0.23 +
+                "Z",
+              fill,
+            );
+          };
+          if (kind === "db") {
+            for (const y of [25, 15, 5]) {
+              layer(35, y, 51, 29, 5, paper);
+              p("M25 " + (y + 19) + "l6 1.4", "none", ink, 2);
+            }
+            p("M31 10l51 11.7M26 15l51 11.7M51 9l-16 16M69 13L53 29", "none", faint);
+            p("M35 5l51 11.7l-4.7 5L30.3 10Z", mid, ink);
+          } else if (kind === "lake") {
+            for (const [x, y] of [
+              [24, 22],
+              [48, 28],
+              [34, 8],
+              [58, 14],
+            ]) {
+              layer(x, y, 25, 23, 8, paper);
+              p("M" + (x + 6) + " " + (y + 1.5) + "l-12 12.5m7 1.6l12-12.5m6 1.4l-12 12.5", "none", ink);
+            }
+          } else if (kind === "worker") {
+            layer(34, 14, 50, 33, 11, paper);
+            layer(43, 7, 28, 20, 6, tint);
+            p("M29 18L15 15M24 23L10 20M19 28L5 25M79 31L94 34M73 37L88 40M68 42L83 45", "none", ink, 1.7);
+            p("M28 38l8 2m4 1l8 2", "none", ink, 2.3);
+          } else if (kind === "screen") {
+            p("M50 38v10l-14 4 23 5 14-5-14-4v-8Z", tint);
+            p("M16 5l65 10v34L16 38Z", paper);
+            p("M81 15l4-2v34l-4 2Z", mid);
+            p("M16 5l4-2 65 10-4 2Z", tint);
+            p("M16 12l65 10M32 15v25M20 18l8 1M20 23l6 1M20 28l8 1", "none", faint);
+            p("M38 33l8-6 8 4 11-9 10 5", "none", ink, 2.5);
+            p("M38 37l36 6", "none", line);
+          } else if (kind === "queue") {
+            for (const [x, y] of [
+              [61, 17],
+              [43, 13],
+              [25, 9],
+            ]) {
+              p("M" + x + " " + y + "l18 4v32l-18-4Z", paper);
+              p("M" + x + " " + y + "l6-4 18 4-6 4Z", mid);
+              p("M" + (x + 18) + " " + (y + 4) + "l6-4v32l-6 4Z", tint);
+              p("M" + (x + 5) + " " + (y + 9) + "l8 2m-8 4l8 2m-8 4l5 1", "none", ink);
+            }
+            p("M6 23l13 3M10 30l9 2M14 37l5 1", "none", ink, 2);
+          } else if (kind === "gate") {
+            layer(30, 30, 53, 22, 4, tint);
+            p("M28 38V7l7-4 45 11v31l-7 5V20L35 11v24Z", paper);
+            p("M28 7l45 11 7-4-45-11Z", mid);
+            p("M40 39l13-8 11 3M59 29l5 5-8 2", "none", ink, 2.3);
+          } else {
+            layer(37, 10, 46, 50, 3, paper);
+            layer(37, 4, 46, 50, 3, paper);
+            p("M39 10l33 7-5 5-33-7Z", mid, ink);
+            p("M31 20l32 7M27 24l32 7M23 28l16 3.5", "none", line);
+          }
+          return scene;
+        }
+
+        // Coordinates are proportional to the row. Arrowheads stay in CSS pixels in both screen and print.
+        function wire(upper, lower) {
+          const links = svg("svg", { class: "links", "aria-hidden": true });
+          const port = (row, n, peers, id) =>
+            (100 * (row.indexOf(n) + 0.5)) / row.length + 3 * (peers.indexOf(id) - (peers.length - 1) / 2);
+          for (const child of lower) {
+            for (const parent of upper.filter((n) => child.parents.includes(n.id))) {
+              const x = port(upper, parent, parent.children, child.id),
+                y = port(lower, child, child.parents, parent.id);
+              const g = svg("g", {
+                "data-edge": parent.id + child.id,
+                fill: "none",
+                stroke: "currentColor",
+                "stroke-width": 1.4,
+                "stroke-linecap": "round",
+                "stroke-linejoin": "round",
+              });
+              const track = svg("svg", {
+                viewBox: "0 0 100 32",
+                preserveAspectRatio: "none",
+                width: "100%",
+                height: "100%",
+              });
+              track.append(
+                svg("path", {
+                  d: ["M", x, 2, "C", x, 20, y, 12, y, 29].join(" "),
+                  "vector-effect": "non-scaling-stroke",
+                }),
+              );
+              const tip = svg("svg", { x: y + "%", y: "100%", width: 1, height: 1, overflow: "visible" });
+              tip.append(svg("path", { d: "M-4 -8L0 -3L4 -8" }));
+              g.append(track, tip);
+              links.append(g);
+            }
+          }
+          return links;
+        }
+        function source(node, print = false) {
+          const anchor = el(inline || print ? "span" : "a", "source", node.source);
+          if (!inline && !print) {
+            const [file, line] = node.source.split(":");
+            anchor.href = "../" + file + "#L" + line;
+            anchor.target = "_blank";
+            anchor.rel = "noopener";
+          }
+          return anchor;
+        }
+        let active = 0;
+        const notes = new Map(),
+          numbers = Object.keys(chapters).map((i) => pad(Number(i) + 1));
+        const picker = $("select");
+        const compare = el("button", "compareToggle", "Compare all three paths");
+        compare.setAttribute("aria-controls", "comparison");
+        compare.setAttribute("aria-expanded", "false");
+        compare.onclick = () => {
+          const visible = $("#comparison").classList.toggle("shown");
+          compare.setAttribute("aria-expanded", String(visible));
+          compare.textContent = visible ? "Hide comparison" : "Compare all three paths";
+          if (visible && !inline) $("#comparison").scrollIntoView({ block: "nearest" });
+        };
+        const impacts = [
+          ["Project journal", "07B", "Yes", "Yes, via export", "No"],
+          ["Experiment credit", "10C", "No", "Only with qualifying evidence", "No"],
+          ["Rolling audience", "13C", "No", "Eligible trusted server events", "No"],
+          ["Iceberg events view", "11G", "Yes, after commit", "Yes, after commit", "No"],
+          [
+            "Studio visual insights",
+            "11E",
+            "Only after a separate import",
+            "Yes, after projection",
+            "No automatic import",
+          ],
+          ["Listener index", "04F", "No", "No", "Yes, when enabled"],
+          ["Managed listener reports", "05F", "No", "No", "Yes, after verification"],
+          [
+            "Series Analytics",
+            "12F",
+            "Raw stream lacks a cutoff",
+            "Raw stream lacks a cutoff",
+            "Requires a wired, fresh report",
+          ],
+        ];
+        for (const [consumer, key, ...values] of impacts) {
+          const tr = el("tr"),
+            title = el("th", "", consumer),
+            jump = el("button", "", "Step " + key);
+          title.scope = "row";
+          jump.onclick = () => {
+            const i = Number(key.slice(0, 2)) - 1;
+            openChapter(i, key[2]);
+            chapters[i].nodes.find((n) => n.key === key).button.focus({ preventScroll: true });
+          };
+          title.append(jump);
+          tr.append(title);
+          values.forEach((v, i) => {
+            const cell = el("td", "", v);
+            cell.dataset.path = ["Direct event", "Flags capture", "Legacy feeds"][i];
+            if (v.startsWith("Yes")) cell.dataset.impact = "yes";
+            tr.append(cell);
+          });
+          $("#comparison tbody").append(tr);
+        }
+        let group = "";
+        for (const [index, chapter] of chapters.entries()) {
+          const number = numbers[index];
+          if (chapter.group) {
+            group = chapter.group;
+            $(".chapters").append(el("h2", "", group));
+            const optgroup = el("optgroup");
+            optgroup.label = group;
+            picker.append(optgroup);
+          }
+          const option = el("option", "", number + " · " + chapter.label);
+          option.value = index;
+          picker.lastElementChild.append(option);
+          const tab = el("button");
+          tab.append(el("span", "", number), document.createTextNode(chapter.label));
+          tab.onclick = () => openChapter(index);
+          $(".chapters").append(tab);
+          const page = el("article", "page");
+          const printhead = el("div", "printhead");
+          printhead.append(
+            el("span", "", "Waystone · a2396e6"),
+            el("span", "", number + " / " + chapters.length + "    " + chapter.label),
+          );
+          const heading = el("h1", "", chapter.title);
+          heading.id = "chapter-" + number;
+          page.setAttribute("aria-labelledby", heading.id);
+          page.append(
+            printhead,
+            el("div", "eyebrow topic", group + "  /  " + number),
+            heading,
+            el("p", "intro", chapter.intro),
+          );
+          const stage = el("div", "stage"),
+            flow = el("figure"),
+            inspect = el("section", "inspector"),
+            all = el("div", "all");
+          inspect.setAttribute("aria-live", "polite");
+          inspect.setAttribute("aria-label", "Selected step");
+          inspect.setAttribute("aria-atomic", "true");
+          const caption = el("figcaption", "caption");
+          caption.append(
+            el("span", "", "Select a step to inspect it"),
+            el("span", "", "Read from top to bottom"),
+          );
+          flow.append(caption);
+          const nodes = [];
+          const rows = chapter.rows.map((row) =>
+            row.map(([parents, art, title, sub, detail, ref]) => {
+              const id = String.fromCharCode(65 + nodes.length),
+                key = number + id;
+              const button = el("button", "part");
+              button.dataset.art = art;
+              button.dataset.key = key;
+              button.append(
+                el("span", "ref", id),
+                drawing(art),
+                el("span", "name", title),
+                el("span", "sub", sub),
+              );
+              button.onclick = () => choose(id);
+              const file = ref.replace(/^([^/]+)\//, (_, k) => prefixes[k]);
+              const node = { id, key, title, sub, detail, parents, button, source: file, children: [] };
+              nodes.push(node);
+              return node;
+            }),
+          );
+          const lookup = (id) => nodes.find((n) => n.id === id);
+          for (const node of nodes) {
+            for (const id of node.parents) lookup(id).children.push(node.id);
+            const entry = el("div", "entry");
+            entry.append(
+              el("strong", "", node.key + "  " + node.title + ". "),
+              document.createTextNode(node.detail),
+              source(node, true),
+            );
+            all.append(entry);
+            const suffix = node.parents.length
+              ? ". From " + [...node.parents].map((id) => lookup(id).title).join(", ")
+              : "";
+            node.button.setAttribute("aria-label", node.key + " " + node.title + ". " + node.sub + suffix);
+          }
+          for (const [i, row] of rows.entries()) {
+            if (i) {
+              flow.append(wire(rows[i - 1], row));
+            }
+            const level = el("div", "level");
+            level.style.setProperty("--cols", row.length);
+            level.append(...row.map((n) => n.button));
+            flow.append(level);
+          }
+          const review = el("aside", "review");
+          review.append(el("div", "eyebrow", "Review point  /  " + number), el("p", "", chapter.review));
+          if (index === 0) review.append(compare);
+          if (!inline) {
+            const notesPanel = el("details"),
+              note = el("textarea"),
+              label = el("summary", "", "Add a review note");
+            note.setAttribute("aria-label", "Note on " + chapter.label);
+            note.placeholder =
+              "Reference a step such as " + number + chapter.focus + " and describe the change you want.";
+            note.addEventListener("input", () => {
+              if (note.value.trim()) notes.set(index, note.value.trim());
+              else notes.delete(index);
+              label.textContent = notes.has(index) ? "Edit review note" : "Add a review note";
+              $("#export").disabled = !notes.size;
+              $("#export").textContent = "Export notes" + (notes.size ? " (" + notes.size + ")" : "");
+            });
+            notesPanel.append(
+              label,
+              note,
+              el(
+                "p",
+                "notehelp",
+                "Notes stay in this tab until reload. Export them as Markdown before closing. Nothing is sent.",
+              ),
+            );
+            review.append(notesPanel);
+          }
+          stage.append(flow, inspect);
+          page.append(stage, all, review);
+          $(".pages").append(page);
+          chapter.page = page;
+          chapter.tab = tab;
+          chapter.nodes = nodes;
+          const choose = (id, remember = true) => {
+            const node = lookup(id) || lookup(chapter.focus);
+            chapter.selection = node.id;
+            for (const n of nodes) n.button.setAttribute("aria-pressed", String(n === node));
+            const refhead = el("div", "refhead");
+            refhead.append(el("span", "", "Step " + node.key), el("span", "", node.sub));
+            inspect.replaceChildren(
+              refhead,
+              el("h2", "", node.title),
+              el("p", "", node.detail),
+              source(node),
+            );
+            const routes = el("div", "routes");
+            for (const [name, ids] of [
+              ["From", node.parents],
+              ["To", node.children],
+            ]) {
+              if (!ids.length) continue;
+              const row = el("div");
+              row.append(el("span", "", name));
+              for (const id of ids) {
+                const target = lookup(id);
+                const step = el("button", "", id + " · " + target.title);
+                step.onclick = () => {
+                  choose(id);
+                  target.button.focus({ preventScroll: true });
+                };
+                row.append(step);
+              }
+              routes.append(row);
+            }
+            inspect.append(routes);
+            if (remember) {
+              if (!inline) {
+                try {
+                  history.replaceState(null, "", "#" + node.key);
+                } catch {}
+              } else if (window.openai?.setWidgetState) {
+                window.openai
+                  .setWidgetState({ modelContent: { step: node.key }, privateContent: null })
+                  .catch(() => {});
+              }
+            }
+            const path = new Set([node.id]);
+            for (const n of nodes.slice().reverse())
+              if (path.has(n.id)) for (const id of n.parents) path.add(id);
+            const ahead = new Set([node.id]);
+            for (const n of nodes) if (ahead.has(n.id)) for (const id of n.children) ahead.add(id);
+            for (const n of nodes) n.button.classList.toggle("onpath", path.has(n.id) || ahead.has(n.id));
+            for (const edge of flow.querySelectorAll("[data-edge]")) {
+              const [a, b] = edge.dataset.edge;
+              edge.toggleAttribute(
+                "data-active",
+                (path.has(a) && path.has(b)) || (ahead.has(a) && ahead.has(b)),
+              );
+            }
+          };
+          chapter.choose = choose;
+        }
+        $(".chapters").append(
+          el(
+            "p",
+            "callout",
+            "Source walkthrough at a2396e6. No deployment or production data inspected. Step IDs are stable within this edition.",
+          ),
+        );
+        function openChapter(index, id, remember = true) {
+          if (!Number.isInteger(index) || !chapters[index]) return;
+          active = index;
+          if (index !== 0 && $("#comparison").classList.contains("shown")) compare.click();
+          const chapter = chapters[index];
+          chapters.forEach((c, i) => {
+            c.page.classList.toggle("active", index === i);
+            if (index === i) c.tab.setAttribute("aria-current", "step");
+            else c.tab.removeAttribute("aria-current");
+          });
+          picker.value = String(index);
+          $(".position").textContent = "Chapter " + numbers[index] + " of " + chapters.length;
+          $("#prev").disabled = index === 0;
+          $("#next").disabled = index === chapters.length - 1;
+          chapter.choose(id || chapter.selection || chapter.focus, remember);
+          if (!inline && remember && $(".stepper").getBoundingClientRect().top < 0)
+            $(".stepper").scrollIntoView({ block: "start" });
+        }
+        function restore(key) {
+          const match = /^#?(\d{2})([A-Z]?)$/.exec(key || "");
+          if (match && chapters[Number(match[1]) - 1]) openChapter(Number(match[1]) - 1, match[2], false);
+          else openChapter(0, null, false);
+        }
+        picker.onchange = () => openChapter(Number(picker.value));
+        $("#prev").onclick = () => openChapter(active - 1);
+        $("#next").onclick = () => openChapter(active + 1);
+        $("#print").onclick = () => window.print();
+        $("#export").onclick = () => {
+          const lines = ["# Waystone architecture review · a2396e6", ""];
+          for (const [index, text] of [...notes].sort(([a], [b]) => a - b)) {
+            lines.push(
+              "## " + numbers[index] + " · " + chapters[index].label,
+              "",
+              chapters[index].review,
+              "",
+              text,
+              "",
+            );
+          }
+          const url = URL.createObjectURL(
+            new Blob([lines.join(String.fromCharCode(10))], { type: "text/markdown" }),
+          );
+          const a = el("a");
+          a.href = url;
+          a.download = "waystone-review.md";
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        };
+        if (inline) {
+          restore(window.openai?.widgetState?.modelContent?.step);
+          window.addEventListener("openai:set_globals", (e) => {
+            const key = e.detail?.globals?.widgetState?.modelContent?.step;
+            if (key) restore(key);
+          });
+        } else {
+          window.addEventListener("hashchange", () => restore(location.hash));
+          restore(location.hash);
+        }
+      })();
+    </script>
+  </body>
+</html>

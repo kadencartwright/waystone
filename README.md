@@ -4,6 +4,10 @@ Waystone connects product analytics, a warehouse, feature flags and experiments 
 
 **Migration status** · The local pilot includes a [versioned metric catalog](docs/studio.md#shared-metrics), [Iceberg publishing](docs/iceberg.md), [consent and operational account cleanup](docs/privacy.md), and a [Series Analytics adapter](docs/series-analytics.md). Keep the current provider serving existing workloads until the [migration checks](docs/acceptance.md) pass.
 
+## Trace the implementation
+
+Open the [interactive architecture walkthrough](docs/architecture.html) locally to follow a listen through ingestion, experiments, Studio and the optional listener importer. Select any step for its source reference. Chapters 4–6 cover the four-feed assumption and the boundary between JSON imports and Parquet storage. The walkthrough documents revision `a2396e6` and works offline.
+
 ## Run locally
 
 Install Node 24.11.1 or newer in the Node 24 series, pnpm 11.20.0 and `uv`. From the repository root, run
