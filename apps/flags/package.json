@@ -19,7 +19,7 @@
     "bench": "node scripts/benchmark.ts",
     "build:server": "tsc -p tsconfig.sdk.json && node scripts/bundle.mjs",
     "test:dotnet": "node scripts/test-dotnet.ts",
-    "test:console": "npm run build:console && node scripts/test-console.ts && node scripts/test-governance-console.ts && node scripts/test-numeric-console.ts && node scripts/test-delivery-console.ts && node scripts/test-audiences.ts && node scripts/test-waystone.ts",
+    "test:console": "npm run build:console && node scripts/test-console.ts && node scripts/test-governance-console.ts && node scripts/test-numeric-console.ts && node scripts/test-delivery-console.ts && node scripts/test-audiences.ts && node scripts/test-waystone.ts && node scripts/test-studio.ts",
     "secrets": "node scripts/secrets.ts",
     "demo": "node --env-file=.local/secrets.env examples/demo.ts",
     "flags:plan": "alchemy plan alchemy.flags.ts",
@@ -29,6 +29,9 @@
     "verify": "npm run check && npm run test:console && npm run test:browser && npm run test:alchemy && npm run test:dotnet && npm run bench"
   },
   "dependencies": {
+    "@fontsource-variable/dm-sans": "5.3.1",
+    "@fontsource/ibm-plex-mono": "5.3.2",
+    "@fontsource/instrument-serif": "5.3.1",
     "@noble/hashes": "2.5.0",
     "@openfeature/server-sdk": "1.23.0",
     "@openfeature/web-sdk": "1.10.0",

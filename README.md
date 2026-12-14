@@ -1,6 +1,6 @@
 # Waystone
 
-Waystone connects product analytics, feature flags and experiments on Cloudflare. A team can build an audience from recent behavior, estimate the impact of a change, run a controlled release and send the result to a second person for approval. The application records a product event once. One event can satisfy several metric definitions across independent experiments.
+Waystone connects product analytics, a warehouse, feature flags and experiments on Cloudflare. In [Studio](docs/studio.md), teams can join product events to business data, build dashboards and serve versioned queries from their application. A team can build an audience from recent behavior, estimate the impact of a change, run a controlled release and send the result to a second person for approval. The application records a product event once. One event can satisfy several metric definitions across independent experiments.
 
 ## Run locally
 
@@ -14,13 +14,14 @@ npm run dev
 
 `npm run demo` runs the checks and exits. `npm run dev` runs the same scenario, prints a loopback URL and a temporary admin token, then keeps the console open. Use the **pilot** environment. Data is discarded on exit. Use synthetic data only.
 
-1. **Audiences** shows eight listeners and their frozen pilot membership. Preview `share-v1`. A historical sample has a 50% link creation rate.
-2. **Event catalog** shows the enabled view, successful link and failure rules. Look up `member-0` to see which variant the application rendered and which events got credit.
-3. **Analytics** summarizes recent product captures separately from optional flag evaluation logs. An evaluation alone never enrolls someone.
-4. **Experiments → View results** shows both arms and a failure guardrail. The demo advances the local enrollment clock by 25 hours to exercise maturity. Eight synthetic units are intentionally too few to recommend a rollout.
-5. To try authoring, switch to a new empty environment and choose **Event catalog → Load sharing pilot**. This loads the [example design](apps/flags/examples/share.json) as an unpublished draft. Only `pilot` has a connected local ingestion project.
+1. **Studio → Dashboards** opens [two working examples](docs/examples.md). Inspect a Series Analytics listener count, change the series in **Queries** or follow the Year in Review funnel back to its source events.
+2. **Audiences** shows eight listeners and their frozen pilot membership. Preview `share-v1`. A historical sample has a 50% link creation rate.
+3. **Event catalog** shows the enabled view, successful link and failure rules. Look up `member-0` to see which variant the application rendered and which events got credit.
+4. **Analytics** summarizes recent product captures separately from optional flag evaluation logs. An evaluation alone never enrolls someone.
+5. **Experiments → View results** shows both arms and a failure guardrail. The demo advances the local enrollment clock by 25 hours to exercise maturity. Eight synthetic units are intentionally too few to recommend a rollout.
+6. To try authoring, switch to a new empty environment and choose **Event catalog → Load sharing pilot**. This loads the [example design](apps/flags/examples/share.json) as an unpublished draft. Only `pilot` has a connected local ingestion project.
 
-The [demo](scripts/demo.mjs) checks a repeated exposure, a simulated sink outage, continued flag evaluation and successful retries. It compares the D1 report with counts from the accepted facts and a separate replay of product events using validated rendered variants. Expect 48 events, 16 identity rows and 17 release and experiment records.
+The [demo](scripts/demo.mjs) checks a repeated exposure, a simulated sink outage, continued flag evaluation and successful retries. It compares the D1 report with counts from the accepted facts and a separate replay of product events using validated rendered variants. The release exercise checks 48 events, 16 identity rows and 17 release and experiment records. Studio then adds synthetic listening and recap data and checks the dashboards, exposure counts, an outcome rule and a frozen audience.
 
 ## Instrument a feature
 
@@ -64,6 +65,7 @@ Use a fresh event ID for each new action and keep it stable on retries. A view e
 | [Flags and console](apps/flags/README.md) | Effect Worker, React console and D1. Owns releases, typed decisions, trusted targeting context, enrollments, outcomes, reports and approval evidence. |
 | [Shared protocol](packages/protocol/index.ts) | Both Workers validate the same product event shape and apply the same identity and property redaction rules. |
 | [Ingestion](apps/ingest/README.md) | Effect Worker and a SQLite Durable Object per project. Reconciles identity links, deduplicates events and delivers product events and identity history to Basin. A separate authenticated stream takes release and experiment facts. |
+| [Studio](docs/studio.md) | A SQLite Durable Object per environment on the flags Worker. Joins recent captures and experiment facts to imported tables and scheduled snapshots, refreshes versioned models and serves dashboards and saved queries. |
 | [Warehouse readers](apps/ingest/docs/bridge.md) | Three Iceberg tables on R2. SQL resolves current and historical identities, joins events to exposures, checks for conflicting retries and reads accepted outcomes. |
 
 Each Alchemy deployment pair represents a tenant. An environment maps to the same stable project ID on ingestion. The Workers scale and deploy separately. The sealed experiment design and the D1 transaction determine official credit. A later identity merge can change an analytical grouping without moving the original experiment unit.
@@ -72,6 +74,7 @@ Send ordinary high-volume analytics directly to the [collector](apps/ingest/docs
 
 ## Guides
 
+- [Studio and app queries](docs/studio.md), [source setup](docs/sources.md) and [migrating and comparing reports](docs/examples.md)
 - [Server, Effect, OpenFeature and browser SDKs](apps/flags/docs/sdks.md) and [.NET 8 server SDK](apps/flags/dotnet/README.md)
 - [Audiences, consented sampling, baseline estimates and release previews](apps/flags/docs/audiences.md)
 - [Decision rules and statistical assumptions](apps/flags/docs/statistics.md) and [evidence-backed rollout proposals](docs/proposals.md)
@@ -91,4 +94,4 @@ Full verification needs Chromium and the .NET 8 SDK or a compatible SDK with .NE
 
 ## Scope
 
-Use an isolated deployment to validate actual Basin commits, identity reconciliation, costs, throughput and retention before sending production traffic. The console covers recent events and release decisions. Historical analysis uses the SQL readers. The offline comparison has no access to PostHog and never reassigns existing users. The native engine uses sequential confidence bounds. Matching event counts does not establish equivalence to another provider’s statistical method.
+Use an isolated deployment to validate actual Basin commits, identity reconciliation, costs, throughput and retention before sending production traffic. Studio keeps 90 days of integrated events and facts. Use bounded extracts for other data and the lake readers for historical analysis. Imported snapshots and materialized models are limited to 10,000 rows each. The offline comparison has no access to PostHog and never reassigns existing users. The native engine uses sequential confidence bounds. Matching event counts does not establish equivalence to another provider’s statistical method.

@@ -7,6 +7,8 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 
 export interface Env {
   DB: D1Database
+  STUDIO?: DurableObjectNamespace
+  WAYSTONE_SOURCES?: string
   ADMIN_TOKEN: string
   UNIT_SECRET: string
   WEBHOOK_HOSTS?: string

@@ -1,3 +1,5 @@
+import { studio, scheduledStudio, queryEndpoint } from "./studio.js"
+export { Warehouse } from "./warehouse.js"
 import * as Effect from "effect/Effect"
 import { evaluate, validateContext } from "../core/engine.js"
 import { authenticated, fault, json, readBody, sdkKey, validated, type Env } from "./common.js"
@@ -39,12 +41,14 @@ const route = (request: Request, env: Env) =>
       env.ADMIN_TOKEN === env.UNIT_SECRET
     )
       return yield* fault(503, "Worker secrets must be configured")
+    if (action === "queries" && param) return yield* queryEndpoint(request, env, name, param)
     if (action === "browser") return yield* browser(request, env, name, param)
     if (sdkRoutes.has(action)) {
       if (!authenticated(request, sdkKey(env, name)))
         return yield* fault(401, "Invalid credentials for this environment")
     } else {
       const actor = yield* authenticateActor(request, env, name)
+      if (action === "studio" && !param) return yield* studio(request, env, name, actor)
       const managed = yield* govern(request, env, name, action, param, actor)
       if (managed) return managed
       if (action === "journey" && !param) return yield* journey(request, env, name, actor)
@@ -121,6 +125,7 @@ export default {
       drainHooks(env),
       purgeAudiences(env),
       scheduledExports(env),
+      scheduledStudio(env),
       env.DB.prepare(
         "DELETE FROM evaluations WHERE id IN (SELECT id FROM evaluations WHERE expires<=unixepoch() LIMIT 5000)",
       ).run(),

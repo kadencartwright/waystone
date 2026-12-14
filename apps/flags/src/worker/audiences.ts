@@ -108,7 +108,7 @@ type Body = Record<string, unknown>
 const bounded = (value: unknown, max: number): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max
 
-const create = (env: Env, name: string, actor: Actor, body: Body) =>
+export const createAudience = (env: Env, name: string, actor: Actor, body: Body, provenance?: string) =>
   Effect.gen(function* () {
     const { key, kind, ttlDays = 90 } = body
     if (typeof key !== "string" || !/^[a-z][a-z0-9_-]{0,47}$/.test(key) || !bounded(ttlDays, 365))
@@ -138,6 +138,7 @@ const create = (env: Env, name: string, actor: Actor, body: Body) =>
         )
       )
         return yield* fault(400, "Supply up to 1,000 nonblank user IDs of at most 256 characters")
+      source = provenance ?? null
       const hashes = new Set(body.members.map((id) => audienceSubject(env, name, id)))
       members.push(
         db
@@ -238,7 +239,7 @@ export const audiences = (
     if (request.method !== "POST") return yield* fault(405, "Use GET or POST")
     yield* requireAdmin(actor)
     const body = yield* readBody(request, 512 * 1024)
-    if (body.op === "create") return yield* create(env, name, actor, body)
+    if (body.op === "create") return yield* createAudience(env, name, actor, body)
     if (body.op === "preview") {
       const config = yield* validated(() => validateConfig(body.config))
       yield* checkAudiences(env, name, config)

@@ -12,6 +12,10 @@ The default scenario sends 3M of 60M events through the flags Worker. The remain
 
 The [calculator](../scripts/cost.mjs) reuses the [ingestion model](../apps/ingest/docs/cost.md) and [flag model](../apps/flags/docs/cost.md), including their dated rate assumptions. It counts the Workers plan, request allowance and CPU allowance once across both Workers. Durable Object SQLite and D1 have separate budgets. The flag comparison uses the marginal pricing from the flag model. Set `baselineUsd` to your analytics-only bill. Treat all totals as estimates and measure with representative traffic before budgeting.
 
+## Studio costs
+
+These totals exclude Studio’s additional D1 queue writes and reads, Durable Object calls, SQLite storage and queries, source pulls and scheduled model refreshes. Budget for each retained model version and the 90-day event and fact history. Include any additional Basin scans in `scansGB`. Measure these costs on an isolated deployment before comparing the complete system to your existing bill.
+
 ## What changes the estimate
 
 - `events` includes `integrated`, which defaults to 5%. A capture costs one flags Worker call. Successful `exposures`, binary `outcomes` and `numeric` outcomes are projections of those calls. Each emits one additional fact. Counts can overlap when one event drives multiple metrics. The defaults cap exposures at half of integrated captures. Manual measurement traffic, client preflights and retries require separate budgeting.

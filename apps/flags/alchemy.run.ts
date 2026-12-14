@@ -1,6 +1,6 @@
 import * as Cloudflare from "@alchemy.run/cloudflare"
 import * as Alchemy from "alchemy"
-import { Config, Effect } from "effect"
+import { Config, Effect, Redacted } from "effect"
 
 export const stack = (local: boolean) =>
   Alchemy.Stack(
@@ -19,6 +19,10 @@ export const stack = (local: boolean) =>
         observability: { enabled: false },
         env: {
           DB: db,
+          STUDIO: Cloudflare.DurableObject("Warehouse", { storage: "sqlite" }),
+          WAYSTONE_SOURCES: local
+            ? ""
+            : Config.Redacted("WAYSTONE_SOURCES").pipe(Config.withDefault(Redacted.make(""))),
           WEBHOOK_HOSTS: Config.String("WEBHOOK_HOSTS").pipe(Config.withDefault("")),
           BRIDGES: local ? "{}" : Config.Redacted("WAYSTONE_BRIDGES"),
           ADMIN_TOKEN: Config.Redacted(local ? "FLAGSTONE_LOCAL_ADMIN" : "ADMIN_TOKEN"),

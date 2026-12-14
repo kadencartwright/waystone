@@ -21,6 +21,7 @@ export async function local(options: {
   secret: string
   assets?: boolean
   webhookHosts?: string
+  sources?: string
   bridges?: Record<string, { origin: string; key: string }>
   outboundService?: DevConfig["outboundService"]
   seedLegacy?: (db: Awaited<ReturnType<Miniflare["getD1Database"]>>) => Promise<void>
@@ -40,7 +41,10 @@ export async function local(options: {
             mainModule: "worker.mjs",
             modules: { "worker.mjs": { type: "esm", contents: await bundle() } },
           },
+          exports: { Warehouse: { type: "durable-object", storage: "sqlite" } },
           env: {
+            STUDIO: { type: "durable-object", worker: "flagstone", exportName: "Warehouse" },
+            WAYSTONE_SOURCES: { type: "text", value: options.sources ?? "" },
             DB: { type: "d1", id: "flagstone" },
             ADMIN_TOKEN: { type: "text", value: options.admin },
             WEBHOOK_HOSTS: { type: "text", value: options.webhookHosts ?? "" },

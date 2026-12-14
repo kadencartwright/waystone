@@ -10,11 +10,11 @@ export const errorText = (err: unknown) => (err instanceof Error ? err.message :
 export function Brand() {
   return (
     <div className="brand">
-      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
-        <rect width="30" height="30" rx="8" fill="var(--accent)" />
-        <path d="M7 8.5 23 6v6.5L7 15z" fill="white" />
-        <path d="M7 17.5 19 15v6.5L7 24z" fill="#bcbaff" />
-      </svg>
+      <span className="stones" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </span>
       Waystone
     </div>
   )

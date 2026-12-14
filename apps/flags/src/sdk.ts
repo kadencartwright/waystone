@@ -1,3 +1,4 @@
+export { createQueryClient, type QueryInputs, type QueryResult } from "./queries.ts"
 import { evaluate, validateConfig, validateContext } from "./core/engine.ts"
 import type { Config, Context, Decision, Json } from "./core/types.ts"
 import {

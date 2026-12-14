@@ -1,0 +1,156 @@
+import { useEffect, useState } from "react"
+import { ChartNoAxesCombined, Database, LayoutDashboard, RefreshCw, SquareTerminal } from "lucide-react"
+import type { Config } from "../core/types"
+import type { StudioCatalog, Tile } from "../core/studio"
+import { request, type Session, type Access } from "./api"
+import { Alert, Heading, ResourceState, errorText } from "./ui"
+import { Dashboards, DashboardEditor, type BoardDraft } from "./studio-dashboards"
+import { QueryEditor, type QuerySeed } from "./studio-query"
+import { Warehouse } from "./studio-warehouse"
+import "./studio.css"
+
+const tabs = [
+  ["Dashboards", LayoutDashboard],
+  ["Insights", ChartNoAxesCombined],
+  ["Queries", SquareTerminal],
+  ["Warehouse", Database],
+] as const
+type Tab = (typeof tabs)[number][0]
+
+export function Studio({
+  session,
+  access,
+  draft,
+  update,
+}: {
+  session: Session
+  access: Access
+  draft: Config
+  update: (value: Config) => void
+}) {
+  const [catalog, setCatalog] = useState<StudioCatalog>()
+  const [revision, refresh] = useState(0)
+  const [error, setError] = useState("")
+  const [tab, open] = useState<Tab>("Dashboards")
+  const [dashboard, select] = useState(() =>
+    new URLSearchParams(location.search).get("env") === session.env
+      ? location.hash.match(/^#studio\/([a-z][a-z0-9_]{0,47})$/)?.[1]
+      : undefined,
+  )
+  const [board, editBoard] = useState<BoardDraft>()
+  const [seed, setSeed] = useState<QuerySeed>()
+  const [notice, setNotice] = useState("")
+  const reload = () => refresh((value) => value + 1)
+  useEffect(() => {
+    const controller = new AbortController()
+    setError("")
+    request<StudioCatalog>(session, "studio", undefined, controller.signal).then(
+      (data) => {
+        if (!controller.signal.aborted) setCatalog(data)
+      },
+      (e) => {
+        if (!controller.signal.aborted) setError(errorText(e))
+      },
+    )
+    return () => controller.abort()
+  }, [session, revision])
+  useEffect(() => {
+    if (!notice) return
+    const timeout = setTimeout(() => setNotice(""), 6000)
+    return () => clearTimeout(timeout)
+  }, [notice])
+  if (!catalog) return <ResourceState error={error} retry={reload} />
+  const admin = catalog.admin && (access.actor.role === "admin" || access.actor.role === "owner")
+  const props = { session, catalog, reload }
+  const seedTab = seed && "query" in seed && seed.query.insight ? "Insights" : "Queries"
+  function addTile(tile: Tile) {
+    editBoard({ tile })
+  }
+  return (
+    <div className="studio">
+      <Heading
+        title="Studio"
+        subtitle={
+          admin
+            ? "Build reports from product events and warehouse tables."
+            : "View dashboards shared with your team."
+        }
+      >
+        <button onClick={reload}>
+          <RefreshCw />
+          Refresh
+        </button>
+      </Heading>
+      {error && <Alert>{error}</Alert>}
+      {admin && (
+        <div className="tabs">
+          {tabs.map(([name, Icon]) => (
+            <button key={name} onClick={() => open(name)} aria-pressed={tab === name}>
+              <Icon />
+              {name}
+            </button>
+          ))}
+        </div>
+      )}
+      {notice && <Alert success>{notice}</Alert>}
+      {(tab === "Dashboards" || !admin) && (
+        <Dashboards
+          {...props}
+          admin={admin}
+          dashboard={dashboard}
+          select={select}
+          edit={editBoard}
+          start={() => open("Insights")}
+          inspect={(tile) => {
+            const query = catalog.queries.find((q) => q.name === tile.name && q.version === tile.version)
+            if (!query) return setError("Query unavailable. Refresh the dashboard and try again.")
+            setSeed({ query, values: tile.values })
+            open(query.insight ? "Insights" : "Queries")
+          }}
+        />
+      )}
+      {admin && (
+        <>
+          {(["Insights", "Queries"] as const).map((name) => (
+            <div key={name} hidden={tab !== name}>
+              <QueryEditor
+                {...props}
+                visual={name === "Insights"}
+                active={tab === name}
+                addTile={addTile}
+                draft={draft}
+                update={update}
+                notify={setNotice}
+                seed={name === seedTab ? seed : undefined}
+              />
+            </div>
+          ))}
+          {tab === "Warehouse" && (
+            <Warehouse
+              {...props}
+              notify={setNotice}
+              explore={(sql) => {
+                setSeed({ sql })
+                open("Queries")
+              }}
+            />
+          )}
+          {board && (
+            <DashboardEditor
+              {...props}
+              draft={board}
+              close={() => editBoard(undefined)}
+              saved={(name) => {
+                reload()
+                editBoard(undefined)
+                select(name)
+                open("Dashboards")
+                setNotice("Saved the dashboard for your team.")
+              }}
+            />
+          )}
+        </>
+      )}
+    </div>
+  )
+}

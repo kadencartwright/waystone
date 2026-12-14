@@ -22,6 +22,7 @@ The initializer creates `apps/ingest/.env` and `apps/flags/.env` with restricted
 | Flags | `ADMIN_TOKEN` | Bootstrap owner credential. Rotation changes derived SDK keys and invalidates browser sessions. |
 | Flags | `UNIT_SECRET` | Stable pseudonymization and encryption key. Replacing it breaks attribution, audience lookup and stored preview decryption. |
 | Flags | `WAYSTONE_BRIDGES` | JSON object keyed by environment with `origin` and `key` matching that project's `bridgeKey` |
+| Flags | `WAYSTONE_SOURCES` | Optional [Studio source registry](sources.md) with per-environment read credentials. Keep it secret. |
 | Flags | `WEBHOOK_HOSTS` | Optional comma-separated HTTPS webhook host allowlist |
 
 ## Deploy ingestion, then flags
@@ -44,6 +45,14 @@ npm run deploy -w flagstone -- --stage staging
 ```
 
 5. Sign in to the flags Worker with the owner credential and environment `staging`. Create individual team credentials and [require approvals](../apps/flags/docs/governance.md). The server SDK key is available from **SDK key**. Use short-lived, origin-bound browser sessions.
+
+## Studio deployment
+
+The flags stack includes a SQLite Durable Object binding named `STUDIO`. D1 migration `0008_studio.sql` copies pending exports into a separate queue and captures new ones. For already delivered events use [a bounded lake backfill](sources.md). Direct ingestion reaches Studio only through configured sources.
+
+Every minute the Worker drains up to 12 pages of 200 rows or 1 MiB each per environment, then checks sources and models for scheduled refresh. Monitor `SELECT env, count(*) FROM studio_queue GROUP BY env`, scheduled job errors and the timestamps in **Studio → Warehouse**. A successful delivery to the lake does not confirm a successful Studio refresh. Check that a new synthetic capture appears once in `events` and an accepted exposure appears once in `experiment_facts`.
+
+Studio expires built-in events and facts after 90 days during projection. Pending queue data, imported rows, materialized models, saved definitions and dashboards have separate lifetimes. Include them in your erasure and access policies. Keep upstream exports scoped to the correct project and review dashboard output before sharing it with the team.
 
 ## Acceptance and recovery
 

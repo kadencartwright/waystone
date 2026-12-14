@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react"
+import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from "react"
 import { createRoot } from "react-dom/client"
 import {
   ArrowRight,
   Workflow,
   Users,
   ChartNoAxesColumn,
+  PanelsTopLeft,
   Plug,
   ShieldCheck,
   Braces,
@@ -39,8 +40,12 @@ import { Events } from "./events"
 import { Analytics } from "./analytics"
 import { Integrations } from "./integrations"
 import { Governance } from "./governance"
+import "@fontsource-variable/dm-sans"
+import "@fontsource/instrument-serif/latin-400-italic.css"
+import "@fontsource/ibm-plex-mono/latin-500.css"
 import "./styles.css"
 
+const Studio = lazy(() => import("./studio").then(({ Studio }) => ({ default: Studio })))
 const storageKey = "waystone-session"
 const requestedEnvironment = new URLSearchParams(location.search).get("env") ?? ""
 const environmentPattern = "[a-z][a-z0-9\\-]{0,47}"
@@ -52,6 +57,7 @@ const navigation = [
   ["Audiences", Users, "People"],
   ["Simulator", Play, "Simulate"],
   ["Analytics", ChartNoAxesColumn, "Analytics"],
+  ["Studio", PanelsTopLeft, "Studio"],
   ["Configuration", Braces, "Config"],
   ["History", HistoryIcon, "History"],
   ["Governance", ShieldCheck, "Reviews"],
@@ -125,30 +131,11 @@ function SignIn({ connect }: { connect: (connection: Connection) => void }) {
             })
           }}
         >
-          <div className="login-art" aria-hidden="true">
-            <svg viewBox="0 0 320 96" width="320" height="96" fill="none">
-              <path
-                d="M88 48H142C182 48 151 18 192 18H231M142 48C182 48 151 78 192 78H231"
-                stroke="#a49def"
-                strokeWidth="2"
-              />
-              <path d="M88 48H142C182 48 151 18 192 18H231" stroke="var(--accent)" strokeWidth="2.5" />
-              <circle cx="160" cy="42" r="4" fill="var(--accent)" />
-              <circle cx="235" cy="18" r="8" fill="var(--accent)" />
-              <circle cx="235" cy="78" r="7" fill="white" stroke="#a49def" strokeWidth="2" />
-              <rect x="52" y="25" width="46" height="46" rx="12" fill="var(--accent)" />
-              <path
-                d="M67 60V37c6-6 11 5 17 0v12c-6 5-11-6-17 0"
-                stroke="white"
-                strokeWidth="2.5"
-                strokeLinejoin="round"
-                strokeLinecap="round"
-              />
-            </svg>
-          </div>
           <div>
-            <h1>Open your workspace</h1>
-            <p>Connect product events, audiences and feature releases.</p>
+            <h1>
+              Open your <em>workspace.</em>
+            </h1>
+            <p>Sign in to explore your data and manage releases.</p>
           </div>
           <EnvironmentInput
             initial={
@@ -262,7 +249,9 @@ function Workspace({
   const requiresReview = access.requireApproval || actor.role === "editor"
   const [published, setPublished] = useState(connection.snapshot)
   const [draft, setDraft] = useState(published.config)
-  const [page, setPage] = useState<Page>("Feature flags")
+  const [page, setPage] = useState<Page>(() =>
+    location.hash.startsWith("#studio/") && requestedEnvironment === session.env ? "Studio" : "Feature flags",
+  )
   const [action, setAction] = useState<Action>()
   const [editor, setEditor] = useState<{ original?: string; flag: FlagDefinition }>()
   const [notice, setNotice] = useState("")
@@ -465,6 +454,11 @@ function Workspace({
               update={replace}
               readOnly={readOnly}
             />
+          )}
+          {page === "Studio" && (
+            <Suspense fallback={<p role="status">Opening Studio…</p>}>
+              <Studio session={session} access={access} draft={draft} update={replace} />
+            </Suspense>
           )}
           {page === "Integrations" && admin && <Integrations key={session.env} session={session} />}
           {page === "Governance" && (

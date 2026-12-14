@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert"
 import { randomUUID } from "node:crypto"
 import { fileURLToPath } from "node:url"
+import { studioDemo, studioEvents } from "../apps/flags/examples/studio.ts"
 import { reduceShadow } from "./shadow.mjs"
 import share from "../apps/flags/examples/share.json" with { type: "json" }
 import { createClient, renderedFlags } from "../apps/flags/src/sdk.ts"
@@ -180,6 +181,54 @@ try {
     "facts",
   )
   console.log("D1, exported facts and the observed-variant replay agree on all arms, metrics and guardrails.")
+  // Exercise the reporting path with the same SDK and capture journal. Materialize
+  // a second source set for the historical listener views, including overlap.
+  const now = Date.now()
+  for (const { user_id, ...event } of studioEvents(now)) await api.capture({ id: user_id }, event)
+  await manage("studio", { op: "refresh", name: "events" })
+  for (const action of studioDemo(now)) await manage("studio", action)
+  const tile = (dashboard, index) => manage("studio", { op: "tile", dashboard, index, version: 1 })
+  const monthly = await tile("series_analytics", 0)
+  assert.equal(monthly.rows[0].value, 5)
+  for (const index of [1, 2, 3]) assert((await tile("series_analytics", index)).rows.length)
+  const funnel = await tile("year_in_review", 1)
+  assert.deepEqual(
+    funnel.rows.map((r) => r.value),
+    [8, 6, 4],
+  )
+  assert.equal((await tile("year_in_review", 2)).rows[0].value, 62.5)
+  assert.equal((await tile("year_in_review", 4)).rows[0].value, 80)
+  assert((await tile("year_in_review", 5)).rows.length)
+  const conversions = await manage("studio", { op: "metric", name: "recap_completions", version: 1 })
+  assert.deepEqual(conversions.rule, { event: "Recap Completed", source: "either" })
+  const evidence = await manage("studio", {
+    op: "preview",
+    query: {
+      name: "arm_check",
+      title: "Exposure by arm",
+      sql: "SELECT variant, count(*) AS n FROM experiment_facts WHERE kind='exposure' GROUP BY variant",
+      params: {},
+      ttlSeconds: 0,
+      chart: "bar",
+    },
+    values: {},
+  })
+  assert.equal(
+    evidence.rows.reduce((sum, r) => sum + r.n, 0),
+    native.report.total,
+  )
+  const frozen = await manage("studio", {
+    op: "freeze",
+    name: "recurring_listeners",
+    version: 1,
+    values: { series_id: "sunrise" },
+    key: "recurring",
+  })
+  assert((await api.context(users[0])).attributes.audiences.includes(frozen.ref))
+  assert(!(await api.context(users[2])).attributes.audiences.includes(frozen.ref))
+  console.log(
+    "Studio verified 4 Series Analytics cards, Year in Review funnel and retention, and a query-backed audience.",
+  )
   if (serve) {
     console.log(
       "\nOpen",
@@ -187,13 +236,16 @@ try {
       "and sign in to environment pilot.\nTemporary admin token",
       admin,
     )
-    console.log("Look up member-0 in Event catalog. Data is discarded on exit. Press Ctrl+C to stop.")
+    console.log(
+      "Explore the two dashboards in Studio or look up member-0 in Event catalog. Data is discarded on exit. Press Ctrl+C to stop.",
+    )
     let active = false
     const timer = setInterval(async () => {
       if (active) return
       active = true
       try {
         await manage("exports", { op: "flush" })
+        await manage("studio", { op: "refresh", name: "events" })
       } catch (error) {
         console.warn(error.message)
       } finally {
