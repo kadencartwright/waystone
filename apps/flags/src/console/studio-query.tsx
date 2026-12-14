@@ -428,6 +428,9 @@ export function QueryEditor({
                 insight={query.insight}
                 suggestions={suggestions}
                 sources={sources.map((t) => t.name)}
+                sessionSources={sources
+                  .filter((t) => Object.hasOwn(t.columns, "session_id"))
+                  .map((t) => t.name)}
                 change={(insight) => {
                   change({
                     ...query,

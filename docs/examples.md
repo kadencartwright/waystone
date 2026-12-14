@@ -4,7 +4,7 @@ Run `npm run dev` from the repository root. Open the printed URL, sign in to **p
 
 ## Series Analytics
 
-The **Series Analytics · Sunrise** dashboard reads four queries. In **Queries**, open a saved revision and run it with the corresponding text parameter. Change `sunrise` to `evening` in the listener reports to see a different series.
+The **Series Analytics** dashboard reads four queries. Choose **Sunrise**, **Evening** or **Upcoming** and apply the selection once. The listener tiles receive a series ID and the resource tile receives the matching path. Monthly listener counts are five, one and zero respectively. In **Queries**, open a saved revision to inspect a single parameterized report.
 
 | Query | Parameter | Expected output |
 | --- | --- | --- |
@@ -19,7 +19,7 @@ The listener reports share the `listener_snapshot` model. Its 15-minute refresh 
 2. `listener_warehouse` represents SQL Server. An R2 observation with the same ID takes precedence even if its occurrence falls outside the lookback. `listener_mixpanel` supplies historical events.
 3. The model keeps records from midnight UTC 32 days ago, groups by user, episode and UTC date, and retains the earliest timestamp and highest progress. It joins `listener_content` on episode ID for the series metadata. The dashboard counts people from those rows separately for each window. Summing daily counts would double-count returning listeners.
 
-For resource clicks, send the `Related Resource Clicked` event with `$pathname`, `$host` and a boolean `is_internal` marker. Compute that marker upstream from your exclusion policy. Both pathname and series filters reproduce case-insensitive substring matching for ASCII identifiers. Pass canonical values from the server after checking station access. Keep each version key on the server. A query key allows its holder to supply any valid parameter for that revision.
+For resource clicks, send the `Related Resource Clicked` event with `$pathname`, `$host` and a boolean `is_internal` marker. Compute that marker upstream from your exclusion policy. The demo matches the complete pathname and complete IDs in the JSON series array, ignoring ASCII letter case. Pass canonical values from the server after checking station access. Keep each version key on the server. A query key allows its holder to supply any valid parameter for that revision.
 
 ### Call a report from an application
 

@@ -44,7 +44,7 @@ export function Dashboards({
   const [search, find] = useState("")
   const [folder, inFolder] = useState("")
   const [scope, setScope] = useState("active")
-  const [dialog, show] = useState<"share" | "history"|"archive">()
+  const [dialog, show] = useState<"share" | "history" | "archive">()
   const { busy, error, run } = useAction()
   const all = catalog.dashboards.slice().sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned))
   const selected = dashboard
@@ -62,8 +62,15 @@ export function Dashboards({
   const board =
     folder || search || scope !== "active" ? (matches.find((d) => d === selected) ?? matches[0]) : selected
   const folders = [...new Set(all.flatMap((d) => (d.folder ? [d.folder] : [])))].sort()
-  const clear=()=>{setScope("active");find("");inFolder("")}
-  const create = () => {clear();edit({})}
+  const clear = () => {
+    setScope("active")
+    find("")
+    inFolder("")
+  }
+  const create = () => {
+    clear()
+    edit({})
+  }
   if (!all.length)
     return (
       <div className="card empty">
@@ -119,7 +126,9 @@ export function Dashboards({
                 <Share2 />
                 Share
               </button>
-              {admin && !board.tiles.some(item=>item.environment) && <DashboardDelivery session={session} board={board} />}
+              {admin && !board.tiles.some((item) => item.environment) && (
+                <DashboardDelivery session={session} board={board} />
+              )}
               {(admin || board.canEdit) && (
                 <button onClick={() => edit({ board })}>
                   <Edit3 />
@@ -211,7 +220,12 @@ export function Dashboards({
                 </button>
               </>
             )}
-            {scope!=="archive" && matches.length>1 && <button className="ghost" onClick={()=>show("archive")}><Archive/>Bulk archive</button>}
+            {scope !== "archive" && matches.length > 1 && (
+              <button className="ghost" onClick={() => show("archive")}>
+                <Archive />
+                Bulk archive
+              </button>
+            )}
             <button className="ghost" onClick={() => show("history")}>
               <History />
               History
@@ -251,7 +265,7 @@ export function Dashboards({
               inspect={admin ? inspect : undefined}
             />
           )}
-          {dialog==="archive" && <ArchiveDialog boards={matches} {...props}/>}
+          {dialog === "archive" && <ArchiveDialog boards={matches} {...props} />}
           {dialog === "share" && <ShareDialog key={ref(board)} board={board} {...props} />}
           {dialog === "history" && <HistoryDialog key={ref(board)} board={board} {...props} />}
         </>

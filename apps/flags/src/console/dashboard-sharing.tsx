@@ -315,38 +315,75 @@ export function HistoryDialog({ session, board, reload, close }: DialogProps) {
   )
 }
 
-export function ArchiveDialog({session,boards,reload,close}:Pick<DialogProps,"session"|"reload"|"close">&{boards:Board[]}) {
-  const [selected,choose]=useState(new Set<string>())
-  const {busy,error,run}=useAction()
-  const limit=100
-  return <Modal title="Archive dashboards" close={()=>!busy && close()}>
-    <div className="stack modal-body">
-      <p>Archived dashboards leave the team list and their external links expire. You can recover each one from its revision history.</p>
-      <label className="dashboard-check"><input type="checkbox" checked={selected.size===Math.min(boards.length,limit)}
-        onChange={e=>choose(new Set(e.target.checked?boards.slice(0,limit).map(b=>b.name):[]))}/>
-        {boards.length>limit?"Select first "+limit:"Select all matching dashboards"}
-      </label>
-      {boards.map(b=><label key={b.name} className="dashboard-check">
-        <input type="checkbox" checked={selected.has(b.name)} disabled={selected.size>=limit && !selected.has(b.name)} onChange={e=>{
-          const next=new Set(selected)
-          if(e.target.checked) next.add(b.name)
-          else next.delete(b.name)
-          choose(next)
-        }}/>
-        {b.title} · v{b.version}
-      </label>)}
-    </div>
-    <footer>
-      {error && <Alert>{error}</Alert>}
-      <button type="button" className="danger" disabled={busy || !selected.size} onClick={()=>{
-        if (!confirm("Archive "+selected.size+" dashboards and revoke their external links?")) return
-        void run(async()=>{
-          await post(session,{op:"dashboardArchive",boards:boards.filter(b=>selected.has(b.name)).map(b=>({name:b.name,expected:b.version}))})
-          reload()
-          close()
-        })
-      }}>Archive selected ({selected.size})</button>
-      <button type="button" disabled={busy} onClick={close}>Cancel</button>
-    </footer>
-  </Modal>
+export function ArchiveDialog({
+  session,
+  boards,
+  reload,
+  close,
+}: Pick<DialogProps, "session" | "reload" | "close"> & { boards: Board[] }) {
+  const [selected, choose] = useState(new Set<string>())
+  const { busy, error, run } = useAction()
+  const limit = 100
+  return (
+    <Modal title="Archive dashboards" close={() => !busy && close()}>
+      <div className="stack modal-body">
+        <p>
+          Archived dashboards leave the team list and their external links expire. You can recover each one
+          from its revision history.
+        </p>
+        <label className="dashboard-check">
+          <input
+            type="checkbox"
+            checked={selected.size === Math.min(boards.length, limit)}
+            onChange={(e) =>
+              choose(new Set(e.target.checked ? boards.slice(0, limit).map((b) => b.name) : []))
+            }
+          />
+          {boards.length > limit ? "Select first " + limit : "Select all matching dashboards"}
+        </label>
+        {boards.map((b) => (
+          <label key={b.name} className="dashboard-check">
+            <input
+              type="checkbox"
+              checked={selected.has(b.name)}
+              disabled={selected.size >= limit && !selected.has(b.name)}
+              onChange={(e) => {
+                const next = new Set(selected)
+                if (e.target.checked) next.add(b.name)
+                else next.delete(b.name)
+                choose(next)
+              }}
+            />
+            {b.title} · v{b.version}
+          </label>
+        ))}
+      </div>
+      <footer>
+        {error && <Alert>{error}</Alert>}
+        <button
+          type="button"
+          className="danger"
+          disabled={busy || !selected.size}
+          onClick={() => {
+            if (!confirm("Archive " + selected.size + " dashboards and revoke their external links?")) return
+            void run(async () => {
+              await post(session, {
+                op: "dashboardArchive",
+                boards: boards
+                  .filter((b) => selected.has(b.name))
+                  .map((b) => ({ name: b.name, expected: b.version })),
+              })
+              reload()
+              close()
+            })
+          }}
+        >
+          Archive selected ({selected.size})
+        </button>
+        <button type="button" disabled={busy} onClick={close}>
+          Cancel
+        </button>
+      </footer>
+    </Modal>
+  )
 }

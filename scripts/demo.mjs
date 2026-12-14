@@ -193,6 +193,25 @@ try {
   const monthly = await tile("series_analytics", 0)
   assert.equal(monthly.rows[0].value, 5)
   for (const index of [1, 2, 3]) assert((await tile("series_analytics", index)).rows.length)
+  for (const series of ["evening", "upcoming"]) {
+    const results = await Promise.all(
+      [0, 1, 2, 3].map((index) =>
+        manage("studio", {
+          op: "tile",
+          dashboard: "series_analytics",
+          index,
+          version: 1,
+          variables: { series },
+        }),
+      ),
+    )
+    assert.equal(results[0].rows[0].value > 0, series === "evening")
+    assert.equal(
+      results[1].rows.some((r) => r.value > 0),
+      series === "evening",
+    )
+    if (series === "upcoming") assert(results.every((r) => r.rows.every((row) => row.value === 0)))
+  }
   const funnel = await tile("year_in_review", 1)
   assert.deepEqual(
     funnel.rows.map((r) => r.value),

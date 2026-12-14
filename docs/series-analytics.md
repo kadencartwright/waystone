@@ -29,7 +29,7 @@ const monthly = await adapter.run("series_analytics_unique_monthly_listeners", {
 const uniqueListeners = monthly.results[0][0]
 ```
 
-Each credential is `{ key, version }` indexed by the full endpoint name. The adapter checks the one allowed parameter against the exact authorized value before calling the query. Review each published definition for station isolation. The example SQL retains the legacy substring matching semantics for series membership and paths. Authorization of a parameter alone cannot prevent overlapping substrings in the underlying data.
+Each credential is `{ key, version }` indexed by the full endpoint name. The adapter checks the one allowed parameter against the exact authorized value before calling the query. Review each published definition for station isolation. The demo SQL checks complete JSON series IDs and paths, ignoring ASCII letter case. Reconcile differences from legacy substring matches before cutover.
 
 | Endpoint | Variable | Returned columns |
 | --- | --- | --- |

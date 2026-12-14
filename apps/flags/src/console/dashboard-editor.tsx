@@ -2,6 +2,7 @@ import { useState, type PointerEvent } from "react"
 import { ArrowUp, ArrowDown, Copy, GripVertical, Image, Plus, Text, X } from "lucide-react"
 import type { Dashboard, Tile } from "../core/studio"
 import { Modal, Alert } from "./ui"
+import { request } from "./api"
 import {
   ChartType,
   FormatType,
@@ -46,12 +47,14 @@ function initialDraft(draft: BoardDraft, queries: Saved[]): Dashboard {
   const { board, tile, copy } = draft
   const base = copy ?? board
   const data = base ? definition(base) : { title: "", name: "", tiles: [] }
-  const title = copy ? (copy.title + " copy").slice(0, 100) : data.title
+  const title = copy ? copy.title.slice(0, 95) + " copy" : data.title
   const tiles = tile
     ? [...data.tiles, { ...tile, id: newId() }]
     : base
       ? data.tiles
-      : [queries.length ? tileFor(queries[0]) : widget("text")]
+      : queries.length
+        ? [tileFor(queries[0])]
+        : []
   return {
     ...data,
     ...(copy
@@ -170,24 +173,23 @@ function TileEditor({
   index,
   admin,
   catalog,
-  owner,
 }: {
   value: Dashboard
   change: (tiles: Tile[]) => void
   index: number
   admin: boolean
-  owner: boolean
-  catalog: StudioProps["catalog"]
+  catalog?: StudioProps["catalog"]
 }) {
   const { tiles } = value
   const item = tiles[index]
-  const query = catalog.queries.find((q) => ref(q) === ref(item))
+  const queries = catalog?.queries ?? []
+  const query = queries.find((q) => ref(q) === ref(item))
   const replace = (tile: Tile) => change(tiles.map((other, i) => (index === i ? tile : other)))
   const set = (updates: Partial<Tile>) => replace({ ...item, ...updates })
   const label = isReport(item) ? "Report" : item.kind === "image" ? "Image" : "Note"
   const position = index + 1
   const groups = value.groups ?? []
-  const exposed = !isReport(item) || (admin && item.kind !== "experiments")
+  const exposed = admin && item.kind !== "experiments"
   return (
     <details open={tiles.length === 1 || undefined} className="dashboard-edit-card" id={"tile-" + item.id}>
       <summary>
@@ -234,7 +236,6 @@ function TileEditor({
           <button
             type="button"
             className="icon"
-            disabled={tiles.length === 1}
             aria-label={"Remove report " + position}
             onClick={() => change(tiles.filter((_, i) => i !== index))}
           >
@@ -290,7 +291,7 @@ function TileEditor({
                 required
                 value={item.text ?? ""}
                 onChange={(e) => set({ text: e.target.value })}
-                placeholder="# Heading, **bold**, *italic*, [link](https://…), lists and inline code"
+                placeholder="# Heading, **bold**, *italic*, [link](https://…), lists, --- divider and inline code"
               />
             </label>
             <DashboardNote text={item.text || ""} />
@@ -313,24 +314,25 @@ function TileEditor({
             <div className="studio-fields">
               {exposed && (
                 <label>
-                  Saved query
+                  Saved query{item.environment && " · " + item.environment}
                   <select
                     required
                     value={ref(item)}
                     onChange={(e) => {
-                      const next = tileFor(catalog.queries.find((q) => ref(q) === e.target.value)!)
+                      const next = tileFor(queries.find((q) => ref(q) === e.target.value)!)
                       replace({
                         ...next,
                         id: item.id,
                         group: item.group,
                         width: item.width,
                         height: item.height,
-                        title: item.title,
+                        title: item.title === query?.title ? undefined : item.title,
+                        environment: item.environment,
                       })
                     }}
                   >
                     {!query && <option value={ref(item)}>{ref(item)}</option>}
-                    {catalog.queries.map((q) => (
+                    {queries.map((q) => (
                       <option key={ref(q)} value={ref(q)}>
                         {q.title} · {ref(q)}
                       </option>
@@ -344,17 +346,13 @@ function TileEditor({
                   <FormatType value={item.format} change={(format) => set({ format })} />
                 </>
               )}
-              {exposed && owner && (
-                <label>
-                  Environment (owners only)
-                  <input
-                    placeholder="Current"
-                    value={item.environment ?? ""}
-                    onChange={(e) => set({ environment: e.target.value || undefined })}
-                  />
-                </label>
-              )}
             </div>
+            {exposed && item.environment && !catalog && (
+              <small>
+                Load reports from {item.environment} under Other environments to change this query or its
+                parameters.
+              </small>
+            )}
             {exposed && query && (
               <>
                 <ParameterValues
@@ -412,7 +410,7 @@ function TileEditor({
                         value={item.filters ?? {}}
                         change={(filters) => set({ filters })}
                         admin
-                        cohorts={catalog.cohorts}
+                        cohorts={catalog?.cohorts}
                       />
                     </div>
                   </details>
@@ -444,6 +442,10 @@ export function DashboardEditor({
   const [board, choose] = useState(draft.board)
   const [data, setData] = useState(() => initialDraft(draft, catalog.queries))
   const [tags, setTags] = useState(data.tags?.join(", ") ?? "")
+  const [remote, setRemote] = useState(new Map<string, StudioProps["catalog"]>())
+  const [env, setEnv] = useState(data.tiles.find((t) => t.environment)?.environment ?? "")
+  const remoteAction = useAction()
+  const other = remote.get(env)
   const { name, title, tiles, view = "sections", groups = [], annotations = [], variables = [] } = data
   const { busy, error, run } = useAction()
   const set = (next: Partial<Dashboard>) => setData({ ...data, ...next })
@@ -779,9 +781,8 @@ export function DashboardEditor({
               value={data}
               change={(tiles) => set({ tiles })}
               index={i}
-              catalog={catalog}
+              catalog={item.environment ? remote.get(item.environment) : catalog}
               admin={admin}
-              owner={owner}
             />
           ))}
           <fieldset className="inline studio-wrap" disabled={tiles.length >= 100}>
@@ -806,6 +807,59 @@ export function DashboardEditor({
               </button>
             )}
           </fieldset>
+          {admin && owner && (
+            <details>
+              <summary>Other environments</summary>
+              <div className="stack">
+                <p>
+                  Adding a report from another environment restricts this dashboard to owners. External links
+                  and subscriptions are unavailable.
+                </p>
+                <div className="inline studio-wrap bottom">
+                  <label className="grow">
+                    Environment name
+                    <input value={env} placeholder="staging" onChange={(e) => setEnv(e.target.value)} />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={env === session.env || remoteAction.busy || !/^[a-z][a-z0-9-]{0,47}$/.test(env)}
+                    onClick={() =>
+                      remoteAction.run(async () => {
+                        const catalog = await request<StudioProps["catalog"]>({ ...session, env }, "studio")
+                        setRemote((previous) => new Map(previous).set(env, catalog))
+                      })
+                    }
+                  >
+                    Load reports
+                  </button>
+                </div>
+                {remoteAction.error && <Alert>{remoteAction.error}</Alert>}
+                {other &&
+                  (other.queries.length ? (
+                    <label>
+                      Add a report from {env}
+                      <select
+                        value=""
+                        disabled={tiles.length >= 100}
+                        onChange={(e) => {
+                          const query = other.queries.find((q) => ref(q) === e.target.value)
+                          if (query) add({ ...tileFor(query), environment: env })
+                        }}
+                      >
+                        <option value="">Choose a report</option>
+                        {other.queries.map((q) => (
+                          <option key={ref(q)} value={ref(q)}>
+                            {q.title} · {ref(q)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : (
+                    <small>No reports in {env}.</small>
+                  ))}
+              </div>
+            </details>
+          )}
         </div>
         <footer>
           {error && <Alert>{error}</Alert>}

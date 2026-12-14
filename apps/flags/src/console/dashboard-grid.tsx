@@ -9,19 +9,21 @@ import {
   Minimize,
   RefreshCw,
 } from "lucide-react"
-import type { Result, Tile } from "../core/studio"
+import type { DashboardFilters, Result, Tile } from "../core/studio"
 import { Alert, Modal, ResourceState, errorText } from "./ui"
 import { Output, post, ref, useAction, type Board, type StudioProps } from "./studio-ui"
 import { ViewControls, type DashboardInput } from "./dashboard-controls"
 import { download, groupTiles, isReport, reportCSV, runReports, tileTitle } from "./dashboard-layout"
 import { DashboardNote } from "./dashboard-notes"
 
-type Loader = (index: number, signal: AbortSignal, force?:boolean) => Promise<Result>
+type Loader = (index: number, signal: AbortSignal, force?: boolean) => Promise<Result>
 type Display = { result?: Result; error?: string }
 
 function useReports(load: Loader, indices: number[], node: HTMLDivElement | null) {
   const [attempt, retry] = useState(0)
-  const refreshes = useMemo(()=>new Set<number>(),[load])
+  const [all, requestAll] = useState(false)
+  const deferred = indices.length > 12 && !all && typeof IntersectionObserver !== "undefined"
+  const refreshes = useMemo(() => new Set<number>(), [load])
   const cache = useMemo(() => new Map<number, Display>(), [load])
   const [, redraw] = useState(0)
   const key = JSON.stringify(indices)
@@ -52,16 +54,47 @@ function useReports(load: Loader, indices: number[], node: HTMLDivElement | null
       }
     }
     const indices: number[] = JSON.parse(key)
-    void runReports(
-      indices.filter((index) => !cache.has(index)),
-      visible,
-      execute,
-      controller.signal,
+    const missing = indices.filter((index) => !cache.has(index))
+    if (!deferred) {
+      void runReports(missing, visible, execute, controller.signal)
+      return () => controller.abort()
+    }
+    // Only pay for queries near the viewport. Keep a single queue when scrolling
+    // while previous requests are in flight, and disconnect when controls change.
+    const ready: number[] = []
+    let running = false
+    async function drain() {
+      if (running) return
+      running = true
+      while (ready.length && !controller.signal.aborted) {
+        await runReports(ready.splice(0), visible, execute, controller.signal)
+      }
+      running = false
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries)
+          if (entry.isIntersecting) {
+            observer.unobserve(entry.target)
+            ready.push(Number((entry.target as HTMLElement).dataset.report))
+          }
+        void drain()
+      },
+      { rootMargin: "320px 0px" },
     )
-    return () => controller.abort()
-  }, [load, key, node, cache, attempt,refreshes])
+    for (const index of missing) {
+      const element = elements.get(index)
+      if (element) observer.observe(element)
+    }
+    return () => {
+      observer.disconnect()
+      controller.abort()
+    }
+  }, [load, key, node, cache, attempt, refreshes, deferred])
   return {
     cache,
+    deferred,
+    loadAll: () => requestAll(true),
     retry: (index: number) => {
       refreshes.add(index)
       cache.delete(index)
@@ -74,15 +107,32 @@ function csv(filename: string, text: string) {
   download(filename + ".csv", new Blob([text], { type: "text/csv;charset=utf-8" }))
 }
 
+function appliedFilters(board: Board, tile: Tile, input?: DashboardFilters, ignored?: string[]) {
+  const filters = { ...(tile.ignoreFilters ? {} : { ...board.filters, ...input }), ...tile.filters }
+  const parts: string[] = []
+  if (tile.ignoreFilters) parts.push("Dashboard filters off")
+  if (filters.days && !ignored?.includes("days")) parts.push(filters.days + " days")
+  if (filters.asOf !== undefined && !ignored?.includes("asOf"))
+    parts.push("Through " + new Date(filters.asOf).toISOString().slice(0, 10))
+  if (filters.interval && !ignored?.includes("interval"))
+    parts.push(filters.interval === "week" ? "Weekly" : "Daily")
+  if (filters.breakdown && !ignored?.includes("breakdown")) parts.push("By " + filters.breakdown)
+  if (filters.cohort && !ignored?.includes("cohort")) parts.push(filters.cohort)
+  if (!ignored?.includes("filters"))
+    for (const f of filters.filters ?? []) parts.push(f.property + " = " + f.value)
+  return parts.join(" · ")
+}
+
 type GridProps = {
   board: Board
   load: Loader
   inspect?: (tile: Tile) => void
   drill?: (index: number) => ((label: string, series?: string) => void) | undefined
   controls?: boolean
+  filters?: DashboardFilters
 }
 
-export function BoardGrid({ board, load, inspect, drill, controls = false }: GridProps) {
+export function BoardGrid({ board, load, inspect, drill, controls = false, filters }: GridProps) {
   const [search, find] = useState("")
   const [tab, select] = useState("")
   const [collapsed, setCollapsed] = useState(
@@ -98,7 +148,7 @@ export function BoardGrid({ board, load, inspect, drill, controls = false }: Gri
   const reports = displayed
     .flatMap((group) => (open(group.id) ? group.indices : []))
     .filter((index) => isReport(board.tiles[index]))
-  const { cache, retry } = useReports(load, reports, node)
+  const { cache, retry, deferred, loadAll } = useReports(load, reports, node)
   const pending = reports.some((i) => !cache.has(i))
   const failed = reports.some((i) => cache.get(i)?.error)
   const png = () =>
@@ -119,6 +169,7 @@ export function BoardGrid({ board, load, inspect, drill, controls = false }: Gri
   function tile(index: number, single: boolean) {
     const item = board.tiles[index]
     const { result, error } = cache.get(index) ?? {}
+    const summary = controls && inspect ? appliedFilters(board, item, filters, result?.ignored) : ""
     const query = isReport(item) && item.kind !== "experiments"
     return (
       <section
@@ -140,7 +191,15 @@ export function BoardGrid({ board, load, inspect, drill, controls = false }: Gri
                 </span>
               )}
               {controls && result && (
-                <button type="button" className="icon ghost" title="Refresh report" aria-label={"Refresh "+tileTitle(item)} onClick={()=>retry(index)}><RefreshCw/></button>
+                <button
+                  type="button"
+                  className="icon ghost"
+                  title="Refresh report"
+                  aria-label={"Refresh " + tileTitle(item)}
+                  onClick={() => retry(index)}
+                >
+                  <RefreshCw />
+                </button>
               )}
               {controls && result && (
                 <button
@@ -178,6 +237,7 @@ export function BoardGrid({ board, load, inspect, drill, controls = false }: Gri
           />
         ) : result ? (
           <>
+            {summary && <small>{summary}</small>}
             {!!result.ignored?.length && <small>Filters skipped · {result.ignored.join(", ")}</small>}
             <Output
               result={result}
@@ -215,6 +275,7 @@ export function BoardGrid({ board, load, inspect, drill, controls = false }: Gri
                   ? "Some reports failed"
                   : "Export this view"}
             </small>
+            {deferred && pending && <button onClick={loadAll}>Load all</button>}
             <button
               disabled={pending || failed || !reports.length}
               title="Download the open reports as CSV"
@@ -239,13 +300,17 @@ export function BoardGrid({ board, load, inspect, drill, controls = false }: Gri
             >
               {busy ? "Preparing…" : "PNG"}
             </button>
-            <button onClick={() => window.print()}>Print / PDF</button>
+            <button disabled={pending} onClick={() => window.print()}>
+              Print / PDF
+            </button>
           </div>
         )}
       </div>
       {error && <Alert>{error}</Alert>}
       <div ref={setNode} className="stack dashboard-content">
-        {!groups.length && <p>{board.tiles.length?"No matching reports.":"This dashboard has no tiles yet."}</p>}
+        {!groups.length && (
+          <p>{board.tiles.length ? "No matching reports." : "This dashboard has no tiles yet."}</p>
+        )}
         {tabs && groups.length > 1 && (
           <div className="tabs">
             {groups.map((group) => (
@@ -358,7 +423,7 @@ export function DashboardView({
   const [full, maximize] = useState(false)
   const [point, setPoint] = useState<{ heading: string; load: (signal: AbortSignal) => Promise<Result> }>()
   const load = useCallback<Loader>(
-    (index, signal,force) =>
+    (index, signal, force) =>
       post<Result>(
         session,
         {
@@ -458,6 +523,7 @@ export function DashboardView({
         board={board}
         load={load}
         inspect={inspect}
+        filters={input.filters}
         controls
         drill={
           catalog.admin

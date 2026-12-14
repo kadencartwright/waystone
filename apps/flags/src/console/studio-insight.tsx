@@ -45,7 +45,7 @@ const help = {
   trend:
     "Event letters refer to counts in the same time period and breakdown. A ratio with a zero denominator is left blank.",
   retention:
-    "Each point shows the percentage who returned in that exact period. Only completed periods count. The starting event determines the cohort.",
+    "Choose whether later returns also count toward each period. Only completed periods count. The starting event determines the cohort.",
   funnel:
     "People must complete steps in order within the window. Conversion uses the first step as the denominator. Drop-off counts people lost before the named step.",
   paths:
@@ -62,11 +62,13 @@ export function InsightBuilder({
   change,
   suggestions,
   sources,
+  sessionSources = ["events"],
 }: {
   insight: Insight
   change: (insight: Insight) => void
   suggestions: string[]
   sources: string[]
+  sessionSources?: string[]
 }) {
   const { kind, events, filters = [] } = insight
   const update = (patch: Partial<Insight>) => change({ ...insight, ...patch })
@@ -110,7 +112,15 @@ export function InsightBuilder({
       </div>
       <label>
         Event source
-        <select value={insight.source ?? "events"} onChange={(e) => update({ source: e.target.value })}>
+        <select
+          value={insight.source ?? "events"}
+          onChange={(e) =>
+            update({
+              source: e.target.value,
+              pathScope: sessionSources.includes(e.target.value) ? insight.pathScope : undefined,
+            })
+          }
+        >
           {sources.map((name) => (
             <option key={name} value={name}>
               {name}
@@ -192,17 +202,42 @@ export function InsightBuilder({
             </label>
           </>
         )}
-        {kind === "retention" && (
+        {kind === "paths" && sessionSources.includes(insight.source ?? "events") && (
           <label>
-            Retention view
+            Connect steps
             <select
-              value={insight.retentionView ?? "curve"}
-              onChange={(e) => update({ retentionView: e.target.value as Insight["retentionView"] })}
+              value={insight.pathScope ?? "person"}
+              onChange={(e) => update({ pathScope: e.target.value as Insight["pathScope"] })}
             >
-              <option value="curve">Return rate</option>
-              <option value="grid">Cohort grid</option>
+              <option value="person">Across sessions</option>
+              <option value="session">Within a recorded session</option>
             </select>
+            {insight.pathScope === "session" && <small>Events without a session ID are excluded.</small>}
           </label>
+        )}
+        {kind === "retention" && (
+          <>
+            <label>
+              Count returns
+              <select
+                value={insight.returnMode ?? "exact"}
+                onChange={(e) => update({ returnMode: e.target.value as Insight["returnMode"] })}
+              >
+                <option value="exact">In the exact period</option>
+                <option value="onOrAfter">On or after the period</option>
+              </select>
+            </label>
+            <label>
+              Retention view
+              <select
+                value={insight.retentionView ?? "curve"}
+                onChange={(e) => update({ retentionView: e.target.value as Insight["retentionView"] })}
+              >
+                <option value="curve">Return rate</option>
+                <option value="grid">Cohort grid</option>
+              </select>
+            </label>
+          </>
         )}
         {steps && (
           <label>

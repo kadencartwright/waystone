@@ -23,6 +23,7 @@ export function DashboardNote({ text }: { text: string }) {
   return (
     <div className="dashboard-note">
       {text.split(/\r?\n/).map((line, i) => {
+        if (/^-{3,}\s*$/.test(line)) return <hr key={i} />
         if (/^#{1,3} /.test(line)) return <h3 key={i}>{inline(line.replace(/^#+ /, ""))}</h3>
         if (/^[-*] /.test(line)) return <div key={i}>• {inline(line.slice(2))}</div>
         return (

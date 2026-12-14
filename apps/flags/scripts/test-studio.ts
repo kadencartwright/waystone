@@ -125,22 +125,35 @@ try {
   await button("Save dashboard").click()
   await page.locator(".studio-frame:visible").waitFor()
   await width()
+  const refreshed = page.waitForRequest((request) => {
+    if (!request.url().endsWith("/studio") || request.method() !== "POST") return false
+    const body = request.postDataJSON()
+    return body.op === "tile" && body.index === 0 && body.refresh === true
+  })
+  await button("Refresh Listeners").click()
+  await refreshed
+  const chart = page.locator(".studio-frame:visible")
+  const bounds = await chart.boundingBox()
+  assert(bounds)
+  await chart.click({ position: { x: bounds.width - 2, y: 32 } })
+  await page.getByRole("dialog").getByText("member_1", { exact: true }).waitFor()
+  await button("Close").click()
   await button("Edit").click()
   await wait("Edit dashboard")
-  await page.getByText("Organization and access", {exact:true}).click()
+  await page.getByText("Organization and access", { exact: true }).click()
   await field("Folder").fill("Release checks")
   await field("Tags").fill("launch, playback")
-  await page.getByText("Sections, tabs and annotations",{exact:true}).click()
-  await page.getByRole("combobox",{name:"Layout",exact:true}).selectOption("tabs")
+  await page.getByText("Sections, tabs and annotations", { exact: true }).click()
+  await page.getByRole("combobox", { name: "Layout", exact: true }).selectOption("tabs")
   await button("Add tab").click()
   await field("Tab name").fill("Context")
   await button("Add annotation").click()
   await field("Annotation").fill("Playback launched")
-  await page.getByText("Default filters and controls",{exact:true}).click()
+  await page.getByText("Default filters and controls", { exact: true }).click()
   await button("Add control").click()
   await field("Control label").fill("Minimum plays")
   await field("Control key").fill("plays")
-  await page.getByRole("dialog").getByRole("combobox",{name:"Type",exact:true}).selectOption("number")
+  await page.getByRole("dialog").getByRole("combobox", { name: "Type", exact: true }).selectOption("number")
   await field("Default").fill("2")
   await button("Add choice").click()
   await field("Choice label").fill("At least two")
@@ -150,18 +163,26 @@ try {
   await button("Add note").click()
   await field("Markdown").fill("# Rollout\n**Playback** is available to all members.")
   const lastTile = page.locator(".dashboard-edit-card").last()
-  await lastTile.getByRole("combobox",{name:"Tab",exact:true}).selectOption({label:"Context"})
-  await lastTile.getByRole("combobox",{name:"Width (columns)",exact:true}).selectOption("8")
+  await lastTile.getByRole("combobox", { name: "Tab", exact: true }).selectOption({ label: "Context" })
+  await lastTile.getByRole("combobox", { name: "Width (columns)", exact: true }).selectOption("8")
   await button("Add report").click()
-  await lastTile.getByRole("combobox",{name:"Saved query",exact:true}).selectOption("repeat_listeners@1")
-  await lastTile.getByRole("combobox",{name:"Bind :minimum",exact:true}).selectOption("plays")
-  await lastTile.getByRole("combobox",{name:"Tab",exact:true}).selectOption({label:"Context"})
+  await lastTile
+    .getByRole("combobox", { name: "Saved query", exact: true })
+    .selectOption("repeat_listeners@1")
+  await lastTile.getByRole("combobox", { name: "Bind :minimum", exact: true }).selectOption("plays")
+  await lastTile.getByRole("combobox", { name: "Tab", exact: true }).selectOption({ label: "Context" })
   await button("Save dashboard").click()
-  await page.locator(".dashboard-content").getByText(/Playback launched/).first().waitFor()
+  await page
+    .locator(".dashboard-content")
+    .getByText(/Playback launched/)
+    .first()
+    .waitFor()
   await button("Context").click()
   await page.locator(".dashboard-note strong").getByText("Playback").waitFor()
   await wait("member_1")
-  await page.getByRole("combobox",{name:"Minimum plays",exact:true}).selectOption({label:"At least ten"})
+  await page
+    .getByRole("combobox", { name: "Minimum plays", exact: true })
+    .selectOption({ label: "At least ten" })
   await button("Apply filters").click()
   await wait("No rows match this query.")
   await button("Reset to saved").click()
@@ -169,44 +190,71 @@ try {
   await width()
   await button("Overview").click()
   await page.locator(".studio-frame:visible").waitFor()
-  for (const format of ["CSV","PNG"]) {
-    const [file]=await Promise.all([page.waitForEvent("download"),button(format).click()])
-    assert.equal(file.suggestedFilename(),"listening_report."+format.toLowerCase())
-    assert.equal(await file.failure(),null)
+  for (const format of ["CSV", "PNG"]) {
+    const [file] = await Promise.all([page.waitForEvent("download"), button(format).click()])
+    assert.equal(file.suggestedFilename(), "listening_report." + format.toLowerCase())
+    assert.equal(await file.failure(), null)
     await file.delete()
   }
   await button("Share").click()
-  await page.getByLabel("Password (optional)", {exact:true}).fill("test-password")
+  await page.getByLabel("Password (optional)", { exact: true }).fill("test-password")
   await button("Create external link").click()
-  const shared=await page.getByLabel("External link",{exact:true}).inputValue()
-  assert.match(shared,/\/shared\?env=production#share\/[a-f0-9]{64}$/)
+  const shared = await page.getByLabel("External link", { exact: true }).inputValue()
+  assert.match(shared, /\/shared\?env=production#share\/[a-f0-9]{64}$/)
   assert((await page.getByLabel("Embed code").inputValue()).includes(shared))
-  const guest=await browser.newPage()
+  const guest = await browser.newPage()
   guest.setDefaultTimeout(6000)
-  guest.on("pageerror",e=>errors.push(e.message))
+  guest.on("pageerror", (e) => errors.push(e.message))
   await guest.goto(shared)
   await guest.getByLabel("Dashboard password").fill("test-password")
-  await guest.getByRole("button",{name:"Open dashboard"}).click()
+  await guest.getByRole("button", { name: "Open dashboard" }).click()
   await guest.locator(".studio-frame").waitFor()
-  assert.equal(await guest.getByRole("button",{name:"Edit"}).count(),0)
-  await guest.getByRole("button",{name:"Context"}).click()
-  await guest.getByText("member_1",{exact:true}).waitFor()
+  assert.equal(await guest.getByRole("button", { name: "Edit" }).count(), 0)
+  await guest.getByRole("button", { name: "Context" }).click()
+  await guest.getByText("member_1", { exact: true }).waitFor()
   await button("Revoke external link").click()
   await button("Create external link").waitFor()
   await guest.reload()
   await guest.getByText("Link unavailable").waitFor()
   await guest.close()
   await button("Close").click()
+  const remote = await fetch(origin + "/v1/staging/studio", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + admin },
+    body: JSON.stringify({
+      op: "save",
+      expected: 0,
+      query: {
+        name: "other",
+        title: "Staging metric",
+        chart: "number",
+        params: {},
+        ttlSeconds: 60,
+        sql: "SELECT 42 AS value",
+      },
+    }),
+  })
+  assert.equal(remote.status, 200, await remote.text())
   await button("Duplicate").click()
+  await page.getByText("Other environments", { exact: true }).click()
+  await field("Environment name").fill("staging")
+  await button("Load reports").click()
+  await page.getByRole("combobox", { name: "Add a report from staging", exact: true }).selectOption("other@1")
   await button("Save dashboard").click()
-  await page.getByRole("heading",{name:"Listening report copy",exact:true}).waitFor()
-  await page.locator(".studio").getByRole("button",{name:"History",exact:true}).click()
-  page.once("dialog",dialog=>dialog.accept())
+  await page.locator(".dashboard-grid .studio-number").filter({ hasText: "42" }).waitFor()
+  await page.getByRole("heading", { name: "Listening report copy", exact: true }).waitFor()
+  await page.locator(".studio").getByRole("button", { name: "History", exact: true }).click()
+  page.once("dialog", (dialog) => dialog.accept())
   await button("Archive dashboard").click()
   await button("Restore from history").click()
   await button("Restore v1").click()
-  await wait("Revision 3 · 3 tiles · Updated "+new Date().toLocaleDateString())
-  await page.getByRole("combobox",{name:"Dashboard",exact:true}).selectOption("listening_report")
+  await page.getByText(/Revision 3 · 4 tiles/).waitFor()
+  await button("Bulk archive").click()
+  await page.getByRole("checkbox", { name: /Listening report copy/ }).check()
+  page.once("dialog", (dialog) => dialog.accept())
+  await button("Archive selected (1)").click()
+  await button("Restore from history").waitFor()
+  await page.getByRole("combobox", { name: "Dashboard", exact: true }).selectOption("listening_report")
   await page.locator(".studio-frame:visible").waitFor()
   await button("Inspect listeners@1").click()
   assert.equal(await field("Event").inputValue(), "Played")
@@ -238,6 +286,27 @@ try {
   page.once("dialog", (dialog) => dialog.accept())
   await button("Sign out").click()
   await button("Sign in").waitFor()
+  // Large boards should render all placeholders without charging for 100 queries on open.
+  const seeded = await fetch(origin + "/v1/production/studio", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + admin },
+    body: JSON.stringify({
+      op: "dashboard",
+      expected: 0,
+      dashboard: {
+        name: "many_reports",
+        title: "Many reports",
+        tiles: Array.from({ length: 100 }, (_, i) => ({
+          name: "listeners",
+          version: 1,
+          title: "Chart " + i,
+          chart: "line",
+          values: {},
+        })),
+      },
+    }),
+  })
+  assert.equal(seeded.status, 200, await seeded.text())
   await page.goto(origin + "/?env=production#studio/listening_report")
   await page.getByLabel("Admin token").fill(viewer)
   await button("Sign in").click()
@@ -246,11 +315,35 @@ try {
   assert.equal(await button("Edit").count(), 0)
   assert.equal(await button("Inspect listeners@1").count(), 0)
   assert.equal(await button("Warehouse").count(), 0)
+  await button("Context").click()
+  await wait("member_1")
+  await page
+    .getByRole("combobox", { name: "Minimum plays", exact: true })
+    .selectOption({ label: "At least ten" })
+  await button("Apply filters").click()
+  await wait("No rows match this query.")
+  await button("Overview").click()
   await button("View data").click()
   await page.locator("td").first().waitFor()
+  const loaded = new Set<number>()
+  page.on("request", (request) => {
+    if (request.url().endsWith("/studio") && request.method() === "POST") {
+      const body = request.postDataJSON()
+      if (body.op === "tile" && body.dashboard === "many_reports") loaded.add(body.index)
+    }
+  })
+  await page.getByRole("combobox", { name: "Dashboard", exact: true }).selectOption("many_reports")
+  await button("Load all").waitFor()
+  const reports = page.locator(".dashboard-grid [data-report]")
+  assert.equal(await reports.count(), 100)
+  await reports.first().locator(".studio-frame").waitFor()
+  assert(!loaded.has(99))
+  await reports.last().scrollIntoViewIfNeeded()
+  await reports.last().locator(".studio-frame").waitFor()
+  assert(loaded.has(99) && loaded.size < 100)
   assert.deepEqual(errors, [])
   console.log(
-    "Verified warehouse sync and modeling, typed endpoint, frozen audience, visual reports, team dashboard, event mapping and mobile layouts.",
+    "Verified warehouse sync and modeling, typed endpoint, frozen audience, visual reports, dashboard controls, sharing, exports, history, event mapping and mobile layouts.",
   )
 } catch (e) {
   console.error(

@@ -160,3 +160,35 @@ it("finds consecutive transitions per person, active periods and lifecycle, usin
   ])
   expect(people(lifecycle, "2026-11-04", "Resurrected")).toEqual(["b"])
 })
+
+it("includes later complete returns once per eligible interval in a rolling cohort", () => {
+  const { add, people, rows } = fixture()
+  add("a", "Read", 4)
+  add("b", "Read", 4)
+  add("a", "Read", 2)
+  add("a", "Read", 1)
+  add("b", "Read", 0)
+  const spec: Insight = {
+    ...trend,
+    kind: "retention",
+    days: 5,
+    events: ["Read", "Read"],
+    returnMode: "onOrAfter",
+  }
+  expect(rows(spec).map((r) => r.value)).toEqual([50, 50, 50])
+  expect(people(spec, "Day 1")).toEqual(["a"])
+  expect(rows({ ...spec, returnMode: "exact" }).map((r) => r.value)).toEqual([0, 50, 50])
+})
+it("separates recorded sessions for paths and omits events with no session", () => {
+  const db = new DatabaseSync(":memory:")
+  databases.push(db)
+  db.exec("CREATE TABLE events(user_id TEXT,event TEXT,timestamp INTEGER,properties TEXT,session_id TEXT)")
+  const insert = db.prepare("INSERT INTO events VALUES ('a',?,?,'{}',?)")
+  insert.run("Read", asOf - 4, "one")
+  insert.run("Share", asOf - 3, "two")
+  insert.run("Read", asOf - 2, "two")
+  insert.run("Share", asOf - 1, null)
+  const spec: Insight = { ...trend, kind: "paths", events: ["Read", "Share"], pathScope: "session" }
+  const { sql, bindings } = select(sqlPlan(compileInsight(spec), {}), {}, {}, 1000)
+  expect(db.prepare(sql).all(...bindings)).toEqual([{ label: "Share → Read", value: 1, people: 1 }])
+})

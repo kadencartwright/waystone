@@ -164,12 +164,12 @@ FROM ranked r LEFT JOIN listener_content c ON r.content_id=c.content_id
 WHERE r.best=1`
 
 const listeners = `SELECT user_id, day FROM listener_snapshot
-  WHERE instr(lower(series),lower(:series_id)) > 0 AND length(trim(:series_id)) > 0`
+  WHERE EXISTS (SELECT 1 FROM json_each(series) WHERE value=:series_id COLLATE NOCASE) AND length(trim(:series_id)) > 0`
 
 // Normalize identity upstream. Use an internal-traffic marker instead of sending staff emails.
 const clicks = `SELECT user_id, ${chicagoDay("timestamp/1000")} AS day FROM events
   WHERE event='Related Resource Clicked'
-    AND instr(lower(json_extract(properties,'$."$pathname"')), lower(:pathname)) > 0
+    AND json_extract(properties,'$."$pathname"')=:pathname COLLATE NOCASE
     AND length(trim(:pathname)) > 0
     AND coalesce(json_extract(properties,'$.is_internal'),0)=0
     AND coalesce(lower(json_extract(properties,'$."$host"')),'') NOT IN ('localhost','127.0.0.1')
@@ -458,6 +458,30 @@ function dashboard(name: string, title: string, queries: QuerySpec[]): StudioWri
     if (params.pathname) values.pathname = "/sunrise"
     return { name, version: 1, chart, values }
   })
+  if (name === "series_analytics")
+    return {
+      op: "dashboard",
+      expected: 0,
+      dashboard: {
+        name,
+        title,
+        description: "Choose a series to update all four reports.",
+        variables: [
+          {
+            key: "series",
+            label: "Series",
+            type: "text",
+            default: "sunrise",
+            options: [
+              { label: "Sunrise", value: "sunrise", values: { pathname: "/sunrise" } },
+              { label: "Evening", value: "evening", values: { pathname: "/evening" } },
+              { label: "Upcoming", value: "upcoming", values: { pathname: "/upcoming" } },
+            ],
+          },
+        ],
+        tiles: tiles.map((tile) => ({ ...tile, bindings: { [Object.keys(tile.values)[0]]: "series" } })),
+      },
+    }
   return { op: "dashboard", expected: 0, dashboard: { name, title, tiles } }
 }
 
@@ -472,7 +496,7 @@ export function studioDemo(now: number): StudioWrite[] {
       expected: 0,
       query,
     })),
-    dashboard("series_analytics", "Series Analytics · Sunrise", seriesReports),
+    dashboard("series_analytics", "Series Analytics", seriesReports),
     dashboard("year_in_review", "Year in Review", yearReports),
   ]
 }

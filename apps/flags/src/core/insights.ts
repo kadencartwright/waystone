@@ -1,4 +1,4 @@
-import { compileFormula } from "./insight-formula.js"
+import { compileFormula } from "./insight-formula.ts"
 
 export const chartTypes = [
   "line",
@@ -52,6 +52,8 @@ export type Insight = {
   formula?: string
   funnelView?: "steps" | "dropoff" | "conversion" | "trend"
   retentionView?: "curve" | "grid"
+  returnMode?: "exact" | "onOrAfter"
+  pathScope?: "person" | "session"
   /** Pin the evaluation instant for a reproducible comparison. Defaults to query time. */
   asOf?: number
 }
@@ -187,6 +189,16 @@ function check(spec: Insight) {
     (spec.kind !== "retention" || !["curve", "grid"].includes(spec.retentionView))
   )
     throw Error("Unknown retention view")
+  if (
+    spec.returnMode !== undefined &&
+    (spec.kind !== "retention" || !["exact", "onOrAfter"].includes(spec.returnMode))
+  )
+    throw Error("Choose exact or on-or-after retention")
+  if (
+    spec.pathScope !== undefined &&
+    (spec.kind !== "paths" || !["person", "session"].includes(spec.pathScope))
+  )
+    throw Error("Choose paths by person or session")
   if (spec.allHistory && spec.funnelView === "trend")
     throw Error("Choose a bounded window for conversion over time")
 }
@@ -282,12 +294,14 @@ function compile(spec: Insight, point?: { label: string; series?: string }, coho
   const projection = by ? "series, " : ""
   const { now, step, bucket, previous, first, start, end } = calendar(spec)
   const unrestricted = spec.allHistory || spec.kind === "lifecycle"
+  const sessions = spec.pathScope === "session"
   const data = `WITH _filtered AS (
-    SELECT user_id, event, timestamp, ${series} AS series, ${bucket} AS bucket, ${previous} AS prior
+    SELECT user_id, event, timestamp, ${sessions ? "session_id," : ""} ${series} AS series, ${bucket} AS bucket, ${previous} AS prior
     FROM "${spec.source ?? "events"}"
     WHERE ${unrestricted ? "" : "timestamp >= " + first + " AND "}timestamp <= ${now}
       AND event IN (${events.join(", ")})
       ${spec.kind === "trend" && spec.measure === "events" ? "" : "AND user_id IS NOT NULL AND user_id <> ''"}
+      ${sessions ? "AND session_id IS NOT NULL AND session_id <> ''" : ""}
       ${where}
   )`
   const axis = `${offsets}, _buckets AS (
@@ -335,7 +349,7 @@ function compile(spec: Insight, point?: { label: string; series?: string }, coho
 
   if (spec.kind === "paths") {
     const paths = `${data}, _links AS (
-      SELECT user_id, series, event, lead(event) OVER (PARTITION BY user_id ORDER BY timestamp,event,series) AS next_event
+      SELECT user_id, series, event, lead(event) OVER (PARTITION BY user_id${sessions ? ", session_id" : ""} ORDER BY timestamp,event,series) AS next_event
       FROM _filtered
     ), _points AS (
       SELECT user_id,series,event || ' → ' || next_event AS label FROM _links WHERE next_event IS NOT NULL
@@ -434,15 +448,24 @@ function compile(spec: Insight, point?: { label: string; series?: string }, coho
   const grid = spec.retentionView === "grid"
   const cohort = joinSeries(grid && "p.bucket", by && "p.series")
   const period = `'${step === 7 ? "Week" : "Day"} '||n`
-  const returned = `${entries}, _returned AS (
+  const returns = `${entries}, ${offsets}, _visits AS (
     SELECT DISTINCT p.user_id, ${cohort} AS series,
       CAST((julianday(e.bucket) - julianday(p.bucket)) / ${step} AS INTEGER) AS n
     FROM _entrants p JOIN _filtered e ON e.user_id = p.user_id
     WHERE e.event = ${events[1]} AND e.bucket > p.bucket AND e.bucket < ${end}
   )`
+  // Use the last complete return for each entrant. A later return counts once
+  // in each eligible interval, even if the person returned several times.
+  const returned =
+    returns +
+    ", _returned AS (" +
+    (spec.returnMode === "onOrAfter"
+      ? "SELECT user_id,series,n FROM (SELECT user_id,series,max(n) AS last_visit FROM _visits GROUP BY user_id,series) JOIN _offsets ON n BETWEEN 1 AND last_visit"
+      : "SELECT * FROM _visits") +
+    ")"
   if (point)
     return people(`${returned}, _points AS (SELECT user_id,series,${period} AS label FROM _returned)`)
-  return `${returned}, ${offsets},
+  return `${returned},
   _cohorts AS (
     SELECT ${cohort} AS series, (julianday(${end}) - julianday(p.bucket)) / ${step} AS age, count(*) AS people
     FROM _entrants p GROUP BY p.series,p.bucket
