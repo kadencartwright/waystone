@@ -1,7 +1,14 @@
-import { Effect } from "effect"
+import { Semaphore } from "effect"
 import type { Dashboard, Result, Tile } from "../core/studio"
 
-export const newId = () => "d_" + crypto.randomUUID().replaceAll("-", "")
+// A layout's identifiers need only be unique within that layout. Determinism
+// keeps replaying editor messages independent of clocks and random sources.
+export function newId(items: readonly { id?: string }[]) {
+  const used = new Set(items.map(({ id }) => id))
+  let n = items.length
+  while (used.has("d_" + n)) n++
+  return "d_" + n
+}
 export const isReport = (item: Tile) => item.kind !== "text" && item.kind !== "image"
 export const tileTitle = (item: Tile) =>
   item.title ||
@@ -33,24 +40,15 @@ export function groupTiles(board: Dashboard, search: string) {
     .filter((group) => group.indices.length)
 }
 
-// Schedule only reports in open sections or the selected tab. Check visibility again on
-// each completion so jumping to the end of a large board reprioritizes pending work.
-export const runReports = Effect.fn("Dashboard.runReports")(function* (
-  indices: readonly number[],
-  visible: (index: number) => boolean,
-  run: (index: number) => Effect.Effect<void>,
-) {
-  const pending = indices.slice()
-  yield* Effect.forEach(
-    indices,
-    () =>
-      Effect.suspend(() => {
-        const next = Math.max(0, pending.findIndex(visible))
-        return run(pending.splice(next, 1)[0])
-      }),
-    { concurrency: 4, discard: true },
-  )
-})
+// One semaphore per board, shared across scroll batches, tab arrivals and retries.
+export const reportLimit = Semaphore.make(4)
+export function requestedReports(indices: readonly number[], arrived: readonly number[], all: boolean) {
+  const visible = new Set(arrived)
+  return [
+    ...indices.filter((i) => visible.has(i)),
+    ...(all || indices.length <= 12 ? indices.filter((i) => !visible.has(i)) : []),
+  ]
+}
 
 export function reportCSV(result: Result) {
   const cell = (value: string | number | null) => {
@@ -61,12 +59,4 @@ export function reportCSV(result: Result) {
   return [result.columns, ...result.rows.map((row) => result.columns.map((key) => row[key]))]
     .map((row) => row.map(cell).join(","))
     .join("\r\n")
-}
-
-export function download(filename: string, data: Blob) {
-  const link = document.createElement("a")
-  link.href = URL.createObjectURL(data)
-  link.download = filename
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(link.href), 60000)
 }

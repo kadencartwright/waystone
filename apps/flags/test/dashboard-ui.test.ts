@@ -1,7 +1,16 @@
 import { Deferred, Effect, Fiber } from "effect"
 import { describe, expect, it } from "vitest"
 import type { Dashboard, Tile } from "../src/core/studio"
-import { groupTiles, move, reportCSV, runReports } from "../src/console/dashboard-layout"
+import { groupTiles, move, reportCSV, reportLimit, requestedReports } from "../src/console/dashboard-layout"
+
+const readReports = (indices: number[], read: (i: number) => Effect.Effect<void>) =>
+  Effect.gen(function* () {
+    const limiter = yield* reportLimit
+    yield* Effect.forEach(indices, (i) => limiter.withPermits(1)(read(i)), {
+      concurrency: "unbounded",
+      discard: true,
+    })
+  })
 
 describe("dashboard view", () => {
   it("retains source positions across groups, filtering, and keyboard moves", () => {
@@ -24,27 +33,25 @@ describe("dashboard view", () => {
     expect(move(board.tiles, 0, 2).map((t) => t.id)).toEqual(["b", "c", "a"])
     expect(board.tiles[0].id).toBe("a")
   })
-  it("prioritizes visible reports on each round and limits parallel work to four", async () => {
+  it("defers unseen reports, prioritizes arrivals and limits parallel work to four", async () => {
     const started: number[] = []
     let active = 0
     let peak = 0
-    let visible = 92
+    const indices = Array.from({ length: 100 }, (_, i) => i)
+    expect(requestedReports(indices, [92, 99], false)).toEqual([92, 99])
+    expect(requestedReports(indices.slice(0, 10), [], false)).toEqual(indices.slice(0, 10))
     await Effect.runPromise(
-      runReports(
-        Array.from({ length: 100 }, (_, i) => i),
-        (i) => i === visible,
-        (i) =>
-          Effect.gen(function* () {
-            started.push(i)
-            peak = Math.max(peak, ++active)
-            yield* Effect.yieldNow
-            visible = 99
-            --active
-          }),
+      readReports(requestedReports(indices, [92, 99], true), (i) =>
+        Effect.gen(function* () {
+          started.push(i)
+          peak = Math.max(peak, ++active)
+          yield* Effect.yieldNow
+          --active
+        }),
       ),
     )
     expect(peak).toBe(4)
-    expect(started.slice(0, 5)).toEqual([92, 0, 1, 2, 99])
+    expect(started.slice(0, 5)).toEqual([92, 99, 0, 1, 2])
     expect(new Set(started).size).toBe(100)
   })
   it("stops launching requests on navigation or a filter change", async () => {
@@ -54,21 +61,18 @@ describe("dashboard view", () => {
       Effect.gen(function* () {
         const ready = yield* Deferred.make<void>()
         const fiber = yield* Effect.forkChild(
-          runReports(
-            [0, 1, 2, 3, 4, 5],
-            () => true,
-            (i) =>
-              Effect.gen(function* () {
-                started.push(i)
-                if (started.length === 4) yield* Deferred.succeed(ready, undefined)
-                yield* Effect.never
-              }).pipe(
-                Effect.ensuring(
-                  Effect.sync(() => {
-                    stopped.push(i)
-                  }),
-                ),
+          readReports([0, 1, 2, 3, 4, 5], (i) =>
+            Effect.gen(function* () {
+              started.push(i)
+              if (started.length === 4) yield* Deferred.succeed(ready, undefined)
+              yield* Effect.never
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  stopped.push(i)
+                }),
               ),
+            ),
           ),
         )
         yield* Deferred.await(ready)

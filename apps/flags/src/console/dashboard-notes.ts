@@ -1,7 +1,7 @@
 import type { UI, Child } from "./view"
 
 // Render a small Markdown subset as plain text. No raw HTML, inline styles or executable URLs.
-function inline(h: UI, line: string) {
+function Inline<M>(h: UI<M>, line: string) {
   const tokens = line.split(/(\*\*[^*]+\*\*|\*[^*]+\*|\x60[^\x60]+\x60|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g)
   return tokens.map((token, i) => {
     if (i % 2 === 0) return token
@@ -20,13 +20,13 @@ function inline(h: UI, line: string) {
   })
 }
 
-export function DashboardNote(h: UI, { text }: { text: string }) {
+export function DashboardNote<M>(h: UI<M>, { text }: { text: string }) {
   return h.div.class("dashboard-note").children(
-    text.split(/\r?\n/).flatMap<Child>((line, i) => {
+    text.split(/\r?\n/).flatMap<Child<M>>((line, i) => {
       if (/^-{3,}\s*$/.test(line)) return h.hr.key(String(i))
-      if (/^#{1,3} /.test(line)) return h.h3.key(String(i)).children(inline(h, line.replace(/^#+ /, "")))
-      if (/^[-*] /.test(line)) return h.div.key(String(i)).children("• ", inline(h, line.slice(2)))
-      return [...inline(h, line), h.br]
+      if (/^#{1,3} /.test(line)) return h.h3.key(String(i)).children(Inline(h, line.replace(/^#+ /, "")))
+      if (/^[-*] /.test(line)) return h.div.key(String(i)).children("• ", Inline(h, line.slice(2)))
+      return [...Inline(h, line), h.br]
     }),
   )
 }
