@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "vitest"
 import { Response } from "miniflare"
 import { local } from "../scripts/local.ts"
+import { mac } from "../src/worker/common.ts"
 import { createClient, createQueryClient, renderedFlags } from "../src/sdk.ts"
 import type { QuerySpec, Values, Result } from "../src/core/studio.ts"
 import type { Config } from "../src/core/types.ts"
@@ -431,8 +432,11 @@ it("keeps a joined SQL metric pinned to its underlying model revision", async ()
   expect((await run(env, "metric_listeners", {}, 2)).rows).toEqual([{ value: 0 }])
 })
 
-it("runs an approved, project-scoped Iceberg query through the public Studio and dashboard routes", async () => {
+it("keeps project-scoped Iceberg reports and syncs available through operational account cleanup", async () => {
   let sent = false
+  let pages = 0
+  let received = 1
+  const secret = crypto.randomUUID()
   const query = {
     name: "revenue",
     title: "Revenue",
@@ -464,17 +468,19 @@ it("runs an approved, project-scoped Iceberg query through the public Studio and
   })
   const runtime = await local({
     admin,
-    secret: crypto.randomUUID(),
+    secret,
     lake,
     outboundService: {
       type: "fetcher",
       handler: async (req) => {
-        if (req.method === "GET")
-          return Response.json({ snapshot: "one", rows: [{ id: "a", plan: "plus", total: 12 }] })
+        if (req.method === "GET") {
+          pages++
+          return Response.json({ snapshot: String(pages), rows: [{ id: "a", plan: "plus", total: 12 }] })
+        }
         const { query } = (await req.json()) as { query: string }
         expect(query).toContain("project_id='live'")
         if (query.includes("COUNT(DISTINCT ordinal)"))
-          return Response.json({ success: true, result: { rows: [{ received: 1 }] } })
+          return Response.json({ success: true, result: { rows: [{ received }] } })
         if (query.includes(roster))
           return Response.json({
             success: true,
@@ -487,9 +493,9 @@ it("runs an approved, project-scoped Iceberg query through the public Studio and
     },
   })
   try {
-    const endpoint = (await runtime.ready).origin + "/v1/live/studio"
-    const post = async (body?: unknown, status = 200) => {
-      const response = await fetch(endpoint, {
+    const endpoint = (await runtime.ready).origin + "/v1/live/"
+    const post = async (body?: unknown, status = 200, route = "studio") => {
+      const response = await fetch(endpoint + route, {
         method: body ? "POST" : "GET",
         headers: { Authorization: "Bearer " + admin, "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -525,6 +531,43 @@ it("runs an approved, project-scoped Iceberg query through the public Studio and
       dashboard: { name: "sales", title: "Sales", tiles: [{ ...read, chart: "number" }] },
     })
     expect((await post({ op: "tile", dashboard: "sales", version: 1, index: 0 })).cached).toBe(true)
+
+    const db = await runtime.getD1Database("DB")
+    const members = () => db.prepare("SELECT count(*) AS n FROM audience_members WHERE env='live'").first("n")
+    expect(await members()).toBe(1)
+    received = 0
+    const sync = { op: "syncLake", name: "orders" }
+    expect(await post(sync)).toEqual({ status: "verifying" })
+    await post({ op: "erase", id: "a", confirmed: true }, 200, "privacy")
+    expect(await members()).toBe(0)
+    expect(await post(read)).toMatchObject({ cached: true, stale: true, rows: [{ value: 12 }] })
+    received = 1
+    expect(await post(sync)).toEqual({ status: "ready" })
+    expect(pages).toBe(2)
+
+    // Retained historical rows can still be reported, but cannot restore targeting.
+    const buyers = { name: "members_buyers", version: 1, values: {} }
+    expect((await post({ op: "run", ...buyers })).rows).toEqual([{ user_id: "a" }])
+    await post({ op: "freeze", ...buyers, key: "after" }, 201)
+    expect(await members()).toBe(0)
+
+    // An outstanding pre-upgrade request still blocks until manual confirmation.
+    const legacy = { op: "erase", id: "previous", confirmed: true }
+    await db
+      .prepare("INSERT INTO erasures(env,subject) VALUES('live',?)")
+      .bind(mac(secret, ["analytics-v1", "live", legacy.id]))
+      .run()
+    await post(read, 409)
+    await post(sync, 409)
+    await post({ ...legacy, scope: "operational" }, 409, "privacy")
+    const pending = await post(legacy, 202, "privacy")
+    expect(pending.erasure).toMatchObject({ scope: "historical", reconciled: null })
+    await post(sync, 409)
+    const final = await post({ ...legacy, op: "reconcile" }, 200, "privacy")
+    expect(final.erasure.reconciled).toBeTruthy()
+    await post(read, 409)
+    expect(await post(sync)).toEqual({ status: "ready" })
+    expect((await post(read)).rows).toEqual([{ value: 12 }])
   } finally {
     await runtime.dispose()
   }

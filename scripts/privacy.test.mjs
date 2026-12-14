@@ -182,11 +182,13 @@ test("consent, identity authority and erasure across local Workers", async (t) =
         assert.equal((await ingest.admin("resolve", project, alias)).person_id, unit)
       },
     )
-    await t.test("erasure is scoped, retryable and keeps external deletion pending", async () => {
+    await t.test("operational erasure is scoped, retryable and idempotent", async () => {
       const op = { op: "erase", id: unit, confirmed: true }
       const status = { op: "status", id: unit }
       await call("privacy", op, 401, key)
       await call("privacy", { ...op, confirmed: false }, 400)
+      await call("privacy", { ...op, scope: "historical" }, 409)
+      assert.equal((await call("privacy", status)).erasure, null)
       // An ambiguous failure keeps the safety block. A definitive rejection
       // must release it, even if the first attempt could not reach the journal.
       failPrepare = true
@@ -250,10 +252,12 @@ test("consent, identity authority and erasure across local Workers", async (t) =
       await call("privacy", { ...op, op: "reconcile" }, 409)
       assert.equal((await ingest.send({ event: "Replay", distinct_id: alias }, project)).status, 422)
       failPurge = false
-      const pending = await call("privacy", op, 202)
-      assert(pending.erasure.operational)
-      assert.equal(pending.erasure.reconciled, null)
-      assert.deepEqual(await call("privacy", op, 202), pending)
+      const completed = await call("privacy", op)
+      assert.equal(completed.erasure.scope, "operational")
+      assert(completed.erasure.operational)
+      assert.equal(completed.erasure.reconciled, null)
+      assert.deepEqual(await call("privacy", { ...op, scope: "operational" }), completed)
+      assert.deepEqual(await call("privacy", status), completed)
       assert.equal((await ingest.admin("resolve", project, alias)).person_id, alias)
       assert.deepEqual((await ingest.admin("resolve", project, unit)).properties, {})
       assert.equal((await server.context({ id: unit })).attributes.plan, undefined)
@@ -271,8 +275,8 @@ test("consent, identity authority and erasure across local Workers", async (t) =
         await assert.rejects(server.capture({ id }, { event: "Replay" }), { status: 403 })
       }
       await assert.rejects(server.identify({ id: "another" }, { anonymousId: alias }), { status: 403 })
-      const final = await call("privacy", { ...op, op: "reconcile" })
-      assert(final.erasure.reconciled)
+      await call("privacy", { ...op, op: "reconcile" }, 409)
+      assert.deepEqual(await call("privacy", status), completed)
     })
   } finally {
     process.chdir(cwd)

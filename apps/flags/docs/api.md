@@ -18,7 +18,7 @@ See [governance](governance.md) for the role matrix and endpoints for session, m
 | GET | `history/7` | Read the immutable version 7, including versions outside the last 100 |
 | GET | `key` | `{ key }` for a trusted application in this environment |
 | GET | `experiments/search-layout-v1` | `{ experiment, pending, report }` for this ID even after the flag is removed |
-| POST | `privacy` | [Erasure request, status or operator reconciliation](../../../docs/privacy.md) for an owner or administrator. |
+| POST | `privacy` | [Operational account cleanup and status](../../../docs/privacy.md) for an owner or administrator. Operator reconciliation applies only to pre-upgrade historical requests. |
 | GET | `analytics` | Summarize the last seven UTC days of retained decisions |
 | POST | `analytics` | Filter with `{ days?, key?, subjectId? }` for 1–90 days. Returns totals, breakdown and timeline. Only admins and owners may filter by subject or see recent individual decisions. |
 | GET | `hooks` | HTTPS allowlist, endpoint and latest 30 deliveries |

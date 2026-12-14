@@ -4,6 +4,7 @@ import type { StudioCatalog } from "../core/studio.js"
 
 export type Erase = {
   op: "erase"
+  scope: "operational" | "historical"
   ids: string[]
   subjects: string[]
   units: string[]

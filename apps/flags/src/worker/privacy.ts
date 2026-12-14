@@ -5,6 +5,7 @@ import { subjectId } from "./facts.js"
 import { audienceSubject } from "./audienceProjection.js"
 import { auditStatement, requireAdmin, type Actor } from "./governance.js"
 import { listSources } from "./sources.js"
+import type { Erase } from "./warehousePrivacy.js"
 
 const validId = (v: unknown): v is string =>
   typeof v === "string" &&
@@ -87,7 +88,7 @@ function journal(
 
 // Only person-level experiments use distinct IDs as units. A group assignment
 // belongs to all of its members and must never be deleted by a name collision.
-async function purge(env: Env, name: string, ids: string[]) {
+async function purge(env: Env, name: string, ids: string[], scope: Erase["scope"]) {
   const db = env.DB
   const { results: experiments } = await db
     .prepare("SELECT id FROM experiments WHERE env=? AND json_extract(flag,'$.group') IS NULL")
@@ -141,6 +142,7 @@ async function purge(env: Env, name: string, ids: string[]) {
         headers: { "x-waystone-project": name },
         body: JSON.stringify({
           op: "erase",
+          scope,
           ids: members,
           subjects,
           units,
@@ -156,24 +158,36 @@ export const privacy = (request: Request, env: Env, name: string, actor: Actor) 
   Effect.gen(function* () {
     yield* requireAdmin(actor)
     if (request.method !== "POST") return yield* fault(405, "Use POST")
-    const { id, op, confirmed } = yield* readBody(request)
+    const { id, op, confirmed, scope } = yield* readBody(request)
     if (!validId(id)) return yield* fault(400, "Expected a canonical account ID")
     const subject = subjectId(env, name, id)
     const db = env.DB
     const status = () =>
       dbCall(() =>
         db
-          .prepare("SELECT requested, operational, reconciled FROM erasures WHERE env=? AND subject=?")
+          .prepare("SELECT scope, requested, operational, reconciled FROM erasures WHERE env=? AND subject=?")
           .bind(name, subject)
-          .first<{ requested: number; operational: number | null; reconciled: number | null }>(),
+          .first<{
+            scope: Erase["scope"]
+            requested: number
+            operational: number | null
+            reconciled: number | null
+          }>(),
       )
     const before = yield* status()
     if (op === "status") return json({ erasure: before })
     if ((op !== "erase" && op !== "reconcile") || confirmed !== true)
       return yield* fault(400, "Choose erase or reconcile and confirm explicitly")
+    if (scope !== undefined && scope !== (before?.scope ?? "operational"))
+      return yield* fault(
+        409,
+        "New requests support operational cleanup only. Existing requests retain their scope.",
+      )
     const audit = auditStatement(db, name, actor, "privacy." + op, "Subject " + subject.slice(0, 12))
     if (op === "reconcile") {
-      if (!before?.operational) return yield* fault(409, "Complete operational erasure first")
+      if (before?.scope !== "historical")
+        return yield* fault(409, "Only legacy historical requests require reconciliation")
+      if (!before.operational) return yield* fault(409, "Complete operational erasure first")
       if (!before.reconciled)
         yield* dbCall(() =>
           db.batch([
@@ -194,7 +208,9 @@ export const privacy = (request: Request, env: Env, name: string, actor: Actor) 
         return yield* fault(503, "Configure the independent erasure key on both Workers")
       yield* dbCall(() =>
         db.batch([
-          db.prepare("INSERT OR IGNORE INTO erasures(env,subject) VALUES(?,?)").bind(name, subject),
+          db
+            .prepare("INSERT OR IGNORE INTO erasures(env,subject,scope) VALUES(?,?,'operational')")
+            .bind(name, subject),
           audit,
         ]),
       )
@@ -214,7 +230,7 @@ export const privacy = (request: Request, env: Env, name: string, actor: Actor) 
             ),
           )
         : [id]
-      yield* dbCall(() => purge(env, name, ids))
+      yield* dbCall(() => purge(env, name, ids, before?.scope ?? "operational"))
       if (bridge) yield* journal(bridge, name, id, "purge")
       yield* dbCall(() =>
         db
@@ -224,5 +240,7 @@ export const privacy = (request: Request, env: Env, name: string, actor: Actor) 
       )
     }
     const erasure = yield* status()
-    return json({ erasure }, erasure?.reconciled ? 200 : 202)
+    if (!erasure?.operational)
+      return yield* fault(503, "Operational erasure pending. Retry with the same ID.")
+    return json({ erasure }, erasure.scope === "historical" && !erasure.reconciled ? 202 : 200)
   })

@@ -1,8 +1,8 @@
 # Deleting a person's event history
 
-**MVP requirement, partially implemented.** An administrator should be able to delete a verified person's Waystone-managed history, including pre-login activity linked to the account. This covers the event deletion use case in [PostHog's person API](https://posthog.com/docs/data/persons#deleting-person-data). A consent withdrawal alone leaves existing history intact.
+**Deferred beyond the MVP.** An administrator should be able to delete a verified person's Waystone-managed history, including pre-login activity linked to the account. This covers the event deletion use case in [PostHog's person API](https://posthog.com/docs/data/persons#deleting-person-data). A consent withdrawal alone leaves existing history intact.
 
-The [current procedure](privacy.md) suppresses collection, clears operational records and waits for an operator to confirm external cleanup. The Worker cannot yet delete from Iceberg. The pilot blocks the environment's Studio Iceberg dataset queries and refreshes while a request is pending. Direct catalog readers can still see the underlying rows.
+The [MVP procedure](privacy.md) suppresses collection and clears operational records. Historical queries can still show retained rows. The prototype below runs locally on synthetic data. It is separate from the deployed Workers and the MVP rollout checks.
 
 ## Proposed implementation
 
@@ -31,4 +31,4 @@ The proposed automation covers Waystone's own tables and mapped copies. Track un
 
 Run `uv run --no-project scripts/test-iceberg-erasure.py` from the repository root. The [local test](../scripts/test-iceberg-erasure.py) uses temporary Parquet files, real Iceberg snapshots and a SQLite catalog. It tests the ownership columns of the three ingestion tables, project isolation, pre-login events, duplicate rows, retries, a late append and time travel. In the local catalog, expiring the affected snapshots removed time-travel access but left the original Parquet files on disk until the temporary directory was removed. This does not measure Basin’s managed file cleanup. The test uses synthetic data only.
 
-Before rollout, repeat against an isolated Basin catalog with the real sinks. Interrupt a multi-table job, race a stream write, retry, backfill a mapped source and confirm unaffected accounts and projects remain intact. Check current reports, audience membership, time travel and removal of obsolete files. Measure elapsed time, bytes scanned and rewritten, compute and retained storage for the [cost checks](cost.md).
+Before enabling this future feature, repeat against an isolated Basin catalog with the real sinks. Interrupt a multi-table job, race a stream write, retry, backfill a mapped source and confirm unaffected accounts and projects remain intact. Check current reports, audience membership, time travel and removal of obsolete files. Measure elapsed time, bytes scanned and rewritten, compute and retained storage for the [cost checks](cost.md).

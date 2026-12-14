@@ -638,7 +638,7 @@ export class Warehouse {
     return { ok: true, version }
   }
   private erase(t: Erase, now: number) {
-    if (this.lakeConfig) this.lake.invalidate(this.lakeConfig)
+    if (this.lakeConfig && t.scope !== "operational") this.lake.invalidate(this.lakeConfig)
     const affected = this.privacy.purge(t)
     this.cache.clear()
     const invalid = new Set<string>()

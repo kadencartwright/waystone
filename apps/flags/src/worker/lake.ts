@@ -367,7 +367,7 @@ export class Lake {
   private async available(env: string, epoch: number) {
     if (this.bindings.DB) {
       const blocked = await this.bindings.DB.prepare(
-        "SELECT 1 FROM erasures WHERE env=? AND reconciled IS NULL LIMIT 1",
+        "SELECT 1 FROM erasures WHERE env=? AND scope='historical' AND reconciled IS NULL LIMIT 1",
       )
         .bind(env)
         .first()

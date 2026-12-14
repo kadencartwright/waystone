@@ -2,7 +2,7 @@
 
 Waystone connects product analytics, a warehouse, feature flags and experiments on Cloudflare. In [Studio](docs/studio.md), teams can join product events to business data, build dashboards and serve versioned queries from their application. A team can build an audience from recent behavior, estimate the impact of a change, run a controlled release and send the result to a second person for approval. The application records a product event once. One event can satisfy several metric definitions across independent experiments.
 
-**Migration status** · The local pilot includes a [versioned metric catalog](docs/studio.md#shared-metrics), [Iceberg publishing](docs/iceberg.md), [consent and erasure controls](docs/privacy.md), and a [Series Analytics adapter](docs/series-analytics.md). Keep the current provider serving existing workloads until the [migration checks](docs/acceptance.md) pass.
+**Migration status** · The local pilot includes a [versioned metric catalog](docs/studio.md#shared-metrics), [Iceberg publishing](docs/iceberg.md), [consent and operational account cleanup](docs/privacy.md), and a [Series Analytics adapter](docs/series-analytics.md). Keep the current provider serving existing workloads until the [migration checks](docs/acceptance.md) pass.
 
 ## Run locally
 
