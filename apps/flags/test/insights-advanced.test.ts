@@ -161,9 +161,13 @@ it("finds consecutive transitions per person, active periods and lifecycle, usin
     { label: "2026-11-02", series: "Dormant", value: 1 },
     { label: "2026-11-02", series: "New", value: 1 },
     { label: "2026-11-03", series: "Returning", value: 1 },
-    { label: "2026-11-04", series: "Dormant", value: 1 },
     { label: "2026-11-04", series: "Resurrected", value: 1 },
   ])
+  expect(rows(lifecycle)).not.toContainEqual(
+    expect.objectContaining({ label: "2026-11-04", series: "Dormant" }),
+  )
+  expect(people(lifecycle, "2026-11-04", "Dormant")).toEqual([])
+  expect(people({ ...lifecycle, asOf: asOf + day / 2 }, "2026-11-04", "Dormant")).toEqual(["a"])
   expect(people(lifecycle, "2026-11-04", "Resurrected")).toEqual(["b"])
 })
 
@@ -224,4 +228,42 @@ it("keeps arrow-bearing event pairs distinct, including repeated transitions and
   expect(people(spec, first, "web")).toEqual(["one"])
   expect(people(spec, second, "web")).toEqual(["two"])
   expect(people(spec, second, "app")).toEqual(["three"])
+})
+
+it.each(["neq", "notContains"] as const)(
+  "includes missing and null properties in %s filters and drills",
+  (op) => {
+    const { add, rows, people } = fixture()
+    add("free", "Read", 0, { plan: "free" })
+    add("pro", "Read", 0, { plan: "pro" })
+    add("unset", "Read", 0)
+    add("null", "Read", 0, { plan: null })
+    const filter = { property: "plan", op, value: op === "neq" ? "free" : "ree" }
+    const spec = { ...trend, filters: [filter] }
+    expect(rows(spec).at(-1)?.value).toBe(3)
+    expect(people(spec, "2026-11-04")).toEqual(["null", "pro", "unset"])
+    const present: Insight = { ...spec, dashboardFilters: [{ property: "plan", op: "set", value: "" }] }
+    expect(people(present, "2026-11-04")).toEqual(["pro"])
+  },
+)
+
+it("reports weekly dormancy only after local Sunday midnight, including the Chicago DST transition", () => {
+  const { add, rows, people } = fixture()
+  add("reader", "Read", 7, { plan: "pro" })
+  const boundary = Date.parse("2026-11-08T06:00:00Z")
+  const spec: Insight = {
+    ...trend,
+    kind: "lifecycle",
+    days: 21,
+    interval: "week",
+    breakdown: "plan",
+    timezone: "America/Chicago",
+    asOf: boundary - 1,
+  }
+  const dormant = { label: "2026-11-01", series: "Dormant · pro" }
+  expect(rows(spec)).not.toContainEqual(expect.objectContaining(dormant))
+  expect(people(spec, dormant.label, dormant.series)).toEqual([])
+  const closed = { ...spec, asOf: boundary }
+  expect(rows(closed)).toContainEqual({ ...dormant, value: 1 })
+  expect(people(closed, dormant.label, dormant.series)).toEqual(["reader"])
 })

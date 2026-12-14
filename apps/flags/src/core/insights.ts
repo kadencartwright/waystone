@@ -114,11 +114,14 @@ function filter(f: Filter): string {
     case undefined:
     case "eq":
       return prop + " = " + value
+    // Negative filters include missing and JSON null values. Compose with
+    // "Is set" when only known values should qualify.
     case "neq":
-      return prop + " <> " + value
+      return prop + " IS NOT " + value
     case "contains":
+      return `instr(${prop},${value}) > 0`
     case "notContains":
-      return `instr(${prop},${value}) ${f.op === "contains" ? ">" : "="} 0`
+      return `coalesce(instr(${prop},${value}),0) = 0`
     case "gt":
     case "lt":
       if (!Number.isFinite(Number(f.value))) throw Error("Use a numeric comparison value")
@@ -402,7 +405,9 @@ function compile(spec: Insight, point?: { label: string; series?: string }, coho
   }
   if (spec.kind === "lifecycle") {
     // Keep a pre-window occurrence to distinguish returning and first-time
-    // users. Dormancy is counted only in the first inactive period.
+    // users. Dormancy needs a complete inactive period. Omit the unfinished
+    // value from both the data and drill rather than reporting zero churn.
+    const observable = `(status <> 'Dormant' OR bucket < ${end})`
     const status = joinSeries("status", by && "series")
     const lifecycle = `${data}, _active AS (
       SELECT user_id,series,bucket,lag(bucket) OVER w AS prev,lead(bucket) OVER w AS following
@@ -415,12 +420,14 @@ function compile(spec: Insight, point?: { label: string; series?: string }, coho
       SELECT user_id,series,date(bucket,'+${step} days'),'Dormant' FROM _active
       WHERE following IS NULL OR julianday(following)-julianday(bucket) > ${step}
     ), _points AS (
-      SELECT user_id, bucket AS label,${status} AS series FROM _classified WHERE bucket BETWEEN ${start} AND ${end}
+      SELECT user_id, bucket AS label,${status} AS series FROM _classified
+      WHERE bucket BETWEEN ${start} AND ${end} AND ${observable}
     )`
     if (point) return people(lifecycle)
     return `${lifecycle}, ${axis}, ${groups("_filtered")},
       _status(status) AS (VALUES ('New'),('Returning'),('Resurrected'),('Dormant')),
-      _labels AS (SELECT bucket AS label,${status} AS series FROM _buckets CROSS JOIN _groupset CROSS JOIN _status)
+      _labels AS (SELECT bucket AS label,${status} AS series FROM _buckets CROSS JOIN _groupset CROSS JOIN _status
+        WHERE ${observable})
       SELECT label,series,count(user_id) AS value FROM _labels LEFT JOIN _points USING(label,series)
       GROUP BY label,series ORDER BY label,series`
   }
