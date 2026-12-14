@@ -3,6 +3,7 @@ import { DashboardStore, admin, controls, type RemoteSpecs } from "./dashboards.
 import { compileInsight, compileDrill, isEventMetric } from "../core/insights.js"
 import type { Actor } from "./governance.js"
 import { scheduledDatasets } from "./listenerRun.js"
+import { icebergTables } from "./icebergRelations.js"
 import { Lake, lakes, type LakeEnv, type LakeConfig } from "./lake.js"
 import { changedRows, WarehousePrivacy, type Erase } from "./warehousePrivacy.js"
 import { metricQueries, type MetricSpec, type PublishedMetric } from "../core/metrics.js"
@@ -266,6 +267,7 @@ export class Warehouse {
           return !this.query(name, Number(v)).spec.engine
         }),
       lake: this.lakeConfig ? this.lake.info(this.lakeConfig) : [],
+      iceberg: this.lakeConfig ? icebergTables(this.lakeConfig.datasets) : undefined,
       lakeReports: Object.entries(this.lakeConfig?.reports ?? {}).map(([name, { sql, params }]) => ({
         name,
         params,
@@ -563,18 +565,10 @@ export class Warehouse {
     cacheVariant?: unknown,
   ): Result | Promise<Result> {
     const spec = q.spec
-    if (spec.engine === "basin") {
+    if (spec.engine === "basin" || spec.engine === "iceberg") {
       const config = this.lakeConfig
       check(config, "Iceberg is not configured", 503)
-      return this.lake.query(
-        this.environment,
-        config,
-        spec,
-        q.version,
-        values,
-        q.lakePin ?? this.lake.pin(config, spec),
-        refresh,
-      )
+      return this.lake.query(this.environment, config, spec, q.version, values, q.lakePin, refresh)
     }
     validateValues(spec.params, values)
     const key = JSON.stringify([
@@ -640,7 +634,9 @@ export class Warehouse {
       params: {},
       ...(metric.kind === "sql" && metric.report
         ? { engine: "basin" as const, membershipReport: metric.report }
-        : {}),
+        : metric.kind === "sql" && metric.engine
+          ? { engine: metric.engine }
+          : {}),
     }
     this.save(
       { ...base, chart: "table", name: queries.members.name, title: metric.title + " · Members", sql },
@@ -679,8 +675,8 @@ export class Warehouse {
       )
     }
     const plan = definition(query)
-    const pins = query.engine === "basin" ? {} : this.pins(plan)
-    const lakePin = query.engine === "basin" ? this.lake.pin(this.lakeConfig, query) : undefined
+    const pins = query.engine ? {} : this.pins(plan)
+    const lakePin = query.engine ? this.lake.pin(this.lakeConfig, query) : undefined
     if (!lakePin) {
       const { sql } = select(plan, pins, {}, 0)
       this.db.exec(sql, ...plan.args.map(() => null)).toArray()
@@ -942,12 +938,11 @@ export class Warehouse {
         return this.query(t.name, t.version).spec
       case "remoteReport":
         return this.report(t.report)
-      case "preview":
-        return this.run(
-          { spec: t.query, pins: this.pins(definition(t.query)), createdAt: now, version: 0 },
-          t.values,
-          true,
-        )
+      case "preview": {
+        const plan = definition(t.query)
+        const pins = t.query.engine ? {} : this.pins(plan)
+        return this.run({ spec: t.query, pins, createdAt: now, version: 0 }, t.values, true)
+      }
       case "tile":
         return this.tile(t, t.actor)
       case "drill":

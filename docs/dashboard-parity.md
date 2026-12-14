@@ -46,13 +46,14 @@ Compare [PostHog insight types](https://posthog.com/docs/product-analytics/insig
 | Workflow | PostHog | Waystone today | Coverage |
 | --- | --- | --- | --- |
 | Core visualizations | Number, table, line and bar | Numbers, tables, lines and grouped bars | Available |
-| Chart variety and formatting | Cumulative plots, distributions, unit formatting and more | 13 displays including area, cumulative, stacked, horizontal, pie, donut, heatmap, funnel and scatter. Number, percent, USD and duration units | Available |
+| Chart variety and formatting | Cumulative plots, distributions, unit formatting and more | [15 displays](chart-design.md) including cumulative, stacked, scatter, heatmap, funnel, flow and journey. Number, percent, USD and duration units | Available |
 | Trends and comparisons | Multiple events, formulas and prior-period comparisons | Up to six events, formulas and prior-period comparison | Available |
 | Breakdowns | Multiple property and cohort options | Up to two top-level properties, all or any conditions and an additional dashboard filter group. Cohorts filter the population | Partial |
-| Funnels | Conversion, drop-off and changes over time | Two to five ordered steps, drop-off, conversion and final conversion by entry date. One window and first entry per person | Partial |
+| Funnels | [Multiple step orders, conversion, drop-off and trends](https://posthog.com/docs/product-analytics/funnels) | [Two to five ordered steps](chart-design.md#funnels), segment comparison, drop-off and conversion by entry date. One window from each person’s first entry | Partial |
 | Retention | Cohort grid and return analysis | Curves and cohort grids for exact or on-or-after daily and weekly returns | Available |
-| Paths, stickiness and lifecycle | Dedicated insight builders | Three builders. Paths count selected-event transitions within recorded sessions or across them. Lifecycle depends on available history | Partial |
-| SQL and warehouse | Explore events and warehouse tables with HogQL | Local SQLite and operator-registered Basin reports. HogQL requires translation. No arbitrary cross-engine joins | Partial |
+| Paths | [Explore paths from chosen start or end points](https://posthog.com/docs/product-analytics/paths) | [Flow and matrix](chart-design.md#paths-and-transition-matrices) compare consecutive pairs. [Journeys](chart-design.md#journeys) follow the first five selected events per person or recorded session. No arbitrary start or end anchors | Partial |
+| Stickiness and lifecycle | Dedicated insight builders | Count distinct active days or weeks and classify new, returning, resurrected and dormant users. Lifecycle depends on available history | Partial |
+| SQL and warehouse | Explore events and warehouse tables with HogQL | SQL editor with syntax highlighting for local SQLite and Iceberg through Basin SQL. Approved Basin reports are read-only. HogQL requires translation. No arbitrary cross-engine joins | Partial |
 | App query endpoints | Versioned endpoints for saved reports | Revocable per-revision credentials and typed parameters | Available |
 | Live product widgets | Embed product views such as an experiments list | Experiment activity from projected exposures and outcomes. The experiment report provides inference and authoritative attribution | Partial |
 
@@ -75,6 +76,7 @@ Compare [access controls](https://posthog.com/docs/settings/access-control), [sh
 ## What the pilot proves
 
 - The [browser suite](../apps/flags/scripts/test-studio.ts) opens a 100-tile board and verifies that the last tile waits until scrolling. It covers responsive layouts, public sharing, revocation, charts, CSV and PNG export, bulk archive, restore and an owner-only remote report.
+- The [chart tests](../apps/flags/scripts/test-charts.ts) check funnel proportions, keyboard selection in the matrix, journey drilldown and narrow screens. The [journey SQL tests](../apps/flags/test/journey-sql.test.ts) check the underlying sequences.
 - The [Worker tests](../apps/flags/test/dashboard-store.test.ts) cover private access, redacted layout edits, choices, cohort-aware cache isolation, drilldown, archive transactions and fixed external views. [Delivery tests](../apps/flags/test/dashboard-delivery.test.ts) run against simulated destinations.
 - The [demo](../scripts/demo.mjs) and [MCP tests](../scripts/mcp.test.mjs) exercise synthetic Series Analytics data, revision checks, isolated credential scopes and independently reviewed changes.
 

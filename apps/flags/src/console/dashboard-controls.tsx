@@ -1,5 +1,5 @@
-import { useState } from "react"
-import { Plus, X } from "lucide-react"
+import { screen } from "./screen"
+import { Plus, X } from "./icons"
 import type { DashboardFilters, DashboardVariable, Values } from "../core/studio"
 import { Identifier } from "./studio-ui"
 
@@ -362,69 +362,68 @@ export function VariableFields({
 
 export type DashboardInput = { variables?: Values; filters?: DashboardFilters }
 
-export function ViewControls({
-  variables = [],
-  admin,
-  cohorts,
-  apply,
-}: {
-  variables?: DashboardVariable[]
-  admin: boolean
-  cohorts?: string[]
-  apply: (next: DashboardInput) => void
-}) {
-  const [filters, setFilters] = useState<DashboardFilters>({})
-  const [values, setValues] = useState<Values>({})
-  const visible = variables.filter((item) => admin || item.options?.length)
-  return (
-    <form
-      className="stack dashboard-filters"
-      onSubmit={(e) => {
-        e.preventDefault()
-        apply({ variables: values, filters })
-      }}
-    >
-      {visible.length > 0 && (
-        <div className="studio-fields">
-          {visible.map((item) => {
-            const selected = values[item.key] ?? item.default
-            const update = (value: Scalar) => setValues({ ...values, [item.key]: value })
-            return (
-              <label key={item.key}>
-                {item.label}
-                {item.options?.length ? (
-                  <select
-                    value={item.options.findIndex((o) => o.value === selected)}
-                    onChange={(e) => update(item.options![Number(e.target.value)].value)}
-                  >
-                    {item.options.map((option, index) => (
-                      <option key={index} value={index}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <ScalarField type={item.type} value={selected} change={update} />
-                )}
-              </label>
-            )
-          })}
+export const ViewControls = screen(
+  "ViewControls",
+  (_: {
+    variables?: DashboardVariable[]
+    admin: boolean
+    cohorts?: string[]
+    apply: (next: DashboardInput) => void
+  }) => ({ filters: {} as DashboardFilters, values: {} as Values }),
+  (ui, { variables = [], admin, cohorts, apply }) => {
+    const [filters, setFilters] = ui.bind("filters")
+    const [values, setValues] = ui.bind("values")
+    const visible = variables.filter((item) => admin || item.options?.length)
+    return (
+      <form
+        className="stack dashboard-filters"
+        onSubmit={(e) => {
+          e.preventDefault()
+          apply({ variables: values, filters })
+        }}
+      >
+        {visible.length > 0 && (
+          <div className="studio-fields">
+            {visible.map((item) => {
+              const selected = values[item.key] ?? item.default
+              const update = (value: Scalar) => setValues({ ...values, [item.key]: value })
+              return (
+                <label key={item.key}>
+                  {item.label}
+                  {item.options?.length ? (
+                    <select
+                      value={item.options.findIndex((o) => o.value === selected)}
+                      onChange={(e) => update(item.options![Number(e.target.value)].value)}
+                    >
+                      {item.options.map((option, index) => (
+                        <option key={index} value={index}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <ScalarField type={item.type} value={selected} change={update} />
+                  )}
+                </label>
+              )
+            })}
+          </div>
+        )}
+        <FilterFields value={filters} change={setFilters} admin={admin} cohorts={cohorts} />
+        <div className="inline studio-wrap">
+          <button className="primary">Apply filters</button>
+          <button
+            type="button"
+            onClick={() => {
+              setFilters({})
+              setValues({})
+              apply({})
+            }}
+          >
+            Reset to saved
+          </button>
         </div>
-      )}
-      <FilterFields value={filters} change={setFilters} admin={admin} cohorts={cohorts} />
-      <div className="inline studio-wrap">
-        <button className="primary">Apply filters</button>
-        <button
-          type="button"
-          onClick={() => {
-            setFilters({})
-            setValues({})
-            apply({})
-          }}
-        >
-          Reset to saved
-        </button>
-      </div>
-    </form>
-  )
-}
+      </form>
+    )
+  },
+)

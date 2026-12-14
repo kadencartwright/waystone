@@ -1,5 +1,5 @@
-import { useState } from "react"
-import { ArrowUp, FlaskConical, Plus, Trash2 } from "lucide-react"
+import { screen } from "./screen"
+import { ArrowUp, FlaskConical, Plus, Trash2 } from "./icons"
 import { isNumeric, metricsFor } from "../core/measurement.js"
 import { validateConfig } from "../core/engine.js"
 import type { Condition, Config, Experiment, Flag, Metric, Operator, Rule, Variant } from "../core/types.js"
@@ -948,271 +948,276 @@ function ExperimentFields({
   )
 }
 
-export function FlagEditor({
-  flag,
-  original,
-  config,
-  close,
-  update,
-}: {
-  flag: Flag
-  original?: string
-  config: Config
-  close: () => void
-  update: (config: Config) => void
-}) {
-  const [form, setForm] = useState(() => toForm(flag))
-  const [tab, setTab] = useState("Settings")
-  const [selected, setSelected] = useState("")
-  const [raw, setRaw] = useState("")
-  const [error, setError] = useState("")
-  const patch = (p: Partial<Form>) => setForm({ ...form, ...p })
-  const variants = form.variants
-  const subject = form.experiment ? "experiment" : "flag"
-  function checked(next?: Flag): Config {
-    const flags = config.flags.flatMap((f) => (f.key === original ? (next ? [next] : []) : [f]))
-    if (!original && next) flags.push(next)
-    return validateConfig({ ...config, flags })
-  }
-  function attempt(action: () => void) {
-    setError("")
-    try {
-      action()
-    } catch (err) {
-      setError(errorText(err))
+export const FlagEditor = screen(
+  "FlagEditor",
+  ({
+    flag,
+  }: {
+    flag: Flag
+    original?: string
+    config: Config
+    close: () => void
+    update: (config: Config) => void
+  }) => ({ form: toForm(flag), tab: "Settings", selected: "", raw: "", error: "" }),
+  (ui, { flag, original, config, close, update }) => {
+    const [form, setForm] = ui.bind("form")
+    const [tab, setTab] = ui.bind("tab")
+    const [selected, setSelected] = ui.bind("selected")
+    const [raw, setRaw] = ui.bind("raw")
+    const [error, setError] = ui.bind("error")
+    const patch = (p: Partial<Form>) => setForm({ ...form, ...p })
+    const variants = form.variants
+    const subject = form.experiment ? "experiment" : "flag"
+    function checked(next?: Flag): Config {
+      const flags = config.flags.flatMap((f) => (f.key === original ? (next ? [next] : []) : [f]))
+      if (!original && next) flags.push(next)
+      return validateConfig({ ...config, flags })
     }
-  }
-  function switchTab(next: string) {
-    if (next === tab) return
-    attempt(() => {
-      if (next === "JSON") setRaw(pretty(toFlag(form)))
-      if (tab === "JSON") {
-        const parsed: Flag = JSON.parse(raw)
-        if (!parsed) throw new Error("Enter a flag object.")
-        checked(parsed)
-        setForm(toForm(parsed))
+    function attempt(action: () => void) {
+      setError("")
+      try {
+        action()
+      } catch (err) {
+        setError(errorText(err))
       }
-      setTab(next)
-    })
-  }
-  function remove(variant: DraftVariant) {
-    const next = removeVariant(variants, form.rules, variant)
-    if (form.experiment?.control === variant.id)
-      throw new Error("Select another control before removing this variant.")
-    if (
-      !window.confirm(
-        `Remove ${variant.key}? Its traffic will be shared equally among the remaining variants.`,
+    }
+    function switchTab(next: string) {
+      if (next === tab) return
+      attempt(() => {
+        if (next === "JSON") setRaw(pretty(toFlag(form)))
+        if (tab === "JSON") {
+          const parsed: Flag = JSON.parse(raw)
+          if (!parsed) throw new Error("Enter a flag object.")
+          checked(parsed)
+          setForm(toForm(parsed))
+        }
+        setTab(next)
+      })
+    }
+    function remove(variant: DraftVariant) {
+      const next = removeVariant(variants, form.rules, variant)
+      if (form.experiment?.control === variant.id)
+        throw new Error("Select another control before removing this variant.")
+      if (
+        !window.confirm(
+          `Remove ${variant.key}? Its traffic will be shared equally among the remaining variants.`,
+        )
       )
-    )
-      return
-    patch({ ...next, fallback: form.fallback === variant.id ? next.variants[0].id : form.fallback })
-  }
-  function startExperiment() {
-    if (variants.length < 2 || variants.some((v) => !(v.weight > 0)))
-      throw new Error(
-        "In Settings, give at least two variants traffic. Every variant needs a positive weight.",
+        return
+      patch({ ...next, fallback: form.fallback === variant.id ? next.variants[0].id : form.fallback })
+    }
+    function startExperiment() {
+      if (variants.length < 2 || variants.some((v) => !(v.weight > 0)))
+        throw new Error(
+          "In Settings, give at least two variants traffic. Every variant needs a positive weight.",
+        )
+      if (form.rules.some((r) => r.bucketBy))
+        throw new Error(
+          "In Targeting, remove property bucketing from each rule. Experiments require a shared subject or group ID.",
+        )
+      if (form.rules.some((r) => r.weights || r.variant))
+        throw new Error(
+          "In Targeting, set Serve to Weighted split for every rule. Experiments require one shared split.",
+        )
+      setSelected("")
+      patch({ experiment: experimentDefaults(form.fallback) })
+    }
+    function endExperiment() {
+      const chosen = variants.find((v) => v.id === selected)
+      if (!chosen) throw new Error("Select a variant to serve.")
+      if (
+        !window.confirm(
+          `Serve ${chosen.key} to all matching traffic after publication? This ends enrollment and removes any layer restriction. The fallback stays unchanged.`,
+        )
       )
-    if (form.rules.some((r) => r.bucketBy))
-      throw new Error(
-        "In Targeting, remove property bucketing from each rule. Experiments require a shared subject or group ID.",
-      )
-    if (form.rules.some((r) => r.weights || r.variant))
-      throw new Error(
-        "In Targeting, set Serve to Weighted split for every rule. Experiments require one shared split.",
-      )
-    setSelected("")
-    patch({ experiment: experimentDefaults(form.fallback) })
-  }
-  function endExperiment() {
-    const chosen = variants.find((v) => v.id === selected)
-    if (!chosen) throw new Error("Select a variant to serve.")
-    if (
-      !window.confirm(
-        `Serve ${chosen.key} to all matching traffic after publication? This ends enrollment and removes any layer restriction. The fallback stays unchanged.`,
-      )
-    )
-      return
-    patch({
-      experiment: undefined,
-      variants: variants.map((v) => ({ ...v, weight: v === chosen ? 10000 : 0 })),
-    })
-    setSelected("")
-    setTab("Settings")
-  }
-  return (
-    <Modal title={original ? `Edit ${subject}` : `New ${subject}`} label={original} close={close} wide>
-      <div className="tabs">
-        {["Settings", "Targeting", "Experiment", "JSON"].map((name) => (
-          <button key={name} aria-pressed={tab === name} onClick={() => switchTab(name)}>
-            {name}
-          </button>
-        ))}
-      </div>
-      <div className="modal-body stack" key={tab}>
-        {tab === "Settings" && (
-          <>
-            <div className="inline bottom">
-              <label className="grow">
-                Flag key
+        return
+      patch({
+        experiment: undefined,
+        variants: variants.map((v) => ({ ...v, weight: v === chosen ? 10000 : 0 })),
+      })
+      setSelected("")
+      setTab("Settings")
+    }
+    return (
+      <Modal title={original ? `Edit ${subject}` : `New ${subject}`} label={original} close={close} wide>
+        <div className="tabs">
+          {["Settings", "Targeting", "Experiment", "JSON"].map((name) => (
+            <button key={name} aria-pressed={tab === name} onClick={() => switchTab(name)}>
+              {name}
+            </button>
+          ))}
+        </div>
+        <div className="modal-body stack" key={tab}>
+          {tab === "Settings" && (
+            <>
+              <div className="inline bottom">
+                <label className="grow">
+                  Flag key
+                  <input
+                    value={form.key}
+                    placeholder="checkout-redesign"
+                    spellCheck={false}
+                    onChange={(e) => patch({ key: e.target.value })}
+                  />
+                </label>
+                <div className="inline status">
+                  <Toggle
+                    on={form.enabled}
+                    label="Enabled"
+                    change={() => patch({ enabled: !form.enabled })}
+                  />
+                  {form.enabled ? "Enabled" : "Disabled"}
+                </div>
+              </div>
+              <label>
+                Description
                 <input
-                  value={form.key}
-                  placeholder="checkout-redesign"
-                  spellCheck={false}
-                  onChange={(e) => patch({ key: e.target.value })}
+                  value={form.description ?? ""}
+                  placeholder="What does this flag control?"
+                  onChange={(e) => patch({ description: e.target.value })}
                 />
               </label>
-              <div className="inline status">
-                <Toggle on={form.enabled} label="Enabled" change={() => patch({ enabled: !form.enabled })} />
-                {form.enabled ? "Enabled" : "Disabled"}
+              <div className="between">
+                <div>
+                  <h3>Browser access</h3>
+                  <small>
+                    Allow this flag’s payload in scoped browser sessions. Keep sensitive values server-only.
+                  </small>
+                </div>
+                <Toggle
+                  label="Allow browser access"
+                  on={!!form.browser}
+                  change={() => patch({ browser: form.browser ? undefined : true })}
+                />
               </div>
-            </div>
-            <label>
-              Description
-              <input
-                value={form.description ?? ""}
-                placeholder="What does this flag control?"
-                onChange={(e) => patch({ description: e.target.value })}
-              />
-            </label>
-            <div className="between">
-              <div>
-                <h3>Browser access</h3>
-                <small>
-                  Allow this flag’s payload in scoped browser sessions. Keep sensitive values server-only.
-                </small>
-              </div>
-              <Toggle
-                label="Allow browser access"
-                on={!!form.browser}
-                change={() => patch({ browser: form.browser ? undefined : true })}
-              />
-            </div>
-            <VariantGrid
-              existing={Boolean(original)}
-              flagKey={form.key}
-              variables={form.variables}
-              variants={variants}
-              reserved={config.flags
-                .filter((f) => f.key !== original)
-                .flatMap((f) => f.variables?.map((v) => v.key) ?? [])}
-              experiment={Boolean(form.experiment)}
-              change={patch}
-              add={(copy) => patch(addVariant(variants, form.rules, form.variables, copy))}
-              remove={remove}
-              attempt={attempt}
-            />
-            <VariantSelect
-              label="Fallback when disabled or unmatched"
-              value={form.fallback}
-              variants={variants}
-              change={(fallback) => patch({ fallback })}
-            />
-            <p>
-              Use Targeting to set rollout and audiences. The default rule sends everyone through the variant
-              split.
-            </p>
-          </>
-        )}
-        {tab === "Targeting" && <Targeting {...{ form, config }} update={patch} />}
-        {tab === "Experiment" &&
-          (form.experiment ? (
-            <>
-              <ExperimentFields
-                config={config}
-                experiment={form.experiment}
+              <VariantGrid
+                existing={Boolean(original)}
+                flagKey={form.key}
+                variables={form.variables}
                 variants={variants}
-                update={(p) => patch({ experiment: { ...form.experiment!, ...p } })}
+                reserved={config.flags
+                  .filter((f) => f.key !== original)
+                  .flatMap((f) => f.variables?.map((v) => v.key) ?? [])}
+                experiment={Boolean(form.experiment)}
+                change={patch}
+                add={(copy) => patch(addVariant(variants, form.rules, form.variables, copy))}
+                remove={remove}
+                attempt={attempt}
               />
-              <section className="card stack pad">
-                <h3>End experiment</h3>
+              <VariantSelect
+                label="Fallback when disabled or unmatched"
+                value={form.fallback}
+                variants={variants}
+                change={(fallback) => patch({ fallback })}
+              />
+              <p>
+                Use Targeting to set rollout and audiences. The default rule sends everyone through the
+                variant split.
+              </p>
+            </>
+          )}
+          {tab === "Targeting" && <Targeting {...{ form, config }} update={patch} />}
+          {tab === "Experiment" &&
+            (form.experiment ? (
+              <>
+                <ExperimentFields
+                  config={config}
+                  experiment={form.experiment}
+                  variants={variants}
+                  update={(p) => patch({ experiment: { ...form.experiment!, ...p } })}
+                />
+                <section className="card stack pad">
+                  <h3>End experiment</h3>
+                  <p>
+                    Keep all values and targeting rules. After publication one variant gets all matching
+                    traffic, including units outside the experiment layer. Past results remain available by
+                    experiment ID.
+                  </p>
+                  <label>
+                    Variant to keep
+                    <select value={selected} onChange={(e) => setSelected(e.target.value)}>
+                      <option value="">Select a variant</option>
+                      {variants.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name ?? v.key} {v.name && "(" + v.key + ")"}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button className="start" disabled={!selected} onClick={() => attempt(endExperiment)}>
+                    End and serve variant
+                  </button>
+                </section>
+              </>
+            ) : (
+              <>
+                <h3>Test these variants</h3>
                 <p>
-                  Keep all values and targeting rules. After publication one variant gets all matching
-                  traffic, including units outside the experiment layer. Past results remain available by
-                  experiment ID.
+                  Measure one conversion event and optional guardrails. Each audience uses the same weighted
+                  split. Give every variant traffic in Settings and remove forced variants and custom splits
+                  in Targeting.
                 </p>
-                <label>
-                  Variant to keep
-                  <select value={selected} onChange={(e) => setSelected(e.target.value)}>
-                    <option value="">Select a variant</option>
-                    {variants.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.name ?? v.key} {v.name && "(" + v.key + ")"}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <button className="start" disabled={!selected} onClick={() => attempt(endExperiment)}>
-                  End and serve variant
+                <p>
+                  Adding an experiment ID changes assignment buckets. Review the impact in Simulator before
+                  publishing.
+                </p>
+                <button className="start" onClick={() => attempt(startExperiment)}>
+                  <FlaskConical />
+                  Set up experiment
                 </button>
-              </section>
-            </>
-          ) : (
-            <>
-              <h3>Test these variants</h3>
-              <p>
-                Measure one conversion event and optional guardrails. Each audience uses the same weighted
-                split. Give every variant traffic in Settings and remove forced variants and custom splits in
-                Targeting.
-              </p>
-              <p>
-                Adding an experiment ID changes assignment buckets. Review the impact in Simulator before
-                publishing.
-              </p>
-              <button className="start" onClick={() => attempt(startExperiment)}>
-                <FlaskConical />
-                Set up experiment
-              </button>
-            </>
-          ))}
-        {tab === "JSON" && (
-          <textarea
-            rows={20}
-            aria-label="Flag JSON"
-            spellCheck={false}
-            value={raw}
-            onChange={(e) => setRaw(e.target.value)}
-          />
-        )}
-      </div>
-      <footer>
-        {error && <Alert>{error}</Alert>}
-        {original && (
+              </>
+            ))}
+          {tab === "JSON" && (
+            <textarea
+              rows={20}
+              aria-label="Flag JSON"
+              spellCheck={false}
+              value={raw}
+              onChange={(e) => setRaw(e.target.value)}
+            />
+          )}
+        </div>
+        <footer>
+          {error && <Alert>{error}</Alert>}
+          {original && (
+            <button
+              className="danger"
+              onClick={() => {
+                if (window.confirm(`Remove flag ${original} from the draft?`))
+                  attempt(() => update(checked()))
+              }}
+            >
+              <Trash2 />
+              Delete
+            </button>
+          )}
+          <button onClick={close}>Cancel</button>
           <button
-            className="danger"
-            onClick={() => {
-              if (window.confirm(`Remove flag ${original} from the draft?`)) attempt(() => update(checked()))
-            }}
+            className="primary"
+            onClick={() =>
+              attempt(() => {
+                const next = tab === "JSON" ? JSON.parse(raw) : toFlag(form)
+                if (!next) throw new Error("Enter a flag object.")
+                if (tab !== "JSON" && !next.key.trim()) {
+                  setTab("Settings")
+                  throw new Error("Choose a flag key.")
+                }
+                if (
+                  tab !== "JSON" &&
+                  next.experiment &&
+                  (!next.experiment.id || !next.experiment.primary.key)
+                ) {
+                  setTab("Experiment")
+                  throw new Error("Set an experiment ID and primary event.")
+                }
+                update(checked(next))
+              })
+            }
           >
-            <Trash2 />
-            Delete
+            Save draft
           </button>
-        )}
-        <button onClick={close}>Cancel</button>
-        <button
-          className="primary"
-          onClick={() =>
-            attempt(() => {
-              const next = tab === "JSON" ? JSON.parse(raw) : toFlag(form)
-              if (!next) throw new Error("Enter a flag object.")
-              if (tab !== "JSON" && !next.key.trim()) {
-                setTab("Settings")
-                throw new Error("Choose a flag key.")
-              }
-              if (
-                tab !== "JSON" &&
-                next.experiment &&
-                (!next.experiment.id || !next.experiment.primary.key)
-              ) {
-                setTab("Experiment")
-                throw new Error("Set an experiment ID and primary event.")
-              }
-              update(checked(next))
-            })
-          }
-        >
-          Save draft
-        </button>
-      </footer>
-    </Modal>
-  )
-}
+        </footer>
+      </Modal>
+    )
+  },
+)

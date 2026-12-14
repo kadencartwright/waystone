@@ -1,0 +1,223 @@
+import { parse, type Expr, type OrderByStatement, type Statement } from "pgsql-ast-parser"
+import { check, StudioError, type Plan } from "./studioSql.js"
+
+// The catalog token can read multiple projects. Treat the parser only as a
+// front end. Emit SQL from a closed set of nodes, never the submitted text.
+// Only a named, scoped relation or an earlier lexical CTE can be a table.
+const functions = new Set(
+  `
+  count min max sum avg median stddev stddev_samp stddev_pop variance var_samp var_pop
+  approx_distinct approx_median approx_percentile_cont corr covar_pop covar_samp bool_and bool_or
+  row_number rank dense_rank percent_rank cume_dist ntile lag lead first_value last_value nth_value
+  abs ceil ceiling floor power sqrt ln log exp mod round trunc sign greatest least coalesce nullif
+  upper lower length char_length octet_length trim ltrim rtrim replace concat concat_ws starts_with
+  ends_with split_part substr regexp_like regexp_match regexp_replace string_agg
+  date_trunc date_part date_bin to_date to_char to_timestamp to_timestamp_millis to_timestamp_seconds
+  to_timestamp_micros to_timestamp_nanos from_unixtime now
+  json_get json_get_str json_get_int json_get_float json_get_bool json_as_text json_contains
+`
+    .trim()
+    .split(/\s+/),
+)
+const operators = new Set([
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "||",
+  "=",
+  "!=",
+  "<>",
+  "<",
+  ">",
+  "<=",
+  ">=",
+  "AND",
+  "OR",
+  "IN",
+  "NOT IN",
+  "LIKE",
+  "NOT LIKE",
+  "ILIKE",
+  "NOT ILIKE",
+])
+const types = new Set([
+  "bigint",
+  "int",
+  "integer",
+  "float",
+  "double",
+  "double precision",
+  "real",
+  "varchar",
+  "text",
+  "boolean",
+  "timestamp",
+  "date",
+])
+function id(name: string) {
+  check(/^[a-z_][a-z0-9_]*$/.test(name) && !name.startsWith("ws_"), "Use simple lowercase identifiers")
+  return '"' + name + '"'
+}
+const unsupported = "Unsupported Iceberg SQL. Use SELECT, joins, aggregates or non-recursive WITH queries."
+
+export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
+  const tables = new Set<string>()
+  let index = 0
+  // sqlPlan has already replaced both literals and :parameters with placeholders.
+  // Keep their positions even if the parser normalizes a LIMIT or another clause.
+  const source = plan.text.replace(/\?/g, () => "$" + ++index)
+  let statements: Statement[]
+  try {
+    statements = parse(source)
+  } catch {
+    throw new StudioError("Check the Iceberg SQL syntax. Use a single SELECT or WITH query.")
+  }
+  check(statements.length === 1, unsupported)
+  function query(node: Statement, visible: ReadonlySet<string>): string {
+    if (node.type === "with") {
+      const scope = new Set(visible)
+      const parts = node.bind.map(({ alias, statement }) => {
+        const name = alias.name
+        check(!scope.has(name) && !catalog.has(name), "Choose a unique CTE name outside the Iceberg catalog")
+        const body = query(statement, scope)
+        scope.add(name)
+        return id(name) + " AS (" + body + ")"
+      })
+      return "WITH " + parts.join(", ") + " " + query(node.in, scope)
+    }
+    if (node.type === "union" || node.type === "union all")
+      return query(node.left, visible) + " " + node.type.toUpperCase() + " " + query(node.right, visible)
+    check(
+      node.type === "select" &&
+        node.columns?.length &&
+        !node.for &&
+        !node.skip &&
+        !Array.isArray(node.distinct),
+      unsupported,
+    )
+    const expressions = (items: Expr[]) => items.map(expr).join(", ")
+    const order = (items?: OrderByStatement[] | null) =>
+      items?.length
+        ? " ORDER BY " +
+          items
+            .map(
+              ({ by, order, nulls }) =>
+                expr(by) + (order ? " " + order : "") + (nulls ? " NULLS " + nulls : ""),
+            )
+            .join(", ")
+        : ""
+    function expr(x: Expr): string {
+      switch (x.type) {
+        case "ref":
+          check(!x.table?.schema, unsupported)
+          return (x.table ? id(x.table.name) + "." : "") + (x.name === "*" ? "*" : id(x.name))
+        case "parameter":
+          check(/^\$[1-9][0-9]*$/.test(x.name) && Number(x.name.slice(1)) <= index, unsupported)
+          return x.name
+        case "integer":
+        case "numeric":
+          check(
+            Number.isFinite(x.value) && (!Number.isInteger(x.value) || Number.isSafeInteger(x.value)),
+            "Use a safe numeric literal",
+          )
+          return String(x.value)
+        case "boolean":
+          return x.value ? "TRUE" : "FALSE"
+        case "null":
+          return "NULL"
+        case "binary":
+          check(!x.opSchema && operators.has(x.op), unsupported)
+          return "(" + expr(x.left) + " " + x.op + " " + expr(x.right) + ")"
+        case "unary":
+          check(!x.opSchema, unsupported)
+          return x.op.startsWith("IS ")
+            ? "(" + expr(x.operand) + " " + x.op + ")"
+            : "(" + x.op + " " + expr(x.operand) + ")"
+        case "ternary":
+          return "(" + expr(x.value) + " " + x.op + " " + expr(x.lo) + " AND " + expr(x.hi) + ")"
+        case "list":
+          return "(" + expressions(x.expressions) + ")"
+        case "select":
+        case "union":
+        case "union all":
+        case "with":
+          return "(" + query(x, visible) + ")"
+        case "case":
+          return (
+            "CASE" +
+            (x.value ? " " + expr(x.value) : "") +
+            x.whens.map((w) => " WHEN " + expr(w.when) + " THEN " + expr(w.value)).join("") +
+            (x.else ? " ELSE " + expr(x.else) : "") +
+            " END"
+          )
+        case "cast":
+          check(!x.to.kind && !x.to.schema && !x.to.config && types.has(x.to.name), unsupported)
+          return "CAST(" + expr(x.operand) + " AS " + x.to.name + ")"
+        case "extract":
+          check(
+            /^(year|month|day|hour|minute|second|epoch|week|quarter|dow|doy)$/i.test(x.field.name),
+            unsupported,
+          )
+          return "EXTRACT(" + x.field.name + " FROM " + expr(x.from) + ")"
+        case "call": {
+          const name = x.function.name
+          check(!x.function.schema && !x.withinGroup, unsupported)
+          if (name === "exists" && x.args.length === 1 && x.args[0].type === "select")
+            return "EXISTS " + expr(x.args[0])
+          check(functions.has(name), "Unsupported Iceberg function " + name)
+          const call =
+            name +
+            "(" +
+            (x.distinct === "distinct" ? "DISTINCT " : "") +
+            expressions(x.args) +
+            order(x.orderBy) +
+            ")"
+          const filter = x.filter ? " FILTER (WHERE " + expr(x.filter) + ")" : ""
+          const partition = x.over?.partitionBy ? "PARTITION BY " + expressions(x.over.partitionBy) : ""
+          return call + filter + (x.over ? " OVER (" + partition + order(x.over.orderBy) + ")" : "")
+        }
+        default:
+          throw new StudioError(unsupported)
+      }
+    }
+    let sql =
+      "SELECT " +
+      (node.distinct === "distinct" ? "DISTINCT " : "") +
+      node.columns.map((c) => expr(c.expr) + (c.alias ? " AS " + id(c.alias.name) : "")).join(", ")
+    for (const [i, from] of (node.from ?? []).entries()) {
+      check(!from.lateral && from.type !== "call", "Use Iceberg tables or SELECT subqueries in FROM")
+      const join = from.join
+      sql += !i ? " FROM " : join ? " " + join.type + " " : ", "
+      if (from.type === "statement") {
+        check(!from.columnNames, unsupported)
+        sql += "(" + query(from.statement, visible) + ") AS " + id(from.alias)
+      } else {
+        const { name, alias, schema, columnNames } = from.name
+        check(!schema && !columnNames, "Use unqualified names from Browse tables")
+        if (!visible.has(name)) {
+          check(catalog.has(name), "Unknown Iceberg table " + name + ". Choose a table from Browse tables.")
+          tables.add(name)
+        }
+        sql += id(name) + (alias ? " AS " + id(alias) : "")
+      }
+      if (join?.on) sql += " ON " + expr(join.on)
+      if (join?.using) sql += " USING (" + join.using.map((k) => id(k.name)).join(", ") + ")"
+    }
+    if (node.where) sql += " WHERE " + expr(node.where)
+    if (node.groupBy) sql += " GROUP BY " + expressions(node.groupBy)
+    if (node.having) sql += " HAVING " + expr(node.having)
+    sql += order(node.orderBy)
+    if (node.limit?.limit) sql += " LIMIT " + expr(node.limit.limit)
+    if (node.limit?.offset) sql += " OFFSET " + expr(node.limit.offset)
+    return sql
+  }
+  const args: Plan["args"] = []
+  const text = query(statements[0], new Set()).replace(/\$(\d+)/g, (_, i) => {
+    args.push(plan.args[Number(i) - 1])
+    return "?"
+  })
+  check(args.length === plan.args.length && tables.size > 0, "Select from at least one Iceberg table")
+  return { text, args, tables }
+}

@@ -1,6 +1,46 @@
-# Publishing warehouse datasets to Iceberg
+# Querying and publishing Iceberg datasets
 
 Studio can publish paged exports and model results to the same R2 catalog as the three ingestion tables. The [Alchemy resources](../apps/flags/infra-lake.ts) create a private stream, a landing bucket and a Parquet sink for `waymark.datasets`. Each record has a project, dataset, generation, ordinal, row key, JSON payload and deletion bit. This shared physical schema permits independent logical schemas. JSON extraction and ranking add query cost. Measure that cost before selecting a production layout.
+
+## Query existing Iceberg tables
+
+Deploy the [ingestion stack](deploy.md) and use its catalog bucket. For read-only use, the flags Worker needs just the `WAYSTONE_LAKE` secret below in addition to its usual deployment settings. You can leave `WAYSTONE_LAKE_BUCKET` unset when there are no additional datasets to publish. Use the actual environment name, matching the ingestion project ID. Replace the example warehouse and [Basin SQL credential](https://developers.cloudflare.com/basin-sql/query-data/) with values scoped to the intended bucket.
+
+```json
+{
+  "staging": {
+    "warehouse": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_staging-lake",
+    "token": "replace-with-warehouse-read-token",
+    "datasets": {},
+    "reports": {}
+  }
+}
+```
+
+After deploying, open **Studio → Queries → Browse tables** as an owner or admin. The list describes the configured schemas. Run a query to verify connectivity. The secret remains on the Worker.
+
+| Relation | Data available to SQL |
+| --- | --- |
+| `events` | The first delivery per source and UUID in this project, resolved against current identity links and profile traits. `user_id`, `timestamp` and `properties` alias the current person ID, occurrence time in milliseconds and event properties JSON. The original person remains in `person_id_at_ingest`. |
+| `identities` | The latest link or profile per distinct ID, ranked together. |
+| `facts` | Exposure, release and outcome records with repeated deliveries collapsed and conflicting fact IDs excluded. Experiment units stay as assigned. Join event references on both `source` and UUID. |
+| Registered datasets | The latest verified generation of each source or model, including incremental corrections and removals. A colliding name gains a `dataset_` prefix. Use the name shown by Studio. |
+
+For a first check, capture a distinctive event through the collector, wait for the stream to commit, and bind its name to `:action`. Check that its first and last timestamps match the expected project. A previously committed event older than 90 days also works. Choose **Run without cache** for a saved revision.
+
+```sql
+SELECT event AS label, count(*) AS value,
+       min(occurred_at_ms) AS first_ms, max(occurred_at_ms) AS last_ms
+FROM events
+WHERE event = :action
+GROUP BY event
+```
+
+Use the [SQL editor](studio.md#query-the-warehouse) to publish revisions for dashboards, application endpoints and frozen audiences. For a versioned SQL metric, choose **Metrics → People from a SQL query** and return `user_id`. The count and member reports share the same warehouse definition.
+
+- **Scope.** The Worker [parses and rebuilds](../apps/flags/src/worker/icebergSql.ts) each statement. It resolves table references only to named relations or prior CTEs, and filters every physical source by project before deduplication and joins. The interactive subset includes nonrecursive `WITH`, joins, subqueries, `UNION`, aggregates, window functions, JSON extraction and typed `:name` parameters. Use simple lowercase identifiers. Catalog-qualified names, table functions, comments, semicolons, writes and unsupported expressions are rejected. See the [Basin SQL reference](https://developers.cloudflare.com/basin-sql/sql-reference/) for the underlying engine.
+- **Freshness.** An event appears after its Iceberg commit. The streams commit independently. A result using any ingestion stream has `dataAt: 0` because there is no common verified cutoff. The optional cache lifetime still applies. Dataset-only reads track verified upstream generations. A missing first snapshot, changed definition or failed Basin request cannot redirect a read to SQLite.
+- **Scale.** The entire committed history is eligible for analysis. Studio returns up to 1,000 rows and 64 columns with a 512 KiB response budget. These output limits do not cap scanned bytes. Use the [scan counters](cost.md#measure-warehouse-scans) and check [Basin limits](https://developers.cloudflare.com/basin-sql/reference/limitations-best-practices/) before scheduling expensive reports. Identity resolution and retry handling can require full-history windows even under a narrow date filter.
 
 ## Configure a staging project
 

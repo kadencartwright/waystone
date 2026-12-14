@@ -13,6 +13,10 @@ export function membership(metric: MetricSpec) {
   title(metric.title)
   check(metric.key.length <= 40 && metric.title.length <= 88, "Use up to 40 key and 88 title characters")
   if (metric.kind === "sql") {
+    check(
+      metric.engine === undefined || (metric.engine === "iceberg" && metric.report === undefined),
+      "Choose one SQL membership source",
+    )
     if (metric.report !== undefined) identifier(metric.report)
     check(typeof metric.sql === "string", "Supply a membership query returning user_id")
     return `SELECT DISTINCT user_id FROM (${metric.sql}) AS members WHERE user_id IS NOT NULL AND user_id <> ''`

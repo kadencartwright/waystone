@@ -1,6 +1,6 @@
-import { Fragment } from "react"
+import { Fragment } from "./jsx-runtime"
 
-// Render a small Markdown subset as React text. No raw HTML, inline styles or executable URLs.
+// Render a small Markdown subset as plain text. No raw HTML, inline styles or executable URLs.
 function inline(line: string) {
   const tokens = line.split(/(\*\*[^*]+\*\*|\*[^*]+\*|\x60[^\x60]+\x60|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g)
   return tokens.map((token, i) => {

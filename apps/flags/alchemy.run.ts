@@ -27,9 +27,15 @@ export const stack = (local: boolean) =>
                 DATASETS: lake.stream,
                 LISTENER_INDEX: Cloudflare.DurableObject("ListenerIndex", { storage: "sqlite" }),
                 LANDING: lake.landing,
-                WAYSTONE_LAKE: Config.Redacted("WAYSTONE_LAKE"),
               }
             : {}),
+          // Existing ingestion catalogs can be queried without provisioning
+          // a fourth stream. Dataset publishing still requires the registry.
+          WAYSTONE_LAKE: local
+            ? ""
+            : lake
+              ? Config.Redacted("WAYSTONE_LAKE")
+              : Config.Redacted("WAYSTONE_LAKE").pipe(Config.withDefault(Redacted.make(""))),
           DB: db,
           STUDIO: Cloudflare.DurableObject("Warehouse", { storage: "sqlite" }),
           WAYSTONE_SOURCES: local

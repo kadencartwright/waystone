@@ -1,35 +1,239 @@
-.studio-drill-hint {
-  grid-column: 1/-1;
+/* Keep card typography proportional to the tile, including narrow embeds. */
+.studio-output:has(.studio-number) {
+  container-type: inline-size;
+}
+.studio-output .studio-number {
+  font-size: clamp(1.9rem, 14cqi, 4.2rem);
+  line-height: 1.1;
+  font-weight: 610;
+  letter-spacing: -0.053em;
+}
+.studio-output button:has(.studio-number) {
+  max-width: 100%;
+  border-radius: 10px;
+}
+.studio-table .measure {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.studio-table th {
+  z-index: 1;
+}
+.studio-table th button,
+.studio-plot .studio-legend button,
+.studio-ranks button,
+.studio-heat td button {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  gap: 4px;
+  min-height: 0;
+  box-shadow: none;
+  border-radius: 4px;
+}
+.studio-table th button span {
+  color: var(--muted);
+  opacity: 0.6;
+}
+.studio-table th[aria-sort] button,
+.studio-table th[aria-sort] span {
+  opacity: 1;
+  color: var(--ink);
+}
+.studio-table tbody tr:is(:hover, :focus-within) {
+  background: var(--hover);
+}
+.studio-table td.measure {
+  position: relative;
+  isolation: isolate;
+}
+.table-bar {
+  position: absolute;
+  top: 13%;
+  bottom: 13%;
+  border-radius: 3px;
+  z-index: -1;
+  background: #1283781c;
+}
+.table-bar.negative {
+  background: #ef602628;
+}
+
+/* Grid lines and labels share the SVG's mapping, including the signed zero. */
+.studio-plot .studio-frame {
+  background: none;
+}
+.studio-plot .studio-scale {
+  display: grid;
+  height: 160px;
+  margin: 0;
+  align-items: start;
+}
+.studio-scale > div {
+  grid-area: 1 / 1;
+  position: relative;
+  transform: translateY(-50%);
+}
+.studio-plot .studio-domain {
+  line-height: 1.35;
+}
+.studio-plot .studio-domain.all-labels span {
+  display: block;
+}
+.studio-plot .studio-domain:not(.all-labels) span:last-child {
+  text-align: right;
+}
+.studio-plot .studio-tip {
+  font-variant-numeric: tabular-nums;
+  padding-block: 8px;
+}
+.studio-tip > strong {
+  display: block;
+  font-size: 0.9rem;
+  margin-bottom: 3px;
+}
+.studio-tip > div {
+  display: grid;
+  gap: 7px;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: center;
+}
+.studio-tip > div i {
+  width: 8px;
+  height: 8px;
+  outline: 1px solid #ffffff66;
+  border-radius: 50%;
+}
+.studio-tip > strong,
+.studio-tip > div span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
 }
 .studio-tip .active-series {
   color: #ffd19c;
   font-weight: 650;
 }
-.studio-legend span,
-.studio-tip,
-.studio-ranks span {
+.studio-plot .studio-legend {
+  align-items: center;
+  gap: 3px 5px;
+  margin-inline: -4px;
+  color: var(--text);
+}
+.studio-plot .studio-legend :is(button, span) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  padding: 4px 6px;
+  border-radius: 6px;
   overflow-wrap: anywhere;
 }
+.studio-plot .studio-legend button:is(:hover, [aria-pressed="true"]) {
+  color: var(--ink);
+  background: var(--tint);
+}
+.studio-plot .studio-legend button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px #9fc6be;
+}
+.studio-plot .studio-legend i {
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  margin-right: 0;
+  border-radius: 3px;
+}
+.studio-legend i.prior {
+  mask: linear-gradient(90deg, black 40%, transparent 40% 60%, black 60%);
+}
+.studio-drill-hint,
+.studio-annotations {
+  grid-column: 1/-1;
+}
+.studio-annotations {
+  display: flex;
+  flex-wrap: wrap;
+  list-style: none;
+  gap: 6px 16px;
+  margin: 0;
+  padding: 0;
+  max-height: 80px;
+  overflow: auto;
+}
+.studio-annotations b {
+  color: var(--ink);
+  margin-right: 4px;
+}
+.studio-annotations li::before {
+  display: inline-block;
+  content: "";
+  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  background: #d9521e;
+}
+
+/* Matrix: keep both axes in view when following a long cohort. */
 .studio-heat,
 .studio-ranks {
   max-height: 360px;
   overflow: auto;
   font-variant-numeric: tabular-nums;
 }
+.matrix-key {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+.matrix-key b {
+  color: var(--ink);
+  margin-right: auto;
+  font-weight: 550;
+}
+.matrix-swatches {
+  display: flex;
+  overflow: hidden;
+  border-radius: 3px;
+  outline: 1px solid var(--border);
+}
+.matrix-swatches i {
+  width: 10px;
+  height: 9px;
+}
+.studio-heat.table-wrap {
+  border: none;
+  border-radius: 0;
+}
+.studio-heat table {
+  border-collapse: separate;
+  border-spacing: 2px;
+}
 .studio-heat :is(th, td) {
-  text-align: right;
-  border: 1px solid var(--surface);
+  text-align: center;
+  border: 0;
   white-space: nowrap;
-  padding: 8px;
+  padding: 0;
+  border-radius: 4px;
 }
 .studio-heat th {
+  padding: 6px;
   background: var(--surface);
+  color: var(--text);
 }
 .studio-heat th:first-child {
   position: sticky;
   left: 0;
   text-align: left;
-  max-width: 160px;
+  min-width: 96px;
+  max-width: 150px;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -41,61 +245,141 @@
 .studio-heat thead th:first-child {
   z-index: 2;
 }
-.studio-heat td button,
-.studio-ranks button {
-  font: inherit;
-  color: inherit;
-  background: transparent;
-  border: 0;
-  padding: 0;
-  min-height: 0;
-  box-shadow: none;
+.studio-heat td:is(:hover, :focus-within) {
+  box-shadow:
+    inset 0 0 0 2px var(--ink),
+    inset 0 0 0 3px var(--snow);
+}
+.studio-heat tr:is(:hover, :focus-within) th {
+  color: var(--ink);
+  background: var(--hover);
+}
+.studio-heat td > :is(button, span) {
+  width: 100%;
+  display: block;
+  padding: 8px 10px;
+  font-weight: 620;
+  line-height: 1.35;
 }
 .studio-heat td button:enabled:hover {
   background: transparent;
-  text-decoration: underline;
 }
+.studio-heat td small {
+  color: inherit;
+  font-size: 0.78rem;
+  font-weight: 430;
+}
+.studio-heat .matrix-empty {
+  background: repeating-linear-gradient(120deg, #f8f8f3 0 3px, #e9eeea 3px 5px);
+  color: var(--muted);
+}
+
+/* A row and its ring segment highlight together. Subgrid gives every bar
+   the same baseline, even beside labels of different lengths. */
 .studio-distribution.circle {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 18px;
 }
-.studio-distribution > svg {
-  flex: 1 1 124px;
-  max-width: min(185px, 100%);
+.studio-ring {
+  position: relative;
+  flex: 1 1 136px;
+  max-width: min(190px, 100%);
   margin-inline: auto;
+  container-type: inline-size;
+}
+.studio-ring svg {
+  display: block;
+  width: 100%;
+}
+.studio-ring .ring-label {
+  position: absolute;
+  inset: 25%;
+  display: grid;
+  align-content: center;
+  text-align: center;
+  line-height: 1.15;
+  pointer-events: none;
+}
+.ring-label strong {
+  font-size: clamp(1rem, 12cqi, 1.7rem);
+  letter-spacing: -0.04em;
+}
+.ring-label small {
+  font-size: 0.8rem;
 }
 .studio-ranks {
-  min-width: 0;
-  flex: 1 1 140px;
-}
-.studio-ranks > :is(div, button) {
+  flex: 1 1 210px;
   display: grid;
+  grid-template-columns: minmax(44px, 33%) minmax(36px, 1fr) minmax(0, max-content);
+  align-content: start;
+  gap: 2px 8px;
+}
+.circle .studio-ranks {
+  grid-template-columns: 10px minmax(32px, 1fr) minmax(0, max-content) minmax(0, max-content);
+}
+.studio-ranks .rank-order {
+  grid-column: 1 / -1;
+  justify-self: end;
+  font-size: 0.85rem;
+  color: var(--muted);
+  padding: 5px;
+}
+.studio-ranks .rank-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   width: 100%;
-  grid-template-columns: minmax(44px, 32%) minmax(32px, 1fr) auto;
   text-align: left;
-  font-size: 0.87rem;
+  font-size: 0.92rem;
   gap: 8px;
-  padding: 6px 2px;
+  padding: 7px 2px;
   align-items: center;
+  overflow-wrap: anywhere;
+  border-radius: 5px;
+  outline-offset: -2px;
 }
-.circle .studio-ranks > :is(div, button) {
-  grid-template-columns: 10px minmax(32px, 1fr) auto;
+.studio-ranks .rank-row:is(:hover, .linked, :focus-visible) {
+  background: var(--hover);
 }
-.studio-ranks > * > i {
+.rank-row > i {
   width: 9px;
   height: 9px;
-  border-radius: 50%;
+  border-radius: 3px;
+}
+.rank-row :is(strong, small) {
+  text-align: right;
 }
 .rank-track {
   position: relative;
   background: #edf2f0;
-  height: 18px;
-  border-radius: 4px;
+  height: 13px;
+  border-radius: 3px;
 }
-.rank-track i {
+.rank-track i,
+.rank-track b {
   position: absolute;
   height: 100%;
-  border-radius: 4px;
+  border-radius: 3px;
+}
+.rank-track b {
+  width: 1px;
+  background: var(--muted);
+  top: -2px;
+  bottom: -2px;
+  height: auto;
+}
+@media print {
+  .studio-heat,
+  .studio-ranks,
+  .studio-annotations {
+    overflow: visible;
+    max-height: none;
+  }
+  .studio-matrix,
+  .rank-track,
+  .table-bar {
+    print-color-adjust: exact;
+  }
 }

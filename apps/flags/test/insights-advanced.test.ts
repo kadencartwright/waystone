@@ -142,7 +142,13 @@ it("finds consecutive transitions per person, active periods and lifecycle, usin
   add("b", "Read", 0)
   add("c", "Read", 3)
   const paths: Insight = { ...trend, kind: "paths", events: ["Read", "Share"] }
-  expect(rows(paths)).toContainEqual({ label: "Read → Share", value: 1, people: 1 })
+  expect(rows(paths)).toContainEqual({
+    label: "Read → Share",
+    value: 1,
+    people: 1,
+    source: "Read",
+    target: "Share",
+  })
   expect(people(paths, "Read → Share")).toEqual(["a"])
   const sticky: Insight = { ...trend, kind: "stickiness" }
   expect(rows(sticky)).toEqual([
@@ -190,5 +196,32 @@ it("separates recorded sessions for paths and omits events with no session", () 
   insert.run("Share", asOf - 1, null)
   const spec: Insight = { ...trend, kind: "paths", events: ["Read", "Share"], pathScope: "session" }
   const { sql, bindings } = select(sqlPlan(compileInsight(spec), {}), {}, {}, 1000)
-  expect(db.prepare(sql).all(...bindings)).toEqual([{ label: "Share → Read", value: 1, people: 1 }])
+  expect(db.prepare(sql).all(...bindings)).toEqual([
+    { label: "Share → Read", value: 1, people: 1, source: "Share", target: "Read" },
+  ])
+})
+
+it("keeps arrow-bearing event pairs distinct, including repeated transitions and segment drills", () => {
+  const { add, rows, people } = fixture()
+  const events = ["A → B", "C", "A", "B → C"]
+  const spec: Insight = { ...trend, kind: "paths", events, breakdown: "platform" }
+  for (const [id, first, next, platform] of [
+    ["one", "A → B", "C", "web"],
+    ["two", "A", "B → C", "web"],
+    ["three", "A", "B → C", "app"],
+  ]) {
+    add(id, first, 2, { platform })
+    add(id, next, 1, { platform })
+  }
+  add("one", "A → B", 0.5, { platform: "web" })
+  add("one", "C", 0, { platform: "web" })
+  const links = rows(spec)
+  expect(links).toHaveLength(4)
+  expect(links[0]).toMatchObject({ source: "A → B", target: "C", value: 2, people: 1, series: "web" })
+  const first = String(links[0].label)
+  const second = String(links.find((link) => link.source === "A")?.label)
+  expect(first).not.toBe(second)
+  expect(people(spec, first, "web")).toEqual(["one"])
+  expect(people(spec, second, "web")).toEqual(["two"])
+  expect(people(spec, second, "app")).toEqual(["three"])
 })

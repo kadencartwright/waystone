@@ -147,6 +147,12 @@ export function sqlPlan(sql: string, params: Params) {
 
 export function definition(spec: QuerySpec) {
   check(object(spec), "Provide a query")
+  check(
+    spec.engine === undefined || spec.engine === "basin" || spec.engine === "iceberg",
+    "Unknown query engine",
+  )
+  check(!spec.engine || typeof spec.sql === "string", "Iceberg requires a SQL query")
+  check(spec.membershipReport === undefined || spec.engine === "basin", "Invalid membership report")
   identifier(spec.name)
   title(spec.title)
   chart(spec.chart)

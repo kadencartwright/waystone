@@ -1,5 +1,6 @@
-import { useState, type PointerEvent } from "react"
-import { ArrowUp, ArrowDown, Copy, GripVertical, Image, Plus, Text, X } from "lucide-react"
+import { screen } from "./screen"
+import type { PointerEvent } from "./jsx-runtime"
+import { ArrowUp, ArrowDown, Copy, GripVertical, Image, Plus, Text, X } from "./icons"
 import type { Dashboard, Tile } from "../core/studio"
 import { Modal, Alert } from "./ui"
 import { request } from "./api"
@@ -11,7 +12,6 @@ import {
   identifier,
   post,
   ref,
-  useAction,
   type Board,
   type Saved,
   type StudioProps,
@@ -73,99 +73,98 @@ function initialDraft(draft: BoardDraft, queries: Saved[]): Dashboard {
   }
 }
 
-function LayoutPreview({
-  value,
-  change,
-  focus,
-}: {
-  value: Dashboard
-  change: (items: Tile[]) => void
-  focus: (i: number) => void
-}) {
-  const [target, over] = useState<number>()
-  const [source, drag] = useState<number>()
-  const resize = (e: PointerEvent<HTMLSpanElement>, i: number) => {
-    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
-    const tile = e.currentTarget.parentElement!
-    const unit = (tile.parentElement!.getBoundingClientRect().width + 8) / 12
-    const width = Math.max(
-      1,
-      Math.min(12, Math.round((e.clientX - tile.getBoundingClientRect().left + 8) / unit)),
-    )
-    const height = Math.max(
-      1,
-      Math.min(12, Math.round((e.clientY - tile.getBoundingClientRect().top + 8) / 36)),
-    )
-    if (width !== value.tiles[i].width || height !== value.tiles[i].height)
-      change(value.tiles.map((t, j) => (i === j ? { ...t, width, height } : t)))
-  }
-  return (
-    <div className="dashboard-plan">
-      <small>
-        Drag a tile to move it. Pull the lower corner to resize. Select a title to edit its settings.
-      </small>
-      {groupTiles(value, "").map((group) => (
-        <div key={group.id}>
-          {group.id && <h3>{group.title}</h3>}
-          <div className="dashboard-map">
-            {group.indices.map((i) => {
-              const item = value.tiles[i]
-              return (
-                <div
-                  className="inline"
-                  key={item.id}
-                  data-drop={target === i}
-                  style={{
-                    gridColumn: "span " + (item.width ?? (group.indices.length === 1 ? 12 : 6)),
-                    gridRow: "span " + (item.height ?? 2),
-                  }}
-                  onDragOver={(e) => {
-                    if (source !== undefined) {
-                      e.preventDefault()
-                      over(i)
-                    }
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault()
-                    if (source === undefined) return
-                    const next = move(value.tiles, source, i)
-                    next[i] = { ...next[i], group: group.id || undefined }
-                    change(next)
-                    over(undefined)
-                    drag(undefined)
-                  }}
-                >
-                  <span
-                    draggable
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData("text/plain", String(i))
-                      drag(i)
+const LayoutPreview = screen(
+  "LayoutPreview",
+  (_: { value: Dashboard; change: (items: Tile[]) => void; focus: (i: number) => void }) => ({
+    target: undefined as number | undefined,
+    source: undefined as number | undefined,
+  }),
+  (ui, { value, change, focus }) => {
+    const [target, over] = ui.bind("target")
+    const [source, drag] = ui.bind("source")
+    const resize = (e: PointerEvent<HTMLSpanElement>, i: number) => {
+      if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
+      const tile = e.currentTarget.parentElement!
+      const unit = (tile.parentElement!.getBoundingClientRect().width + 8) / 12
+      const width = Math.max(
+        1,
+        Math.min(12, Math.round((e.clientX - tile.getBoundingClientRect().left + 8) / unit)),
+      )
+      const height = Math.max(
+        1,
+        Math.min(12, Math.round((e.clientY - tile.getBoundingClientRect().top + 8) / 36)),
+      )
+      if (width !== value.tiles[i].width || height !== value.tiles[i].height)
+        change(value.tiles.map((t, j) => (i === j ? { ...t, width, height } : t)))
+    }
+    return (
+      <div className="dashboard-plan">
+        <small>
+          Drag a tile to move it. Pull the lower corner to resize. Select a title to edit its settings.
+        </small>
+        {groupTiles(value, "").map((group) => (
+          <div key={group.id}>
+            {group.id && <h3>{group.title}</h3>}
+            <div className="dashboard-map">
+              {group.indices.map((i) => {
+                const item = value.tiles[i]
+                return (
+                  <div
+                    className="inline"
+                    key={item.id}
+                    data-drop={target === i}
+                    style={{
+                      gridColumn: "span " + (item.width ?? (group.indices.length === 1 ? 12 : 6)),
+                      gridRow: "span " + (item.height ?? 2),
                     }}
-                    onDragEnd={() => {
+                    onDragOver={(e) => {
+                      if (source !== undefined) {
+                        e.preventDefault()
+                        over(i)
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault()
+                      if (source === undefined) return
+                      const next = move(value.tiles, source, i)
+                      next[i] = { ...next[i], group: group.id || undefined }
+                      change(next)
                       over(undefined)
                       drag(undefined)
                     }}
                   >
-                    <GripVertical />
-                  </span>
-                  <button type="button" className="ghost" onClick={() => focus(i)}>
-                    {i + 1}. {tileTitle(item)}
-                  </button>
-                  <span
-                    className="dashboard-resize"
-                    title="Resize tile"
-                    onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
-                    onPointerMove={(e) => resize(e, i)}
-                  />
-                </div>
-              )
-            })}
+                    <span
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData("text/plain", String(i))
+                        drag(i)
+                      }}
+                      onDragEnd={() => {
+                        over(undefined)
+                        drag(undefined)
+                      }}
+                    >
+                      <GripVertical />
+                    </span>
+                    <button type="button" className="ghost" onClick={() => focus(i)}>
+                      {i + 1}. {tileTitle(item)}
+                    </button>
+                    <span
+                      className="dashboard-resize"
+                      title="Resize tile"
+                      onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+                      onPointerMove={(e) => resize(e, i)}
+                    />
+                  </div>
+                )
+              })}
+            </div>
           </div>
-        </div>
-      ))}
-    </div>
-  )
-}
+        ))}
+      </div>
+    )
+  },
+)
 
 function TileEditor({
   value,
@@ -424,453 +423,471 @@ function TileEditor({
   )
 }
 
-export function DashboardEditor({
-  session,
-  catalog,
-  draft,
-  close,
-  saved,
-  owner = false,
-}: StudioProps & {
-  draft: BoardDraft
-  owner?: boolean
-  close: () => void
-  saved: (name: string) => void
-}) {
-  const admin = catalog.admin
-  const { tile, copy } = draft
-  const [board, choose] = useState(draft.board)
-  const [data, setData] = useState(() => initialDraft(draft, catalog.queries))
-  const [tags, setTags] = useState(data.tags?.join(", ") ?? "")
-  const [remote, setRemote] = useState(new Map<string, StudioProps["catalog"]>())
-  const [env, setEnv] = useState(data.tiles.find((t) => t.environment)?.environment ?? "")
-  const remoteAction = useAction()
-  const other = remote.get(env)
-  const { name, title, tiles, view = "sections", groups = [], annotations = [], variables = [] } = data
-  const { busy, error, run } = useAction()
-  const set = (next: Partial<Dashboard>) => setData({ ...data, ...next })
-  const focus = (id?: string) =>
-    requestAnimationFrame(() => {
-      const node = document.getElementById("tile-" + id) as HTMLDetailsElement | null
-      if (node) {
-        node.open = true
-        node.scrollIntoView({ block: "center" })
-        node.querySelector("summary")?.focus({ preventScroll: true })
-      }
-    })
-  const add = (next: Tile) => {
-    set({ tiles: [...tiles, next] })
-    focus(next.id)
-  }
-  return (
-    <Modal
-      title={tile ? "Add to dashboard" : board ? "Edit dashboard" : copy ? "Copy dashboard" : "New dashboard"}
-      wide
-      close={() => !busy && close()}
-    >
-      <form
-        className="dashboard-editor"
-        onSubmit={(e) => {
-          e.preventDefault()
-          void run(async () => {
-            const dashboard = admin
-              ? {
-                  ...data,
-                  tags: [
-                    ...new Set(
-                      tags
-                        .split(",")
-                        .map((tag) => tag.trim())
-                        .filter(Boolean),
-                    ),
-                  ],
-                }
-              : data
-            await post(session, { op: "dashboard", expected: board?.version ?? 0, dashboard })
-            saved(name)
-          })
-        }}
+export const DashboardEditor = screen(
+  "DashboardEditor",
+  ({
+    catalog,
+    draft,
+  }: StudioProps & {
+    draft: BoardDraft
+    owner?: boolean
+    close: () => void
+    saved: (name: string) => void
+  }) => {
+    const board = draft.board
+    const data = initialDraft(draft, catalog.queries)
+    const tags = data.tags?.join(", ") ?? ""
+    const remote = new Map<string, StudioProps["catalog"]>()
+    const env = data.tiles.find((t) => t.environment)?.environment ?? ""
+    return { board, data, tags, remote, env }
+  },
+  (ui, { session, catalog, draft, close, saved, owner = false }) => {
+    const admin = catalog.admin
+    const { tile, copy } = draft
+    const [board, choose] = ui.bind("board")
+    const [data, setData] = ui.bind("data")
+    const [tags, setTags] = ui.bind("tags")
+    const [remote, setRemote] = ui.bind("remote")
+    const [env, setEnv] = ui.bind("env")
+    const remoteAction = ui.action()
+    const other = remote.get(env)
+    const { name, title, tiles, view = "sections", groups = [], annotations = [], variables = [] } = data
+    const { busy, error, run } = ui.action("publish")
+    const set = (next: Partial<Dashboard>) => setData({ ...data, ...next })
+    const focus = (id?: string) =>
+      requestAnimationFrame(() => {
+        const node = document.getElementById("tile-" + id) as HTMLDetailsElement | null
+        if (node) {
+          node.open = true
+          node.scrollIntoView({ block: "center" })
+          node.querySelector("summary")?.focus({ preventScroll: true })
+        }
+      })
+    const add = (next: Tile) => {
+      set({ tiles: [...tiles, next] })
+      focus(next.id)
+    }
+    return (
+      <Modal
+        title={
+          tile ? "Add to dashboard" : board ? "Edit dashboard" : copy ? "Copy dashboard" : "New dashboard"
+        }
+        wide
+        close={() => !busy && close()}
       >
-        <div className="stack modal-body">
-          {tile && (
-            <label>
-              Destination
-              <select
-                value={board?.name ?? ""}
-                onChange={(e) => {
-                  const target = catalog.dashboards.find((d) => d.name === e.target.value)
-                  choose(target)
-                  setData(initialDraft({ board: target, tile }, catalog.queries))
-                  setTags(target?.tags?.join(", ") ?? "")
-                }}
-              >
-                <option value="">Create a dashboard</option>
-                {catalog.dashboards
-                  .filter((d) => !d.archived)
-                  .map((d) => (
-                    <option key={d.name} value={d.name} disabled={d.tiles.length >= 100}>
-                      {d.title}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          )}
-          {board?.shared && <Alert>Saving a new revision revokes the current external link and embed.</Alert>}
-          {copy && <p>This copy starts private. Changes to the original dashboard won’t affect it.</p>}
-          <div className="columns">
-            <label>
-              Dashboard title
-              <input
-                required
-                maxLength={100}
-                value={title}
-                onChange={(e) =>
-                  set({
-                    title: e.target.value,
-                    name: !board && name === identifier(title) ? identifier(e.target.value) : name,
-                  })
-                }
-              />
-            </label>
-            <Identifier
-              label="Dashboard key"
-              value={name}
-              change={(name) => set({ name })}
-              locked={!!board}
-            />
-          </div>
-          <label>
-            Description
-            <input
-              maxLength={4096}
-              value={data.description ?? ""}
-              onChange={(e) => set({ description: e.target.value || undefined })}
-            />
-          </label>
-          {admin && (
-            <details>
-              <summary>Organization and access</summary>
-              <div className="stack">
-                <div className="studio-fields">
-                  <label>
-                    Folder
-                    <input
-                      maxLength={100}
-                      value={data.folder ?? ""}
-                      onChange={(e) => set({ folder: e.target.value || undefined })}
-                    />
-                  </label>
-                  <label>
-                    Tags
-                    <input
-                      value={tags}
-                      placeholder="Comma separated"
-                      onChange={(e) => setTags(e.target.value)}
-                    />
-                  </label>
-                  <label>
-                    Access
-                    <select
-                      value={data.access ?? "team"}
-                      onChange={(e) => set({ access: e.target.value as Dashboard["access"] })}
-                    >
-                      <option value="team">Anyone on the team</option>
-                      <option value="private">Admins and invited members</option>
-                    </select>
-                  </label>
-                </div>
-                <div className="inline studio-wrap">
-                  <label className="dashboard-check">
-                    <input
-                      type="checkbox"
-                      checked={!!data.pinned}
-                      onChange={(e) => set({ pinned: e.target.checked })}
-                    />
-                    Pin dashboard
-                  </label>
-                  <label className="dashboard-check">
-                    <input
-                      type="checkbox"
-                      checked={!!data.template}
-                      onChange={(e) => set({ template: e.target.checked })}
-                    />
-                    Offer as template
-                  </label>
-                </div>
-              </div>
-            </details>
-          )}
-          {!!admin && (
-            <details>
-              <summary>Default filters and controls</summary>
-              <div className="stack">
-                <FilterFields
-                  admin
-                  cohorts={catalog.cohorts}
-                  value={data.filters ?? {}}
-                  change={(filters) => set({ filters })}
-                />
-                <VariableFields
-                  variables={variables}
-                  change={(next, rename) => {
-                    set({
-                      variables: next,
-                      tiles: !rename
-                        ? tiles
-                        : tiles.map((item) => {
-                            if (!item.bindings) return item
-                            const bindings = { ...item.bindings }
-                            for (const [key, value] of Object.entries(bindings))
-                              if (value === rename.from) {
-                                if (rename.to === undefined) delete bindings[key]
-                                else bindings[key] = rename.to
-                              }
-                            return { ...item, bindings }
-                          }),
-                    })
-                  }}
-                />
-              </div>
-            </details>
-          )}
-          <details>
-            <summary>Sections, tabs and annotations</summary>
-            <div className="stack">
+        <form
+          className="dashboard-editor"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void run(async () => {
+              const dashboard = admin
+                ? {
+                    ...data,
+                    tags: [
+                      ...new Set(
+                        tags
+                          .split(",")
+                          .map((tag) => tag.trim())
+                          .filter(Boolean),
+                      ),
+                    ],
+                  }
+                : data
+              await post(session, { op: "dashboard", expected: board?.version ?? 0, dashboard })
+              saved(name)
+            })
+          }}
+        >
+          <div className="stack modal-body">
+            {tile && (
               <label>
-                Layout
-                <select value={view} onChange={(e) => set({ view: e.target.value as Dashboard["view"] })}>
-                  <option value="sections">Collapsible sections</option>
-                  <option value="tabs">Tabs</option>
+                Destination
+                <select
+                  value={board?.name ?? ""}
+                  onChange={(e) => {
+                    const target = catalog.dashboards.find((d) => d.name === e.target.value)
+                    choose(target)
+                    setData(initialDraft({ board: target, tile }, catalog.queries))
+                    setTags(target?.tags?.join(", ") ?? "")
+                  }}
+                >
+                  <option value="">Create a dashboard</option>
+                  {catalog.dashboards
+                    .filter((d) => !d.archived)
+                    .map((d) => (
+                      <option key={d.name} value={d.name} disabled={d.tiles.length >= 100}>
+                        {d.title}
+                      </option>
+                    ))}
                 </select>
               </label>
-              {groups.map((g, i) => (
-                <div key={g.id} className="inline bottom studio-wrap">
-                  <label className="grow">
-                    {view === "tabs" ? "Tab" : "Section"} name
-                    <input
-                      required
-                      value={g.title}
-                      onChange={(e) =>
-                        set({ groups: groups.map((s, j) => (j === i ? { ...g, title: e.target.value } : s)) })
-                      }
-                    />
-                  </label>
-                  {view === "sections" && (
+            )}
+            {board?.shared && (
+              <Alert>Saving a new revision revokes the current external link and embed.</Alert>
+            )}
+            {copy && <p>This copy starts private. Changes to the original dashboard won’t affect it.</p>}
+            <div className="columns">
+              <label>
+                Dashboard title
+                <input
+                  required
+                  maxLength={100}
+                  value={title}
+                  onChange={(e) =>
+                    set({
+                      title: e.target.value,
+                      name: !board && name === identifier(title) ? identifier(e.target.value) : name,
+                    })
+                  }
+                />
+              </label>
+              <Identifier
+                label="Dashboard key"
+                value={name}
+                change={(name) => set({ name })}
+                locked={!!board}
+              />
+            </div>
+            <label>
+              Description
+              <input
+                maxLength={4096}
+                value={data.description ?? ""}
+                onChange={(e) => set({ description: e.target.value || undefined })}
+              />
+            </label>
+            {admin && (
+              <details>
+                <summary>Organization and access</summary>
+                <div className="stack">
+                  <div className="studio-fields">
+                    <label>
+                      Folder
+                      <input
+                        maxLength={100}
+                        value={data.folder ?? ""}
+                        onChange={(e) => set({ folder: e.target.value || undefined })}
+                      />
+                    </label>
+                    <label>
+                      Tags
+                      <input
+                        value={tags}
+                        placeholder="Comma separated"
+                        onChange={(e) => setTags(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Access
+                      <select
+                        value={data.access ?? "team"}
+                        onChange={(e) => set({ access: e.target.value as Dashboard["access"] })}
+                      >
+                        <option value="team">Anyone on the team</option>
+                        <option value="private">Admins and invited members</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div className="inline studio-wrap">
                     <label className="dashboard-check">
                       <input
                         type="checkbox"
-                        checked={!!g.collapsed}
+                        checked={!!data.pinned}
+                        onChange={(e) => set({ pinned: e.target.checked })}
+                      />
+                      Pin dashboard
+                    </label>
+                    <label className="dashboard-check">
+                      <input
+                        type="checkbox"
+                        checked={!!data.template}
+                        onChange={(e) => set({ template: e.target.checked })}
+                      />
+                      Offer as template
+                    </label>
+                  </div>
+                </div>
+              </details>
+            )}
+            {!!admin && (
+              <details>
+                <summary>Default filters and controls</summary>
+                <div className="stack">
+                  <FilterFields
+                    admin
+                    cohorts={catalog.cohorts}
+                    value={data.filters ?? {}}
+                    change={(filters) => set({ filters })}
+                  />
+                  <VariableFields
+                    variables={variables}
+                    change={(next, rename) => {
+                      set({
+                        variables: next,
+                        tiles: !rename
+                          ? tiles
+                          : tiles.map((item) => {
+                              if (!item.bindings) return item
+                              const bindings = { ...item.bindings }
+                              for (const [key, value] of Object.entries(bindings))
+                                if (value === rename.from) {
+                                  if (rename.to === undefined) delete bindings[key]
+                                  else bindings[key] = rename.to
+                                }
+                              return { ...item, bindings }
+                            }),
+                      })
+                    }}
+                  />
+                </div>
+              </details>
+            )}
+            <details>
+              <summary>Sections, tabs and annotations</summary>
+              <div className="stack">
+                <label>
+                  Layout
+                  <select value={view} onChange={(e) => set({ view: e.target.value as Dashboard["view"] })}>
+                    <option value="sections">Collapsible sections</option>
+                    <option value="tabs">Tabs</option>
+                  </select>
+                </label>
+                {groups.map((g, i) => (
+                  <div key={g.id} className="inline bottom studio-wrap">
+                    <label className="grow">
+                      {view === "tabs" ? "Tab" : "Section"} name
+                      <input
+                        required
+                        value={g.title}
                         onChange={(e) =>
                           set({
-                            groups: groups.map((s, j) =>
-                              j === i ? { ...g, collapsed: e.target.checked } : s,
+                            groups: groups.map((s, j) => (j === i ? { ...g, title: e.target.value } : s)),
+                          })
+                        }
+                      />
+                    </label>
+                    {view === "sections" && (
+                      <label className="dashboard-check">
+                        <input
+                          type="checkbox"
+                          checked={!!g.collapsed}
+                          onChange={(e) =>
+                            set({
+                              groups: groups.map((s, j) =>
+                                j === i ? { ...g, collapsed: e.target.checked } : s,
+                              ),
+                            })
+                          }
+                        />
+                        Start closed
+                      </label>
+                    )}
+                    <button
+                      type="button"
+                      className="icon"
+                      disabled={!i}
+                      aria-label="Move group up"
+                      onClick={() => set({ groups: move(groups, i, i - 1) })}
+                    >
+                      <ArrowUp />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon"
+                      aria-label="Remove group"
+                      onClick={() =>
+                        set({
+                          groups: groups.filter((_, j) => j !== i),
+                          tiles: tiles.map((t) => (t.group === g.id ? { ...t, group: undefined } : t)),
+                        })
+                      }
+                    >
+                      <X />
+                    </button>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="start"
+                  disabled={groups.length >= 50}
+                  onClick={() => set({ groups: [...groups, { id: newId(), title: "" }] })}
+                >
+                  <Plus />
+                  {view === "tabs" ? "Add tab" : "Add section"}
+                </button>
+                {!!groups.length && (
+                  <small>Assign tiles to each group in tile settings. Empty groups stay hidden.</small>
+                )}
+                {annotations.map((entry, i) => (
+                  <div className="inline bottom studio-wrap" key={i}>
+                    <label>
+                      Date
+                      <input
+                        required
+                        type="date"
+                        value={entry.date}
+                        onChange={(e) =>
+                          set({
+                            annotations: annotations.map((a, j) =>
+                              i === j ? { ...a, date: e.target.value } : a,
                             ),
                           })
                         }
                       />
-                      Start closed
                     </label>
-                  )}
-                  <button
-                    type="button"
-                    className="icon"
-                    disabled={!i}
-                    aria-label="Move group up"
-                    onClick={() => set({ groups: move(groups, i, i - 1) })}
-                  >
-                    <ArrowUp />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon"
-                    aria-label="Remove group"
-                    onClick={() =>
-                      set({
-                        groups: groups.filter((_, j) => j !== i),
-                        tiles: tiles.map((t) => (t.group === g.id ? { ...t, group: undefined } : t)),
-                      })
-                    }
-                  >
-                    <X />
-                  </button>
-                </div>
-              ))}
-              <button
-                type="button"
-                className="start"
-                disabled={groups.length >= 50}
-                onClick={() => set({ groups: [...groups, { id: newId(), title: "" }] })}
-              >
-                <Plus />
-                {view === "tabs" ? "Add tab" : "Add section"}
-              </button>
-              {!!groups.length && (
-                <small>Assign tiles to each group in tile settings. Empty groups stay hidden.</small>
-              )}
-              {annotations.map((entry, i) => (
-                <div className="inline bottom studio-wrap" key={i}>
-                  <label>
-                    Date
-                    <input
-                      required
-                      type="date"
-                      value={entry.date}
-                      onChange={(e) =>
-                        set({
-                          annotations: annotations.map((a, j) =>
-                            i === j ? { ...a, date: e.target.value } : a,
-                          ),
-                        })
-                      }
-                    />
-                  </label>
-                  <label className="grow">
-                    Annotation
-                    <input
-                      required
-                      maxLength={1000}
-                      value={entry.text}
-                      onChange={(e) =>
-                        set({
-                          annotations: annotations.map((a, j) =>
-                            i === j ? { ...a, text: e.target.value } : a,
-                          ),
-                        })
-                      }
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    className="icon"
-                    aria-label="Remove annotation"
-                    onClick={() => set({ annotations: annotations.filter((_, j) => i !== j) })}
-                  >
-                    <X />
-                  </button>
-                </div>
-              ))}
-              <button
-                type="button"
-                className="start"
-                disabled={annotations.length >= 100}
-                onClick={() =>
-                  set({
-                    annotations: [...annotations, { date: new Date().toISOString().slice(0, 10), text: "" }],
-                  })
-                }
-              >
-                <Plus />
-                Add annotation
-              </button>
-            </div>
-          </details>
-          <div className="between">
-            <h3>Tiles</h3>
-            <small>{tiles.length} of 100</small>
-          </div>
-          {tiles.length > 1 && (
-            <LayoutPreview
-              value={data}
-              change={(tiles) => set({ tiles })}
-              focus={(i) => focus(tiles[i].id)}
-            />
-          )}
-          {tiles.map((item, i) => (
-            <TileEditor
-              key={item.id}
-              value={data}
-              change={(tiles) => set({ tiles })}
-              index={i}
-              catalog={item.environment ? remote.get(item.environment) : catalog}
-              admin={admin}
-            />
-          ))}
-          <fieldset className="inline studio-wrap" disabled={tiles.length >= 100}>
-            {admin && !!catalog.queries.length && (
-              <button type="button" onClick={() => add(tileFor(catalog.queries[0]))}>
-                <Plus />
-                Add report
-              </button>
-            )}
-            <button type="button" onClick={() => add(widget("text"))}>
-              <Text />
-              Add note
-            </button>
-            <button type="button" onClick={() => add(widget("image"))}>
-              <Image />
-              Add image
-            </button>
-            {admin && (
-              <button type="button" onClick={() => add(widget("experiments"))}>
-                <Plus />
-                Experiments
-              </button>
-            )}
-          </fieldset>
-          {admin && owner && (
-            <details>
-              <summary>Other environments</summary>
-              <div className="stack">
-                <p>
-                  Adding a report from another environment restricts this dashboard to owners. External links
-                  and subscriptions are unavailable.
-                </p>
-                <div className="inline studio-wrap bottom">
-                  <label className="grow">
-                    Environment name
-                    <input value={env} placeholder="staging" onChange={(e) => setEnv(e.target.value)} />
-                  </label>
-                  <button
-                    type="button"
-                    disabled={env === session.env || remoteAction.busy || !/^[a-z][a-z0-9-]{0,47}$/.test(env)}
-                    onClick={() =>
-                      remoteAction.run(async () => {
-                        const catalog = await request<StudioProps["catalog"]>({ ...session, env }, "studio")
-                        setRemote((previous) => new Map(previous).set(env, catalog))
-                      })
-                    }
-                  >
-                    Load reports
-                  </button>
-                </div>
-                {remoteAction.error && <Alert>{remoteAction.error}</Alert>}
-                {other &&
-                  (other.queries.length ? (
-                    <label>
-                      Add a report from {env}
-                      <select
-                        value=""
-                        disabled={tiles.length >= 100}
-                        onChange={(e) => {
-                          const query = other.queries.find((q) => ref(q) === e.target.value)
-                          if (query) add({ ...tileFor(query), environment: env })
-                        }}
-                      >
-                        <option value="">Choose a report</option>
-                        {other.queries.map((q) => (
-                          <option key={ref(q)} value={ref(q)}>
-                            {q.title} · {ref(q)}
-                          </option>
-                        ))}
-                      </select>
+                    <label className="grow">
+                      Annotation
+                      <input
+                        required
+                        maxLength={1000}
+                        value={entry.text}
+                        onChange={(e) =>
+                          set({
+                            annotations: annotations.map((a, j) =>
+                              i === j ? { ...a, text: e.target.value } : a,
+                            ),
+                          })
+                        }
+                      />
                     </label>
-                  ) : (
-                    <small>No reports in {env}.</small>
-                  ))}
+                    <button
+                      type="button"
+                      className="icon"
+                      aria-label="Remove annotation"
+                      onClick={() => set({ annotations: annotations.filter((_, j) => i !== j) })}
+                    >
+                      <X />
+                    </button>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="start"
+                  disabled={annotations.length >= 100}
+                  onClick={() =>
+                    set({
+                      annotations: [
+                        ...annotations,
+                        { date: new Date().toISOString().slice(0, 10), text: "" },
+                      ],
+                    })
+                  }
+                >
+                  <Plus />
+                  Add annotation
+                </button>
               </div>
             </details>
-          )}
-        </div>
-        <footer>
-          {error && <Alert>{error}</Alert>}
-          <button type="button" disabled={busy} onClick={close}>
-            Cancel
-          </button>
-          <button className="primary" disabled={busy}>
-            Save dashboard
-          </button>
-        </footer>
-      </form>
-    </Modal>
-  )
-}
+            <div className="between">
+              <h3>Tiles</h3>
+              <small>{tiles.length} of 100</small>
+            </div>
+            {tiles.length > 1 && (
+              <LayoutPreview
+                value={data}
+                change={(tiles) => set({ tiles })}
+                focus={(i) => focus(tiles[i].id)}
+              />
+            )}
+            {tiles.map((item, i) => (
+              <TileEditor
+                key={item.id}
+                value={data}
+                change={(tiles) => set({ tiles })}
+                index={i}
+                catalog={item.environment ? remote.get(item.environment) : catalog}
+                admin={admin}
+              />
+            ))}
+            <fieldset className="inline studio-wrap" disabled={tiles.length >= 100}>
+              {admin && !!catalog.queries.length && (
+                <button type="button" onClick={() => add(tileFor(catalog.queries[0]))}>
+                  <Plus />
+                  Add report
+                </button>
+              )}
+              <button type="button" onClick={() => add(widget("text"))}>
+                <Text />
+                Add note
+              </button>
+              <button type="button" onClick={() => add(widget("image"))}>
+                <Image />
+                Add image
+              </button>
+              {admin && (
+                <button type="button" onClick={() => add(widget("experiments"))}>
+                  <Plus />
+                  Experiments
+                </button>
+              )}
+            </fieldset>
+            {admin && owner && (
+              <details>
+                <summary>Other environments</summary>
+                <div className="stack">
+                  <p>
+                    Adding a report from another environment restricts this dashboard to owners. External
+                    links and subscriptions are unavailable.
+                  </p>
+                  <div className="inline studio-wrap bottom">
+                    <label className="grow">
+                      Environment name
+                      <input value={env} placeholder="staging" onChange={(e) => setEnv(e.target.value)} />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={
+                        env === session.env || remoteAction.busy || !/^[a-z][a-z0-9-]{0,47}$/.test(env)
+                      }
+                      onClick={() =>
+                        remoteAction.run(async () => {
+                          const catalog = await request<StudioProps["catalog"]>({ ...session, env }, "studio")
+                          setRemote((previous) => new Map(previous).set(env, catalog))
+                        })
+                      }
+                    >
+                      Load reports
+                    </button>
+                  </div>
+                  {remoteAction.error && <Alert>{remoteAction.error}</Alert>}
+                  {other &&
+                    (other.queries.length ? (
+                      <label>
+                        Add a report from {env}
+                        <select
+                          value=""
+                          disabled={tiles.length >= 100}
+                          onChange={(e) => {
+                            const query = other.queries.find((q) => ref(q) === e.target.value)
+                            if (query) add({ ...tileFor(query), environment: env })
+                          }}
+                        >
+                          <option value="">Choose a report</option>
+                          {other.queries.map((q) => (
+                            <option key={ref(q)} value={ref(q)}>
+                              {q.title} · {ref(q)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : (
+                      <small>No reports in {env}.</small>
+                    ))}
+                </div>
+              </details>
+            )}
+          </div>
+          <footer>
+            {error && <Alert>{error}</Alert>}
+            <button type="button" disabled={busy} onClick={close}>
+              Cancel
+            </button>
+            <button className="primary" disabled={busy}>
+              Save dashboard
+            </button>
+          </footer>
+        </form>
+      </Modal>
+    )
+  },
+)

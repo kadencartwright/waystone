@@ -1,9 +1,10 @@
-import { ChevronRight, RefreshCw } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { screen } from "./screen"
+import { ChevronRight, RefreshCw } from "./icons"
 import type { StudioReview } from "../core/studio"
 import type { Session } from "./api"
-import { post, useAction } from "./studio-ui"
+import { post } from "./studio-ui"
 import { Alert, Modal, errorText, pretty } from "./ui"
+import { SqlText } from "./sql-editor"
 import "./studio-reviews.css"
 
 const date = (value: number) => new Date(value < 1e12 ? value * 1000 : value)
@@ -66,6 +67,10 @@ function compare(review: StudioReview) {
   return result
 }
 
+function fieldValue(field: string, value: unknown) {
+  return field === "sql" && typeof value === "string" ? <SqlText sql={value} /> : <pre>{pretty(value)}</pre>
+}
+
 function Diff({ review }: { review: StudioReview }) {
   const rows = compare(review)
   return (
@@ -90,8 +95,8 @@ function Diff({ review }: { review: StudioReview }) {
                     <th scope="row" className="mono">
                       {field}
                     </th>
-                    <td>{before === undefined ? <small>Absent</small> : <pre>{pretty(before)}</pre>}</td>
-                    <td>{after === undefined ? <small>Removed</small> : <pre>{pretty(after)}</pre>}</td>
+                    <td>{before === undefined ? <small>Absent</small> : fieldValue(field, before)}</td>
+                    <td>{after === undefined ? <small>Removed</small> : fieldValue(field, after)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -107,7 +112,7 @@ function Diff({ review }: { review: StudioReview }) {
           <ChevronRight />
           Full definition before
         </summary>
-        {review.before ? <pre>{pretty(review.before)}</pre> : <p>New resource</p>}
+        {review.before ? <pre>{pretty(review.before)}</pre> : <p>New getResource</p>}
       </details>
       <details>
         <summary>
@@ -120,197 +125,218 @@ function Diff({ review }: { review: StudioReview }) {
   )
 }
 
-function Decision({
-  session,
-  review,
-  close,
-  complete,
-}: {
-  session: Session
-  review: StudioReview
-  close: () => void
-  complete: (approved: boolean) => void
-}) {
-  const { busy, error, run } = useAction()
-  const { id, digest, author, createdAt, expiresAt, change, reviewer } = review
-  const { name, title } = definition(review)
-  const pending = state(review) === "pending"
-  const decide = (approve: boolean) =>
-    void run(async () => {
-      await post(session, { op: "studioReview", id, digest, approve })
-      complete(approve)
-    })
-  return (
-    <Modal
-      wide
-      title={title}
-      label={kind(review) + " · " + name + " · " + state(review)}
-      close={() => !busy && close()}
-    >
-      <div className="studio-review stack modal-body">
-        <div>
-          <strong>{author}</strong> submitted {date(createdAt).toLocaleString()}
-          <p>
-            {change.expected === 0 ? "New resource" : "Changes revision " + change.expected} ·{" "}
-            {state(review) === "expired" ? "Expired" : "Expires"} {date(expiresAt).toLocaleString()}
-          </p>
-          {reviewer && (
+const Decision = screen(
+  "Decision",
+  (_: {
+    session: Session
+    review: StudioReview
+    close: () => void
+    complete: (approved: boolean) => void
+  }) => {
+    return {}
+  },
+  (ui, { session, review, close, complete }) => {
+    const { busy, error, run } = ui.action()
+    const { id, digest, author, createdAt, expiresAt, change, reviewer } = review
+    const { name, title } = definition(review)
+    const pending = state(review) === "pending"
+    const decide = (approve: boolean) =>
+      void run(async () => {
+        await post(session, { op: "studioReview", id, digest, approve })
+        complete(approve)
+      })
+    return (
+      <Modal
+        wide
+        title={title}
+        label={kind(review) + " · " + name + " · " + state(review)}
+        close={() => !busy && close()}
+      >
+        <div className="studio-review stack modal-body">
+          <div>
+            <strong>{author}</strong> submitted {date(createdAt).toLocaleString()}
             <p>
-              Reviewed by {reviewer}
-              {review.version && " · Applied v" + review.version}
+              {change.expected === 0 ? "New resource" : "Changes revision " + change.expected} ·{" "}
+              {state(review) === "expired" ? "Expired" : "Expires"} {date(expiresAt).toLocaleString()}
+            </p>
+            {reviewer && (
+              <p>
+                Reviewed by {reviewer}
+                {review.version && " · Applied v" + review.version}
+              </p>
+            )}
+          </div>
+          {change.op === "dashboard" && change.expected > 0 && (
+            <p className="studio-review-warning">
+              Applying this revision revokes existing public links and embeds. Subscriptions on the previous
+              revision will stop.
             </p>
           )}
-        </div>
-        {change.op === "dashboard" && change.expected > 0 && (
-          <p className="studio-review-warning">
-            Applying this revision revokes existing public links and embeds. Subscriptions on the previous
-            revision will stop.
-          </p>
-        )}
-        <Diff review={review} />
-        <div>
-          <small>Request ID</small>
-          <div className="mono">{id}</div>
-          <small>Change digest</small>
-          <div className="mono">{digest}</div>
-        </div>
-        {pending && (
-          <p>
-            {review.canReview
-              ? "Approval authorizes this exact change. The author must apply it through MCP before the request expires."
-              : "A different administrator must review this request."}
-          </p>
-        )}
-        {error && <Alert>{error}</Alert>}
-      </div>
-      <footer>
-        <button type="button" onClick={close} disabled={busy}>
-          Close
-        </button>
-        {pending && review.canReview && (
-          <>
-            <button type="button" disabled={busy} onClick={() => decide(false)}>
-              Reject
-            </button>
-            <button type="button" className="primary" disabled={busy} onClick={() => decide(true)}>
-              Approve
-            </button>
-          </>
-        )}
-      </footer>
-    </Modal>
-  )
-}
-
-export function StudioReviews({ session, reload }: { session: Session; reload: () => void }) {
-  const panel = useRef<HTMLDetailsElement>(null)
-  const [request, refresh] = useState(0)
-  const [error, setError] = useState("")
-  const [loading, wait] = useState(true)
-  const [reviews, update] = useState<StudioReview[]>([])
-  const [selected, select] = useState<StudioReview>()
-  const [notice, notify] = useState("")
-  useEffect(() => {
-    const jump = () => {
-      if (location.hash === "#studio-reviews" && panel.current) {
-        panel.current.open = true
-        panel.current.scrollIntoView({ block: "start" })
-      }
-    }
-    jump()
-    window.addEventListener("hashchange", jump)
-    return () => window.removeEventListener("hashchange", jump)
-  }, [])
-  useEffect(() => {
-    const controller = new AbortController()
-    setError("")
-    wait(true)
-    post<{ reviews: StudioReview[] }>(session, { op: "studioReviews" }, controller.signal).then(
-      ({ reviews }) => {
-        if (controller.signal.aborted) return
-        update(
-          reviews
-            .slice()
-            .sort(
-              (a, b) =>
-                Number(state(b) === "pending") - Number(state(a) === "pending") || b.createdAt - a.createdAt,
-            ),
-        )
-        if (panel.current && reviews.some((item) => state(item) === "pending")) panel.current.open = true
-        wait(false)
-      },
-      (err) => {
-        if (controller.signal.aborted) return
-        setError(errorText(err))
-        wait(false)
-      },
-    )
-    return () => controller.abort()
-  }, [session, request])
-  const pending = reviews.filter((r) => state(r) === "pending").length
-  return (
-    <details id="studio-reviews" className="card studio-reviews" ref={panel}>
-      <summary>
-        <ChevronRight />
-        Studio reviews
-        <span className={"badge" + (pending ? " Modified" : "")}>
-          {error ? "Unavailable" : loading ? "Loading…" : pending + " pending"}
-        </span>
-      </summary>
-      <div className="stack pad">
-        <div className="between studio-wrap">
-          <p>Review dashboard and report changes proposed through MCP.</p>
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => {
-              notify("")
-              refresh((n) => n + 1)
-            }}
-          >
-            <RefreshCw />
-            Refresh reviews
-          </button>
-        </div>
-        {error && <Alert>{error}</Alert>}
-        {notice && <Alert success>{notice}</Alert>}
-        {!loading && !error && !reviews.length && <p>No review requests yet.</p>}
-        {reviews.length > 0 && (
+          <Diff review={review} />
           <div>
-            {reviews.map((item) => (
-              <div key={item.id} className="studio-review-row">
-                <div>
-                  <strong>{definition(item).title}</strong>
-                  <p>
-                    {kind(item)} · {item.author} · {date(item.createdAt).toLocaleString()}
-                  </p>
-                </div>
-                <span className="badge">{state(item)}</span>
-                <button type="button" disabled={loading || !!error} onClick={() => select(item)}>
-                  {state(item) === "pending" && item.canReview ? "Review" : "Inspect"}
-                </button>
-              </div>
-            ))}
+            <small>Request ID</small>
+            <div className="mono">{id}</div>
+            <small>Change digest</small>
+            <div className="mono">{digest}</div>
           </div>
-        )}
-      </div>
-      {selected && (
-        <Decision
-          session={session}
-          review={selected}
-          close={() => select(undefined)}
-          complete={(approved) => {
-            select(undefined)
-            notify(
-              approved
-                ? "Approved. The author can now apply this revision through MCP."
-                : "Request rejected.",
+          {pending && (
+            <p>
+              {review.canReview
+                ? "Approval authorizes this exact change. The author must apply it through MCP before the request expires."
+                : "A different administrator must review this request."}
+            </p>
+          )}
+          {error && <Alert>{error}</Alert>}
+        </div>
+        <footer>
+          <button type="button" onClick={close} disabled={busy}>
+            Close
+          </button>
+          {pending && review.canReview && (
+            <>
+              <button type="button" disabled={busy} onClick={() => decide(false)}>
+                Reject
+              </button>
+              <button type="button" className="primary" disabled={busy} onClick={() => decide(true)}>
+                Approve
+              </button>
+            </>
+          )}
+        </footer>
+      </Modal>
+    )
+  },
+)
+
+export const StudioReviews = screen(
+  "StudioReviews",
+  (_: { session: Session; reload: () => void }) => ({
+    request: 0,
+    error: "",
+    loading: true,
+    reviews: [] as StudioReview[],
+    selected: undefined as StudioReview | undefined,
+    notice: "",
+  }),
+  (ui, { session, reload }) => {
+    const panel = ui.ref<HTMLDetailsElement>("panel", null)
+    const [request, refresh] = ui.bind("request")
+    const [error, setError] = ui.bind("error")
+    const [loading, wait] = ui.bind("loading")
+    const [reviews, update] = ui.bind("reviews")
+    const [selected, select] = ui.bind("selected")
+    const [notice, notify] = ui.bind("notice")
+    ui.observe(
+      "open-reviews",
+      () => {
+        const jump = () => {
+          if (location.hash === "#studio-reviews" && panel.current) {
+            panel.current.open = true
+            panel.current.scrollIntoView({ block: "start" })
+          }
+        }
+        jump()
+        window.addEventListener("hashchange", jump)
+        return () => window.removeEventListener("hashchange", jump)
+      },
+      [],
+    )
+    ui.observe(
+      "load-reviews",
+      () => {
+        const controller = new AbortController()
+        setError("")
+        wait(true)
+        post<{ reviews: StudioReview[] }>(session, { op: "studioReviews" }, controller.signal).then(
+          ({ reviews }) => {
+            if (controller.signal.aborted) return
+            update(
+              reviews
+                .slice()
+                .sort(
+                  (a, b) =>
+                    Number(state(b) === "pending") - Number(state(a) === "pending") ||
+                    b.createdAt - a.createdAt,
+                ),
             )
-            refresh((n) => n + 1)
-            reload()
-          }}
-        />
-      )}
-    </details>
-  )
-}
+            if (panel.current && reviews.some((item) => state(item) === "pending")) panel.current.open = true
+            wait(false)
+          },
+          (err) => {
+            if (controller.signal.aborted) return
+            setError(errorText(err))
+            wait(false)
+          },
+        )
+        return () => controller.abort()
+      },
+      [session, request],
+    )
+    const pending = reviews.filter((r) => state(r) === "pending").length
+    return (
+      <details id="studio-reviews" className="card studio-reviews" ref={panel}>
+        <summary>
+          <ChevronRight />
+          Studio reviews
+          <span className={"badge" + (pending ? " Modified" : "")}>
+            {error ? "Unavailable" : loading ? "Loading…" : pending + " pending"}
+          </span>
+        </summary>
+        <div className="stack pad">
+          <div className="between studio-wrap">
+            <p>Review dashboard and report changes proposed through MCP.</p>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => {
+                notify("")
+                refresh((n) => n + 1)
+              }}
+            >
+              <RefreshCw />
+              Refresh reviews
+            </button>
+          </div>
+          {error && <Alert>{error}</Alert>}
+          {notice && <Alert success>{notice}</Alert>}
+          {!loading && !error && !reviews.length && <p>No review requests yet.</p>}
+          {reviews.length > 0 && (
+            <div>
+              {reviews.map((item) => (
+                <div key={item.id} className="studio-review-row">
+                  <div>
+                    <strong>{definition(item).title}</strong>
+                    <p>
+                      {kind(item)} · {item.author} · {date(item.createdAt).toLocaleString()}
+                    </p>
+                  </div>
+                  <span className="badge">{state(item)}</span>
+                  <button type="button" disabled={loading || !!error} onClick={() => select(item)}>
+                    {state(item) === "pending" && item.canReview ? "Review" : "Inspect"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        {selected && (
+          <Decision
+            session={session}
+            review={selected}
+            close={() => select(undefined)}
+            complete={(approved) => {
+              select(undefined)
+              notify(
+                approved
+                  ? "Approved. The author can now apply this revision through MCP."
+                  : "Request rejected.",
+              )
+              refresh((n) => n + 1)
+              reload()
+            }}
+          />
+        )}
+      </details>
+    )
+  },
+)

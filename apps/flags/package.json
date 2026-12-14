@@ -19,7 +19,7 @@
     "bench": "node scripts/benchmark.ts",
     "build:server": "tsc -p tsconfig.sdk.json && node scripts/bundle.mjs",
     "test:dotnet": "node scripts/test-dotnet.ts",
-    "test:console": "npm run build:console && node scripts/test-console.ts && node scripts/test-governance-console.ts && node scripts/test-numeric-console.ts && node scripts/test-delivery-console.ts && node scripts/test-audiences.ts && node scripts/test-waystone.ts && node scripts/test-studio.ts",
+    "test:console": "npm run build:console && node scripts/test-console.ts && node scripts/test-governance-console.ts && node scripts/test-numeric-console.ts && node scripts/test-delivery-console.ts && node scripts/test-audiences.ts && node scripts/test-waystone.ts && node scripts/test-studio.ts && node scripts/test-charts.ts",
     "secrets": "node scripts/secrets.ts",
     "demo": "node --env-file=.local/secrets.env examples/demo.ts",
     "flags:plan": "alchemy plan alchemy.flags.ts",
@@ -29,6 +29,7 @@
     "verify": "npm run check && npm run test:console && npm run test:browser && npm run test:alchemy && npm run test:dotnet && npm run bench"
   },
   "dependencies": {
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263",
     "@fontsource-variable/dm-sans": "5.3.1",
     "@fontsource/ibm-plex-mono": "5.3.2",
     "@fontsource/instrument-serif": "5.3.1",
@@ -39,10 +40,9 @@
     "effect": "4.2.1",
     "html-to-image": "^1.11.13",
     "json-schema-library": "11.6.16",
-    "lucide-react": "1.91.0",
-    "re2js": "2.11.0",
-    "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "lucide": "1.91.0",
+    "pgsql-ast-parser": "12.0.2",
+    "re2js": "2.11.0"
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.88",
@@ -51,8 +51,6 @@
     "@effect/platform-bun": "4.2.1",
     "@effect/platform-node": "4.2.1",
     "@types/node": "24.19.5",
-    "@types/react": "19.3.3",
-    "@types/react-dom": "19.3.0",
     "alchemy": "2.0.0-beta.88",
     "esbuild": "0.28.2",
     "miniflare": "5.20261208.1",
@@ -61,5 +59,9 @@
     "typescript": "5.9.3",
     "vite": "8.4.2",
     "vitest": "5.1.2"
+  },
+  "imports": {
+    "#views/jsx-runtime": "./src/console/jsx-runtime.ts",
+    "#views/jsx-dev-runtime": "./src/console/jsx-runtime.ts"
   }
 }

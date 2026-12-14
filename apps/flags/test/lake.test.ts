@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs"
 import { local } from "../scripts/local.ts"
 import { scheduledDatasets } from "../src/worker/listenerRun.ts"
+import { table } from "../../ingest/tests/lake.ts"
+import { eventFields, identityFields } from "../../ingest/src/contract.ts"
 import { DatabaseSync } from "node:sqlite"
 import { afterEach, expect, it, vi } from "vitest"
 import { Lake, lakes, type LakeRecord, type Page } from "../src/worker/lake.ts"
@@ -99,6 +101,7 @@ function fixture(pull: (url: URL) => Page, index?: DurableObjectNamespace) {
   const query = (lake: Lake) =>
     lake.query(env, config, spec, 1, { minimum: 1 }, lake.pin(config, spec), false)
   return {
+    db,
     open,
     query,
     commit,
@@ -136,6 +139,15 @@ it("resumes after a restart beyond 10,000 rows and waits for the last Iceberg or
   expect(await reopened.step(env, config, "orders")).toBe("ready")
   expect(requests).toBe(17)
   expect((await f.query(reopened)).rows).toEqual([{ value: 11900 }])
+  const interactive: QuerySpec = { ...spec, engine: "iceberg", name: "custom" }
+  const pin = reopened.pin(config, interactive)
+  expect((await reopened.query(env, config, interactive, 1, { minimum: 1 }, pin, false)).rows).toEqual([
+    { value: 11900 },
+  ])
+  const moved = { ...config, warehouse: "b".repeat(32) + "_bucket" }
+  await expect(reopened.query(env, moved, interactive, 1, { minimum: 1 }, pin, false)).rejects.toThrow(
+    "definition changed",
+  )
   expect((await f.query(reopened)).cached).toBe(true)
   expect(await reopened.step(env, config, "buyers")).toBe("verifying")
   f.commit()
@@ -438,3 +450,63 @@ it("publishes verified listener deltas across a restart, a no-op, partition repl
     await runtime.dispose()
   }
 }, 30000)
+
+it("joins committed history to the verified dataset in the same project, including inside CTEs", async () => {
+  const f = fixture(() => ({ snapshot: "1", rows: [order("buyer")] }))
+  const lake = f.open()
+  await lake.step(env, config, "orders")
+  f.commit()
+  await lake.step(env, config, "orders")
+  const write = table(f.db, "events", eventFields)
+  table(f.db, "identities", identityFields)
+  const row = {
+    project_id: env,
+    source: "sdk",
+    subject: "s",
+    uuid: "a",
+    event: "Viewed",
+    distinct_id: "buyer",
+    person_id: "buyer",
+    is_identified: true,
+    session_id: "",
+    device_id: "",
+    occurred_at_ms: 1,
+    received_at_ms: 2,
+    ingest_version: 1,
+    properties_json: "{}",
+    identity_status: "identified",
+  }
+  write(row)
+  write({ ...row, project_id: "foreign", uuid: "b" })
+  write({ ...row, ingest_version: 2 })
+  f.db.exec(
+    "INSERT INTO waymark.datasets SELECT 'foreign',dataset,generation,ordinal+1,row_key,payload_json,1 FROM waymark.datasets",
+  )
+  const q: QuerySpec = {
+    ...spec,
+    engine: "iceberg",
+    params: { event: "text", minimum: "number" },
+    sql: `
+    WITH eligible AS (SELECT user_id FROM "events" WHERE event = :event)
+    SELECT e.user_id, SUM(o.amount) AS total FROM eligible e JOIN orders o ON o.user_id=e.user_id
+    GROUP BY e.user_id HAVING COUNT(*) >= :minimum ORDER BY total DESC`,
+  }
+  const query = (event: string) =>
+    lake.query(env, config, q, 1, { event, minimum: 1 }, lake.pin(config, q), false)
+  expect(await query("Viewed")).toMatchObject({
+    rows: [{ user_id: "buyer", total: 2 }],
+    dataAt: 0,
+    stale: false,
+  })
+  expect((await query("x' OR true --")).rows).toEqual([])
+  await expect(query("bad\\value")).rejects.toThrow("Backslashes")
+  const changed = {
+    ...config,
+    datasets: { ...config.datasets, orders: { ...config.datasets.orders, everyMinutes: 30 } },
+  }
+  await expect(
+    lake.query(env, changed, q, 1, { event: "Viewed", minimum: 1 }, lake.pin(config, q), false),
+  ).rejects.toThrow("definition changed")
+  const pending: QuerySpec = { ...q, params: {}, sql: "SELECT * FROM buyers" }
+  await expect(lake.query(env, config, pending, 0, {}, undefined, true)).rejects.toThrow("Awaiting")
+})

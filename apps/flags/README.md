@@ -1,12 +1,13 @@
 # Waystone flags and console
 
-Self-host feature flags and controlled experiments on Cloudflare. A single Worker runs the Effect API and serves the React console through Workers Static Assets. D1 stores releases, approvals, immutable experiment designs, deduplicated outcomes and optional evaluation history. Alchemy v2 provisions the stack, migrations, secret bindings and Cloudflare-hosted deployment state. Product events and release records are forwarded through a D1 outbox to the [ingestion Worker](../ingest/README.md). Start with the [integrated demo](../../README.md) and [paired deployment guide](../../docs/deploy.md).
+Self-host feature flags and controlled experiments on Cloudflare. A single Worker runs the Effect API and serves the Effect UI console and shared dashboards through Workers Static Assets. D1 stores releases, approvals, immutable experiment designs, deduplicated outcomes and optional evaluation history. Alchemy v2 provisions the stack, migrations, secret bindings and Cloudflare-hosted deployment state. Product events and release records are forwarded through a D1 outbox to the [ingestion Worker](../ingest/README.md). Start with the [integrated demo](../../README.md) and [paired deployment guide](../../docs/deploy.md).
 
 ## Guides
 
 | Workflow | Where to start |
 | --- | --- |
 | Map events to exposures and outcomes | [Measurement contract](../../docs/measurement.md) |
+| Explore funnels, transitions and journeys | [Choosing a chart in Studio](../../docs/chart-design.md) |
 | Target a behavioral audience and estimate impact | [Audiences and previews](docs/audiences.md) |
 | Propose a rollout from experiment results | [Guarded reviews](../../docs/proposals.md) |
 | Use one assignment for several typed values | [Multivariate flags and DevCycle comparison](docs/devcycle.md) and [schema validation](docs/schemas.md) |

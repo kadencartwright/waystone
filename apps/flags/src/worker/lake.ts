@@ -1,3 +1,5 @@
+import { compileIceberg } from "./icebergSql.js"
+import { datasetAliases, icebergTables, ingestionRelations } from "./icebergRelations.js"
 import { logBasinUsage } from "./basinUsage.js"
 import { canIncrement, keyedPage, validateKeyedModel } from "./keyedModels.js"
 import { listenerModels, type ListenerModel } from "./listenerIncremental.js"
@@ -284,6 +286,7 @@ export function relation(
   source: Base,
   head: Pick<Head, "generations" | "first" | "partitions">,
   keys?: string[],
+  alias = name,
 ) {
   const fields = Object.entries(source.columns).map(
     ([column, type]) =>
@@ -309,7 +312,7 @@ export function relation(
       ? " AND row_key IN (" + keys.map(quote).join(",") + ")"
       : " AND 1=0"
     : ""
-  return `"${name}" AS (SELECT ${fields.join(",")} FROM (
+  return `"${alias}" AS (SELECT ${fields.join(",")} FROM (
     SELECT payload_json,deleted,ROW_NUMBER() OVER (PARTITION BY row_key ORDER BY
       ${order} DESC,ordinal DESC) AS recency
     FROM waymark.datasets WHERE ${scope(env, name)} AND ${range}${partitions}${filter}
@@ -643,11 +646,32 @@ export class Lake {
     }
   }
   pin(config: LakeConfig | undefined, spec: QuerySpec) {
+    return this.prepare(config, spec).pin
+  }
+  private prepare(config: LakeConfig | undefined, spec: QuerySpec) {
+    check(config, "Iceberg is not configured for this environment", 503)
+    if (spec.engine === "iceberg") {
+      const plan = definition(spec)
+      const names = new Set(icebergTables(config.datasets).map((t) => t.name))
+      const compiled = compileIceberg(plan, names)
+      const aliases = datasetAliases(config.datasets)
+      const datasets = [...compiled.tables]
+        .filter((t) => aliases.has(t))
+        .map((t) => [aliases.get(t)!, t] as const)
+      const pin = hash([
+        "iceberg-v1",
+        config.warehouse,
+        spec.sql,
+        spec.params,
+        datasets.map(([key, alias]) => [key, alias, signature(config, key)]),
+      ])
+      return { pin, plan: compiled, datasets, tables: compiled.tables }
+    }
     const name = spec.membershipReport ?? spec.name
     identifier(name)
-    const report = config?.reports[name]
+    const report = config.reports[name]
     check(
-      config && Object.hasOwn(config.reports, name) && report && hash(report.params) === hash(spec.params),
+      Object.hasOwn(config.reports, name) && report && hash(report.params) === hash(spec.params),
       "Select an operator-approved Basin query",
       403,
     )
@@ -659,7 +683,13 @@ export class Lake {
         : sql
     }
     check(expected === spec.sql, "Select an operator-approved Basin query", 403)
-    return hash([config.warehouse, report, expected, report.inputs.map((i) => signature(config, i))])
+    const pin = hash([config.warehouse, report, expected, report.inputs.map((i) => signature(config, i))])
+    return {
+      pin,
+      plan: definition(spec),
+      datasets: report.inputs.map((i) => [i, i] as const),
+      tables: new Set<string>(),
+    }
   }
   async query(
     env: string,
@@ -667,15 +697,19 @@ export class Lake {
     spec: QuerySpec,
     version: number,
     values: Values,
-    pin: string,
+    savedPin: string | undefined,
     refresh: boolean,
   ): Promise<Result> {
-    check(this.pin(config, spec) === pin, "Basin query definition changed. Publish a new version.", 409)
+    const { pin, plan, datasets, tables } = this.prepare(config, spec)
+    check(!version || savedPin === pin, "Basin query definition changed. Publish a new version.", 409)
     const epoch = this.epoch
     await this.available(env, epoch)
     validateValues(spec.params, values)
-    const plan = definition(spec)
-    const heads = this.inputs(config, config.reports[spec.membershipReport ?? spec.name].inputs)
+    const heads = this.inputs(
+      config,
+      datasets.map(([name]) => name),
+    )
+    const streams = ingestionRelations(env, tables)
     const status = () =>
       Object.entries(heads).some(
         ([n, h]) =>
@@ -684,10 +718,10 @@ export class Lake {
           this.stale(config, n, h) ||
           last(this.read(n)!) !== last(h),
       )
-    // A report depends only on its pinned input generations. No-op refreshes
-    // and changes to other models can reuse it, with current freshness metadata.
-    const key = hash([version, pin, Object.entries(heads).map(([n, h]) => [n, last(h)]), values])
-    const dataAt = Math.min(...Object.values(heads).map((h) => h.at))
+    // Verified datasets have watermarks. Independent ingestion sinks have no
+    // shared cutoff, so never report a synthetic freshness date for them.
+    const key = hash([env, version, pin, Object.entries(heads).map(([n, h]) => [n, last(h)]), values])
+    const dataAt = streams.length ? 0 : Math.min(...Object.values(heads).map((h) => h.at))
     const cached = this.cache.get(key)
     if (!refresh && cached && Date.now() - cached.executedAt < spec.ttlSeconds * 1000)
       return { ...cached, dataAt, cached: true, stale: status() }
@@ -699,11 +733,24 @@ export class Lake {
       check(!/[\\\0]/.test(v), "Backslashes and NUL are not supported in Basin parameters")
       return quote(v)
     })
-    const rows = await basin(
-      config,
-      withInputs(env, config, heads) + "SELECT * FROM (" + sql + ") AS report LIMIT 1001",
-    )
+    const relations = [
+      ...streams,
+      ...datasets.map(([key, alias]) =>
+        relation(env, key, config.datasets[key], heads[key], undefined, alias),
+      ),
+    ]
+    // Limit output only. Applying a row or time cap to a source changes counts.
+    const statement = "WITH " + relations.join(", ") + " SELECT * FROM (" + sql + ") AS report LIMIT 1001"
+    const rows = await basin(config, statement).catch((error) => {
+      if (error instanceof StudioError) throw error
+      throw new StudioError("Basin SQL request failed. Check the warehouse connection and retry.", 502)
+    })
     await this.available(env, epoch)
+    // Studio cells use the same 1/0 representation as the local boolean fields.
+    for (const row of rows) {
+      check(object(row), "Invalid Basin result row", 502)
+      for (const [k, v] of Object.entries(row)) if (typeof v === "boolean") row[k] = Number(v)
+    }
     const columns = rows.length ? Object.keys(rows[0]) : spec.membershipReport ? ["user_id"] : []
     check(
       columns.length <= 64 &&
@@ -716,6 +763,7 @@ export class Lake {
     )
     check(byteLength(JSON.stringify(rows)) <= 512 * 1024, "Return fewer columns or rows", 413)
     const result = {
+      engine: spec.engine,
       columns,
       rows: rows.slice(0, 1000),
       truncated: rows.length > 1000,

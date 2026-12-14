@@ -3,7 +3,7 @@ import type { EventRule } from "./measurement.ts"
 export type MetricRef = { key: string; revision: number }
 export type MetricSpec = { key: string; title: string } & (
   | { kind: "people"; rule: Omit<EventRule, "idProperty" | "valueProperty">; windowHours: number }
-  | { kind: "sql"; sql: string; report?: string }
+  | { kind: "sql"; sql: string; report?: string; engine?: "iceberg" }
 )
 export type PublishedMetric = MetricSpec & MetricRef & { createdAt: number; models: Record<string, number> }
 

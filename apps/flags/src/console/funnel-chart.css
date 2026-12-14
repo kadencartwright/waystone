@@ -1,0 +1,195 @@
+.funnel-chart {
+  --funnel-loss: repeating-linear-gradient(120deg, #ffdac4 0 3px, #ee905e 3px 5px);
+  font-variant-numeric: tabular-nums;
+}
+.funnel-compare summary {
+  gap: 8px;
+  font-size: 0.9rem;
+  padding: 6px 0;
+  margin-bottom: 8px;
+}
+.funnel-compare summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin-left: 3px;
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+.funnel-compare[open] summary::before {
+  transform: rotate(135deg);
+}
+.funnel-compare[open] + .funnel-groups {
+  display: none;
+}
+.funnel-compare .studio-heat {
+  margin-top: 8px;
+}
+.funnel-compare .studio-heat th {
+  min-width: 6rem;
+  max-width: 9rem;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.funnel-compare td {
+  position: relative;
+}
+.funnel-compare td button {
+  position: absolute;
+  inset: 0;
+  outline-offset: -3px;
+}
+.funnel-compare td:has(button):hover {
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+.funnel-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+  gap: 22px 32px;
+  max-height: 520px;
+  padding: 4px;
+  margin: -4px;
+  overflow: auto;
+}
+.funnel-chart > small {
+  margin-top: 12px;
+}
+.funnel-group {
+  container-type: inline-size;
+}
+.funnel-series {
+  display: block;
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.funnel-summary,
+.funnel-total,
+.funnel-detail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 0.87rem;
+}
+.funnel-summary {
+  justify-content: space-between;
+}
+.funnel-summary b {
+  display: block;
+  font-weight: 600;
+  color: var(--ink);
+}
+.funnel-total strong {
+  font-size: 2.15rem;
+  line-height: 1.2;
+  letter-spacing: -0.05em;
+  color: var(--ink);
+}
+.funnel-peak {
+  text-align: right;
+}
+.funnel-peak span::before {
+  content: "";
+  display: inline-block;
+  width: 11px;
+  height: 10px;
+  margin-right: 5px;
+  border-radius: 2px;
+  background: var(--funnel-loss);
+}
+.funnel-stages {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+.funnel-stages li {
+  position: relative;
+  border-radius: 6px;
+  padding-block: 8px;
+  overflow-wrap: anywhere;
+}
+.funnel-stages li:has(button):is(:hover, :focus-within) {
+  background: var(--hover);
+  box-shadow: 0 0 0 3px var(--hover);
+}
+.funnel-stages li button {
+  position: absolute;
+  inset: -2px;
+  padding: 0;
+  border: 0;
+  min-height: 0;
+  border-radius: inherit;
+  box-shadow: none;
+}
+.funnel-stages li button,
+.funnel-stages li button:enabled:hover {
+  background: transparent;
+}
+.funnel-caption {
+  display: grid;
+  align-items: baseline;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  font-size: 0.95rem;
+  font-weight: 550;
+}
+.funnel-caption .mono {
+  color: var(--muted);
+  font-size: 0.81rem;
+}
+.funnel-caption strong {
+  font-size: 1rem;
+}
+.funnel-track {
+  display: flex;
+  height: 14px;
+  border-radius: 4px;
+  overflow: hidden;
+  margin-top: 5px;
+  background: #ebf0ed;
+}
+.funnel-track span {
+  background: #17465e;
+}
+.funnel-stages li:last-child .funnel-track span {
+  background: #11776d;
+}
+.funnel-track i {
+  background: var(--funnel-loss);
+}
+.funnel-detail {
+  margin-top: 4px;
+  gap: 2px 12px;
+  font-size: 0.83rem;
+}
+.funnel-loss {
+  margin-left: auto;
+  color: #96411c;
+}
+@container (max-width: 305px) {
+  .funnel-peak {
+    text-align: left;
+  }
+  .funnel-peak b {
+    display: inline;
+    margin-left: 5px;
+  }
+  .funnel-summary {
+    gap: 4px;
+  }
+  .funnel-detail {
+    column-gap: 6px;
+  }
+}
+@media print {
+  .funnel-groups {
+    overflow: visible;
+    max-height: none;
+  }
+  .funnel-track {
+    print-color-adjust: exact;
+  }
+}

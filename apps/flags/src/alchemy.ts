@@ -164,7 +164,7 @@ export function metricProperties(origin: string, spec: MetricDeclaration): Metri
   checkTarget(origin, spec.environment)
   revision(spec.revision)
   sqlPlan(membership(spec.metric), {})
-  const allowed = spec.metric.kind === "sql" ? ["sql", "report"] : ["rule", "windowHours"]
+  const allowed = spec.metric.kind === "sql" ? ["sql", "report", "engine"] : ["rule", "windowHours"]
   if (Object.keys(spec.metric).some((key) => !["key", "kind", "title", ...allowed].includes(key)))
     throw new Error("Unknown metric definition field")
   return { origin, environment: spec.environment, revision: spec.revision, metricJson: encode(spec.metric) }

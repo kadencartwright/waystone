@@ -1,4 +1,4 @@
-import { Plus, X, ChartSpline, Funnel, Repeat2, Route, CalendarCheck, UsersRound } from "lucide-react"
+import { Plus, X, ChartSpline, Funnel, Repeat2, Route, CalendarCheck, UsersRound } from "./icons"
 import { filterOperators, type Insight } from "../core/insights"
 import type { QuerySpec } from "../core/studio"
 import "./studio-insight.css"
@@ -14,18 +14,23 @@ export const newTrend = (): Insight => ({
 // Only changing the analysis or view resets its presentation. Authors can
 // keep a custom chart and unit while revising events, dates and filters.
 export function displayChange(from: Insight, to: Insight): Partial<Pick<QuerySpec, "chart" | "format">> {
-  if (to.kind === from.kind && to.funnelView === from.funnelView && to.retentionView === from.retentionView)
+  if (
+    to.kind === from.kind &&
+    to.funnelView === from.funnelView &&
+    to.retentionView === from.retentionView &&
+    to.pathView === from.pathView
+  )
     return {}
   switch (to.kind) {
     case "retention":
       return { chart: to.retentionView === "grid" ? "heatmap" : "line", format: "percent" }
     case "funnel":
       return {
-        chart: to.funnelView === "trend" ? "line" : "bar",
+        chart: to.funnelView === "trend" ? "line" : to.funnelView === "dropoff" ? "horizontal" : "funnel",
         format: to.funnelView === "trend" || to.funnelView === "conversion" ? "percent" : "number",
       }
     case "paths":
-      return { chart: "table", format: "number" }
+      return { chart: to.pathView === "journeys" ? "journey" : "flow", format: "number" }
     case "stickiness":
       return { chart: "bar", format: "number" }
     default:
@@ -128,6 +133,7 @@ export function InsightBuilder({
           ))}
         </select>
       </label>
+      <small>Visual insights use local tables. Open Queries to analyze the full Iceberg history.</small>
       <div className="studio-steps">
         <datalist id="studio-event-names">
           {suggestions.map((event) => (
@@ -201,6 +207,18 @@ export function InsightBuilder({
               </select>
             </label>
           </>
+        )}
+        {kind === "paths" && (
+          <label>
+            Path analysis
+            <select
+              value={insight.pathView ?? "pairs"}
+              onChange={(e) => update({ pathView: e.target.value as Insight["pathView"] })}
+            >
+              <option value="pairs">Consecutive event pairs</option>
+              <option value="journeys">Journeys · first five steps</option>
+            </select>
+          </label>
         )}
         {kind === "paths" && sessionSources.includes(insight.source ?? "events") && (
           <label>
@@ -356,7 +374,9 @@ export function InsightBuilder({
         )}
       </div>
       <small>
-        {help[kind]}
+        {kind === "paths" && insight.pathView === "journeys"
+          ? "Follow up to five selected events in order, including repeats. Each journey starts with the first matching event in the time range. Breakdowns use that event."
+          : help[kind]}
         {insight.compare && " Prior calendar dates align with the selected dates. Today may be incomplete."}
         {insight.interval === "week" && kind !== "paths" && " Weeks begin on Sunday."}
       </small>

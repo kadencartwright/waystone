@@ -64,10 +64,10 @@ Use a fresh event ID for each new action and keep it stable on retries. A view e
 
 | Component | Responsibility |
 | --- | --- |
-| [Flags and console](apps/flags/README.md) | Effect Worker, React console and D1. Owns releases, typed decisions, trusted targeting context, enrollments, outcomes, reports and approval evidence. |
+| [Flags and console](apps/flags/README.md) | Effect Worker, Effect UI console and D1. Owns releases, typed decisions, trusted targeting context, enrollments, outcomes, reports and approval evidence. |
 | [Shared protocol](packages/protocol/index.ts) | Both Workers validate the same product event shape and apply the same identity and property redaction rules. |
 | [Ingestion](apps/ingest/README.md) | Effect Worker and a SQLite Durable Object per project. Reconciles identity links, deduplicates events and delivers product events and identity history to Basin. A separate authenticated stream takes release and experiment facts. |
-| [Studio](docs/studio.md) | A Durable Object per environment manages recent SQLite data, versioned models, metric definitions and publication of larger Iceberg datasets. Saved queries serve dashboards and endpoints. |
+| [Studio](docs/studio.md) | A Durable Object per environment manages recent SQLite data, versioned models, metric definitions and publication of larger Iceberg datasets. New SQL queries use Basin to read Iceberg. Saved queries serve dashboards and endpoints. |
 | [Warehouse readers](apps/ingest/docs/bridge.md) | Three Iceberg tables on R2. SQL resolves current and historical identities, joins events to exposures, checks for conflicting retries and reads accepted outcomes. |
 
 Each Alchemy deployment pair represents a tenant. An environment maps to the same stable project ID on ingestion. The Workers scale and deploy separately. The sealed experiment design and the D1 transaction determine official credit. A later identity merge can change an analytical grouping without moving the original experiment unit.
@@ -76,7 +76,7 @@ Send ordinary high-volume analytics directly to the [collector](apps/ingest/docs
 
 ## Guides
 
-- [Studio and app queries](docs/studio.md), [source setup](docs/sources.md) and [migrating and comparing reports](docs/examples.md)
+- [Studio and app queries](docs/studio.md), [choosing a chart](docs/chart-design.md), [source setup](docs/sources.md) and [migrating and comparing reports](docs/examples.md)
 - [Dashboard parity with PostHog](docs/dashboard-parity.md) and [MCP reads and reviewed writes](docs/mcp.md) alongside [subscriptions and alerts](docs/dashboard-delivery.md)
 - [Server, Effect, OpenFeature and browser SDKs](apps/flags/docs/sdks.md) and [.NET 8 server SDK](apps/flags/dotnet/README.md)
 - [Audiences, consented sampling, baseline estimates and release previews](apps/flags/docs/audiences.md)
@@ -97,4 +97,4 @@ Full verification needs Chromium and the .NET 8 SDK or a compatible SDK with .NE
 
 ## Scope
 
-Studio keeps 90 days of integrated events and facts locally. SQLite snapshots and models support 10,000 rows each. The optional [Iceberg path](docs/iceberg.md) handles paged exports, [incremental models](docs/iceberg.md#incremental-models) and operator-approved Basin SQL. Measure [warehouse counters](docs/counters.md) and [scan costs](docs/cost.md#measure-warehouse-scans) separately. Experiments default to sequential confidence bounds and can opt into Bayesian analysis for binary metrics. Existing studies retain their original assignment provider during comparison. Read the [acceptance criteria](docs/acceptance.md) before drawing conclusions about production parity or savings.
+Studio keeps 90 days of integrated events and facts locally. SQLite snapshots and models support 10,000 rows each. The optional [Iceberg path](docs/iceberg.md) handles paged exports, [incremental models](docs/iceberg.md#incremental-models) and interactive [Basin SQL](docs/iceberg.md#query-existing-iceberg-tables). Measure [warehouse counters](docs/counters.md) and [scan costs](docs/cost.md#measure-warehouse-scans) separately. Experiments default to sequential confidence bounds and can opt into Bayesian analysis for binary metrics. Existing studies retain their original assignment provider during comparison. Read the [acceptance criteria](docs/acceptance.md) before drawing conclusions about production parity or savings.

@@ -13,6 +13,8 @@ export const chartTypes = [
   "horizontal",
   "heatmap",
   "funnel",
+  "flow",
+  "journey",
   "scatter",
 ] as const
 export type ValueFormat = "number" | "percent" | "usd" | "duration"
@@ -54,6 +56,8 @@ export type Insight = {
   retentionView?: "curve" | "grid"
   returnMode?: "exact" | "onOrAfter"
   pathScope?: "person" | "session"
+  /** Journeys count one observed prefix of up to five selected events per person or session. */
+  pathView?: "pairs" | "journeys"
   /** Pin the evaluation instant for a reproducible comparison. Defaults to query time. */
   asOf?: number
 }
@@ -199,6 +203,11 @@ function check(spec: Insight) {
     (spec.kind !== "paths" || !["person", "session"].includes(spec.pathScope))
   )
     throw Error("Choose paths by person or session")
+  if (
+    spec.pathView !== undefined &&
+    (spec.kind !== "paths" || !["pairs", "journeys"].includes(spec.pathView))
+  )
+    throw Error("Choose pairs or journeys for a paths insight")
   if (spec.allHistory && spec.funnelView === "trend")
     throw Error("Choose a bounded window for conversion over time")
 }
@@ -259,9 +268,9 @@ const offsets = `_digits(n) AS (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)),
   _offsets(n) AS (SELECT a.n+10*b.n FROM _digits a, _digits b)`
 const joinSeries = (...parts: (string | false | undefined)[]) =>
   parts.filter(Boolean).join(" || ' · ' || ") || "''"
-const uniquePeople = (sql: string, label: string, series?: string) => `${sql}
+const uniquePeople = (sql: string, label: string, series?: string, labelLimit = 512) => `${sql}
   SELECT DISTINCT user_id FROM _points
-  WHERE label = ${literal(label, 512)} AND series = ${series === undefined || series === "" ? "''" : literal(series, 1024)}
+  WHERE label = ${literal(label, labelLimit)} AND series = ${series === undefined || series === "" ? "''" : literal(series, 1024)}
     AND user_id IS NOT NULL AND user_id <> '' ORDER BY user_id`
 
 // cohortSQL is a server-resolved, pinned membership query, never a field
@@ -348,15 +357,39 @@ function compile(spec: Insight, point?: { label: string; series?: string }, coho
   }
 
   if (spec.kind === "paths") {
+    const partition = sessions ? "user_id, session_id" : "user_id"
+    const order = `PARTITION BY ${partition} ORDER BY timestamp,event,series`
+    if (spec.pathView === "journeys") {
+      // Keep repeats and single-event exits. Rank the filtered events once,
+      // then aggregate only the observed prefix, including its first breakdown.
+      const depth = 5
+      const journeys = `${data}, _ranked AS (
+        SELECT ${partition},event,series,row_number() OVER (${order}) AS step FROM _filtered
+      ), _points AS (
+        SELECT user_id,max(series) FILTER (WHERE step = 1) AS series,
+          json_group_array(event ORDER BY step) AS label
+        FROM _ranked WHERE step <= ${depth} GROUP BY ${partition}
+      )`
+      // JSON can double every quote or backslash in a 160-character event name.
+      if (point) return uniquePeople(journeys, point.label, point.series, 1 + depth * (160 * 2 + 3))
+      return `${journeys} SELECT label,${projection} count(*) AS value, count(DISTINCT user_id) AS people
+        FROM _points GROUP BY label,series ORDER BY value DESC,label,series`
+    }
+    // The label is also the drill key. If an event contains the separator, a
+    // stable source index keeps A → B → C unambiguous even in the data table.
+    const prefix = spec.events.some((name) => name.includes("→"))
+      ? "CASE event " + events.map((event, i) => `WHEN ${event} THEN '${i + 1}. '`).join(" ") + " END || "
+      : ""
     const paths = `${data}, _links AS (
-      SELECT user_id, series, event, lead(event) OVER (PARTITION BY user_id${sessions ? ", session_id" : ""} ORDER BY timestamp,event,series) AS next_event
+      SELECT user_id, series, event, lead(event) OVER (${order}) AS next_event
       FROM _filtered
     ), _points AS (
-      SELECT user_id,series,event || ' → ' || next_event AS label FROM _links WHERE next_event IS NOT NULL
+      SELECT user_id,series,event AS source,next_event AS target,${prefix}event || ' → ' || next_event AS label
+      FROM _links WHERE next_event IS NOT NULL
     )`
     if (point) return people(paths)
-    return `${paths} SELECT label,${projection} count(*) AS value, count(DISTINCT user_id) AS people
-      FROM _points GROUP BY label,series ORDER BY value DESC,label,series`
+    return `${paths} SELECT label,${projection} count(*) AS value, count(DISTINCT user_id) AS people,source,target
+      FROM _points GROUP BY source,target,series ORDER BY value DESC,label,series`
   }
   if (spec.kind === "stickiness") {
     const active = `${data}, _points AS (

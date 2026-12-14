@@ -4,7 +4,7 @@ Run `npm run dev` in the repository root, open the URL it prints and sign in to 
 
 ## From a question to a release
 
-1. Open **Queries** and run the SQL below. Declare `event_name` as text and set it to `Year in Review Completed`. The demo returns four synthetic people. Save the query with a short cache lifetime.
+1. Open **Queries** in a [connected environment](iceberg.md#query-existing-iceberg-tables). For the offline pilot, explicitly select **Warehouse → Local SQLite → events → Query local**. Run the SQL below. Declare `event_name` as text and set it to `Year in Review Completed`. The demo returns four synthetic people. Save the query with a short cache lifetime.
 2. Choose **Freeze audience**, give it an unused key and use the returned version in flag targeting. Waystone reruns the saved query with the current inputs. A complete result with a `user_id` column and up to 1,000 rows can become a static audience. Stale or truncated results cannot. Later data changes leave that membership intact.
 3. In **Insights**, create a people trend for the same event on `events`. Save it, then choose **Use in experiment**. In **Event catalog**, map the new versioned rule to an outcome in a draft experiment and review the design before publishing. Only unfiltered single-event people trends without a breakdown map to binary outcomes. The experiment defines its own exposure, attribution and maturity windows.
 4. Add the saved trend to a dashboard. Share its link with an authenticated teammate. The tile keeps its query revision, parameters and chart type. Saving a newer query leaves the existing dashboard and application endpoint on their prior revision.
@@ -16,6 +16,12 @@ WHERE event = :event_name AND user_id IS NOT NULL
 ORDER BY user_id
 ```
 
+## Query the warehouse
+
+New SQL drafts use **Iceberg**. Choose **Browse tables** to see the names and types for the current environment. Run with **Preview** or Ctrl/⌘ + Enter. Give the results `label`, numeric `value` and optionally `series` columns to switch between charts. A disconnected environment shows setup instructions and keeps execution disabled. A failed warehouse request reports an error.
+
+Open an existing local SQL revision and choose **Use Iceberg** to try its SQL and parameter values against the warehouse. Check the table names and [supported SQL](iceberg.md#query-existing-iceberg-tables), then compare results before publishing. Existing dashboards and endpoint keys retain their original version. Local imports and materialized models remain available through **Warehouse → Local SQLite**.
+
 ## Visual insights and charts
 
 In **Studio → Insights**, select `events` or a local table or model with `event`, `user_id`, `timestamp` in milliseconds and JSON `properties`. Choose 1–90 calendar days, optionally pin the cutoff with **Through (UTC)** and choose daily or Sunday-start weekly buckets. Group by up to two top-level properties. Match all or any of five property filters. Dashboard filters apply in addition to this group.
@@ -23,6 +29,8 @@ In **Studio → Insights**, select `events` or a local table or model with `even
 - **Trend** compares up to six events. For example, set A to visits and B to signups, then enter `100 * B / A` to compare their counts. A zero denominator leaves a gap. **Previous period** aligns the preceding calendar dates with the selected dates. Check source retention before comparing long windows.
 - **Funnel** follows each person from their first entry through two to five ordered steps within one conversion window. Compare counts, conversion from entry, losses before each step or final conversion by entry date. **Retention** shows return rates as a curve or cohort grid. Choose exact-period returns or count returns on or after each period. A person counts at most once per period. Unfinished periods are excluded.
 - **Paths** counts consecutive transitions among selected events per person. When the source has a `session_id`, choose whether to connect events across sessions or only within the same recorded session. The latter excludes events without a session ID. **Stickiness** counts active periods per person. **Lifecycle** classifies new, returning, resurrected and dormant people using available source history. Expired history can make a returning person appear new.
+
+Choose **Consecutive event pairs** for a flow or transition matrix. Choose **Journeys** to explore the first five observed events in order. The [chart guide](chart-design.md) explains the denominators, missing values and drill-down behavior for each display.
 
 Choose **Preview** and switch displays or units without rerunning the query. Percent formatting expects 25 for 25%. Durations use seconds. Cumulative lines sum the displayed buckets, so repeat visitors can count more than once. Charts fall back to tables for ambiguous data, more than 366 labels or more than 24 series (120 for heatmaps). Check for truncation at 1,000 rows, particularly on cohort grids.
 
@@ -42,14 +50,14 @@ A board can have 100 tiles within the Studio request limit. Large boards defer o
 
 ## Shared metrics
 
-Open **Studio → Metrics**. Define the people who performed an event during a rolling window and optionally filter by event source and typed property values. Alternatively, use a SQL query returning `user_id`, including a join to a local model or a registered [Iceberg membership query](iceberg.md). Publishing atomically creates two immutable query revisions. **Count** opens the number of distinct people and **Members** opens the deduplicated IDs. Each has a dashboard tile and an independently scoped endpoint. Members can feed a frozen audience.
+Open **Studio → Metrics**. Define the people who performed an event during a rolling window and optionally filter by event source and typed property values. For SQL membership, return a `user_id` column. The default is interactive Iceberg SQL. You can also choose a registered [Iceberg membership query](iceberg.md) or local SQLite. Both generated queries use the selected source. Publishing atomically creates two immutable query revisions. **Count** opens the number of distinct people and **Members** opens the deduplicated IDs. Each has a dashboard tile and an independently scoped endpoint. Members can feed a frozen audience.
 
 The [server SDK](../apps/flags/src/core/metrics.ts) exposes `metricQueries({key, revision})` and `metricBinding(metric)`. In Studio choose a mapped binary draft experiment and **Pin as primary**. For an event metric the draft records the exact event rule and metric revision. Release validation rechecks the source, filters and window. A report looks back from query time. The experiment measures forward from exposure or activation. SQL membership defines eligibility and exploratory reports. Only verified capture events drive prospective experiment credit. See [Alchemy declarations](../apps/flags/docs/alchemy.md#versioned-studio-metrics).
 
 ## Data and freshness
 
 - The flags Worker projects its SDK captures into `events` and accepted release, exposure and outcome records into `experiment_facts`. Join event references on both source and UUID. A later [identity refresh](sources.md) can change current people counts. The D1 experiment report remains authoritative for attribution.
-- **Warehouse** shows schemas, refresh status and model SQL. Import a JSON array with typed columns or configure [scheduled exports and Basin readers](sources.md). Direct collector traffic requires a lake source. A manual import replaces a table atomically. A schema change requires a new name.
+- **Warehouse** shows schemas, refresh status and model SQL. Import a JSON array with typed columns or configure [scheduled exports and Basin readers](sources.md). The Iceberg editor reads direct collector traffic once it reaches the catalog. Local visual reports need an explicit source for that traffic. A manual import replaces a table atomically. A schema change requires a new name.
 - A model materializes a read-only query when saved. It refreshes every 5–1,440 minutes. Each definition pins the upstream model revisions it uses. Older revisions continue refreshing for existing consumers. A failed refresh keeps the last successful rows and marks dependent results stale. After recovery refresh the source and then its dependent models in order.
 - Local SQLite snapshots and models have a 10,000-row and 40-column limit. Import requests can be at most 3 MiB. The built-in event and fact streams retain 90 days. Schedule, retention and capacity considerations are in the [deployment guide](deploy.md).
 - Local SQL uses one SQLite `SELECT` or `WITH` statement without semicolons or comments. Bind up to 16 named parameters of type `text`, `number` or `boolean`. Give calculated columns explicit aliases. Reports return up to 1,000 rows and 64 columns. A result above 512 KiB fails. The optional cache lifetime is 0–86,400 seconds. A refresh of a directly referenced table or model invalidates its cached results.
@@ -59,7 +67,7 @@ The [server SDK](../apps/flags/src/core/metrics.ts) exposes `metricQueries({key,
 
 ## Access and API
 
-Authenticate with a bearer credential over HTTPS. The environment path selects a separate analytics database. Owners and admins can inspect tables, write SQL, manage sources by name, publish dashboards and create endpoints. Other team members can see permitted dashboards, adjust dates and choose enumerated options. SQL, fixed input values and option mappings remain server-side. Review every tile's output before publishing it to the team.
+Authenticate with a bearer credential over HTTPS. The environment path selects a local analytics database and the project scope for Iceberg. Owners and admins can inspect tables, write SQL, manage sources by name, publish dashboards and create endpoints. Other team members can see permitted dashboards, adjust dates and choose enumerated options. SQL, fixed input values and option mappings remain server-side. Review every tile's output before publishing it to the team.
 
 | Request | Purpose |
 | --- | --- |
@@ -74,5 +82,7 @@ For example, send this request body to the Studio route to inspect the first lis
 ```
 
 Choose **Endpoint** on a saved query to issue its key. The key is scoped to one environment, query and version. Revoking it invalidates all copies for that revision. A key holder can supply any correctly typed input. **Authorize the caller and select permitted inputs on your server** before using the [typed client](examples.md#call-a-report-from-an-application). Keep keys out of client bundles and URLs.
+
+For ad hoc warehouse SQL, pass `engine: "iceberg"` in a query with `op: "preview"` or `op: "save"`. Registered reports retain `engine: "basin"`. Omitting the engine preserves the local API contract.
 
 Use `executedAt`, `dataAt`, `cached`, `stale` and `truncated` to decide whether the result meets the application's freshness and completeness requirements. Timestamps are Unix milliseconds. A query can only report what has reached its sources. Check the upstream watermark and delivery queues independently before switching a live report.

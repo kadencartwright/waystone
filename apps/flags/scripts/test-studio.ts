@@ -45,6 +45,13 @@ try {
   const viewer = await page.getByLabel("New team token").inputValue()
   await button("Done").click()
   await button("Studio").click()
+  await button("Queries").click()
+  await page.locator('.sql-engine[data-engine="iceberg"]:visible').waitFor()
+  await page
+    .getByText(/WAYSTONE_LAKE/)
+    .first()
+    .waitFor()
+  assert(await button("Preview").filter({ visible: true }).isDisabled())
   await button("Warehouse").click()
   await button("Sync events").click()
   await wait("Refreshed events.")
@@ -64,17 +71,30 @@ try {
   await field("Model SQL").fill(
     "SELECT e.user_id, m.plays, e.event, e.timestamp, e.properties FROM events e JOIN members m ON m.user_id=e.user_id WHERE m.plays>0 AND e.event='Played'",
   )
+  await page.locator("dialog .sql-editor .sql-string").filter({ hasText: "'Played'" }).waitFor()
   await button("Materialize v1").click()
   await button("Query listeners").waitFor()
   await width()
   await button("Query listeners").click()
   await field("Title").fill("Repeat listeners")
-  await page
-    .getByRole("textbox", { name: "SQL", exact: true })
-    .fill("SELECT user_id FROM listeners WHERE plays >= :minimum")
+  const sql = page.getByRole("textbox", { name: "SQL", exact: true })
+  const paint = page.locator(".sql-editor:visible .sql-source")
+  const multiline = "SELECT '<span>:inside</span>' AS sample" + "\n".repeat(18) + "FROM listeners"
+  await sql.fill(multiline)
+  await paint.locator(".sql-string").waitFor()
+  assert.equal(await paint.textContent(), multiline)
+  assert.equal(await paint.locator(".sql-parameter").count(), 0)
+  await sql.evaluate((field) => (field.scrollTop = 80))
+  await page.waitForFunction(() => {
+    const field = document.querySelector(".sql-editor textarea[aria-label='SQL']")
+    return field && field.scrollTop > 0 && field.previousElementSibling?.scrollTop === field.scrollTop
+  })
+  await sql.fill("SELECT user_id FROM listeners WHERE plays >= :minimum")
+  await paint.locator(".sql-parameter").filter({ hasText: ":minimum" }).waitFor()
+  assert.deepEqual(await paint.locator(".sql-keyword").allTextContents(), ["SELECT", "FROM", "WHERE"])
   await page.getByRole("combobox", { name: "Type of :minimum", exact: true }).selectOption("number")
   await field(":minimum").fill("2")
-  await button("Preview").click()
+  await sql.press("Control+Enter")
   await wait("member_1")
   await width()
   await button("Publish v1").click()
@@ -175,6 +195,7 @@ try {
   await page
     .locator(".dashboard-content")
     .getByText(/Playback launched/)
+    .filter({ visible: true })
     .first()
     .waitFor()
   await button("Context").click()

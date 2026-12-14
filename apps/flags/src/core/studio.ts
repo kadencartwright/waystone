@@ -21,7 +21,7 @@ export type Values = Record<string, string | number | boolean>
 export type Chart = (typeof chartTypes)[number]
 export type QuerySpec = {
   name: string
-  engine?: "basin"
+  engine?: "basin" | "iceberg"
   membershipReport?: string
   title: string
   params: Params
@@ -110,6 +110,12 @@ export type StudioCatalog = {
   cohorts?: string[]
   metrics: PublishedMetric[]
   lake?: LakeInfo[]
+  iceberg?: {
+    name: string
+    dataset?: string
+    columns: Columns
+    kind: "events" | "identities" | "facts" | "dataset"
+  }[]
   lakeReports?: QuerySpec[]
   tables: TableInfo[]
   sources: { name: string; kind: string; everyMinutes: number; error?: string }[]
@@ -117,6 +123,7 @@ export type StudioCatalog = {
   dashboards: (Dashboard & Versioned)[]
 }
 export type Result = {
+  engine?: QuerySpec["engine"]
   ignored?: string[]
   rows: Row[]
   columns: string[]

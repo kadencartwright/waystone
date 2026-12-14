@@ -1,5 +1,5 @@
-import { AlertCircle, Check, X } from "lucide-react"
-import { useEffect, useRef, type ReactNode } from "react"
+import type { Content } from "./jsx-runtime"
+import { AlertCircle, Check, X } from "./icons"
 
 export const pretty = (value: unknown) => JSON.stringify(value, null, 2)
 export const percent = (rate: number) =>
@@ -29,21 +29,15 @@ export function Modal({
 }: {
   title: string
   label?: string
-  children: ReactNode
+  children: Content
   close: () => void
   wide?: boolean
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const node = dialog.current!
-    node.showModal()
-    return () => node.close()
-  }, [])
   return (
     <dialog
       aria-label={title}
       className={wide ? "wide" : ""}
-      ref={dialog}
+      modal
       onCancel={(event) => {
         event.preventDefault()
         close()
@@ -63,7 +57,7 @@ export function Modal({
   )
 }
 
-export function Alert({ children, success }: { children: ReactNode; success?: boolean }) {
+export function Alert({ children, success }: { children: Content; success?: boolean }) {
   return (
     <div role={success ? "status" : "alert"} className={`alert ${success ? "success" : ""}`}>
       {success ? <Check /> : <AlertCircle />}
@@ -94,7 +88,7 @@ export function Heading({
 }: {
   title: string
   subtitle: string
-  children?: ReactNode
+  children?: Content
 }) {
   return (
     <div className="heading">

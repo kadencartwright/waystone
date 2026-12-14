@@ -44,6 +44,7 @@ const insight = z.strictObject({
   funnelView: z.enum(["steps", "dropoff", "conversion", "trend"]).optional(),
   returnMode: z.enum(["exact", "onOrAfter"]).optional(),
   pathScope: z.enum(["person", "session"]).optional(),
+  pathView: z.enum(["pairs", "journeys"]).optional(),
   retentionView: z.enum(["curve", "grid"]).optional(),
   breakdown: property.optional(),
   secondBreakdown: property.optional(),
@@ -297,6 +298,7 @@ export function studioTools(register, { write, policy }) {
         retentionView,
         returnMode,
         pathScope,
+        pathView,
         filters,
       } = report.insight
       return {
@@ -321,6 +323,7 @@ export function studioTools(register, { write, policy }) {
         retentionView,
         returnMode,
         pathScope,
+        pathView,
         filterCount: filters?.length ?? 0,
       }
     },
@@ -434,10 +437,9 @@ export function studioTools(register, { write, policy }) {
         throw Error("Use an approved saved report for property analysis.")
       const query = { name: "preview", title: "Preview", insight, params: {}, chart: "table", ttlSeconds: 0 }
       const data = await ctx.post({ op: "preview", query, values: {} })
-      return result(
-        data,
-        data.columns.filter((k) => ["label", "value", "series", "eligible", "retained"].includes(k)),
-      )
+      const aggregates = ["label", "value", "series", "eligible", "retained"]
+      if (insight.kind === "paths") aggregates.push("people")
+      return result(data, data.columns.filter((k) => aggregates.includes(k)))
     },
     { admin: true },
   )

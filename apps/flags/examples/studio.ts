@@ -333,6 +333,7 @@ FROM events e LEFT JOIN listening l ON e.user_id=l.user_id
 WHERE e.event IN ('Year in Review Opened','Year in Review Started','Year in Review Completed')
   AND ${hostFilter} AND ${yearFilter}`
 
+const pathEvents = [...stages, "Year in Review Gift Clicked", "Year in Review Upgrade Clicked"]
 const yearReports: QuerySpec[] = [
   {
     name: "recap_trend",
@@ -354,7 +355,7 @@ const yearReports: QuerySpec[] = [
     name: "recap_funnel",
     title: "Year in Review completion within one hour",
     params: {},
-    chart: "bar",
+    chart: "funnel",
     ttlSeconds: 60,
     insight: {
       kind: "funnel",
@@ -368,6 +369,7 @@ const yearReports: QuerySpec[] = [
   },
   {
     name: "recap_retention",
+    format: "percent",
     title: "Viewers who started again on a later day (%)",
     params: {},
     chart: "line",
@@ -398,6 +400,7 @@ const yearReports: QuerySpec[] = [
   },
   {
     name: "recap_listener_overlap",
+    format: "percent",
     title: "Listeners who completed a recap (%)",
     params: { series_id: "text" },
     chart: "number",
@@ -419,7 +422,7 @@ const yearReports: QuerySpec[] = [
     name: "recap_by_listener",
     title: "Recap funnel by listening frequency",
     params: {},
-    chart: "bar",
+    chart: "funnel",
     ttlSeconds: 60,
     insight: {
       kind: "funnel",
@@ -449,14 +452,50 @@ const yearReports: QuerySpec[] = [
     ttlSeconds: 60,
     sql: checkout,
   },
+  {
+    name: "recap_flow",
+    title: "Where recap viewers went next",
+    params: {},
+    chart: "flow",
+    ttlSeconds: 60,
+    insight: {
+      kind: "paths",
+      events: pathEvents,
+      filters: appHostFilters,
+      days: 10,
+      timezone: "America/Chicago",
+    },
+  },
+  {
+    name: "recap_journeys",
+    title: "The first five steps of each recap journey",
+    params: {},
+    chart: "journey",
+    ttlSeconds: 60,
+    insight: {
+      kind: "paths",
+      pathView: "journeys",
+      events: pathEvents,
+      filters: appHostFilters,
+      days: 10,
+      timezone: "America/Chicago",
+    },
+  },
 ]
 
 function dashboard(name: string, title: string, queries: QuerySpec[]): StudioWrite {
-  const tiles = queries.map(({ name, params, chart }) => {
+  const tiles = queries.map(({ name, params, chart, format }) => {
     const values: Values = {}
     if (params.series_id) values.series_id = "sunrise"
     if (params.pathname) values.pathname = "/sunrise"
-    return { name, version: 1, chart, values }
+    return {
+      name,
+      version: 1,
+      chart,
+      values,
+      ...(format ? { format } : {}),
+      ...(chart === "flow" || chart === "journey" ? { width: 12 } : {}),
+    }
   })
   if (name === "series_analytics")
     return {

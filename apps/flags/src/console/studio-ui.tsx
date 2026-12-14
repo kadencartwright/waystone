@@ -1,8 +1,8 @@
+import { screen } from "./screen"
 import { chartTypes, type ValueFormat } from "../core/insights"
-import { useState } from "react"
 import type { Chart, Params, Result, StudioAction, StudioCatalog, Values } from "../core/studio"
 import { request, type Session } from "./api"
-import { count, errorText } from "./ui"
+import { count } from "./ui"
 import { Chart as Plot } from "./studio-chart"
 
 export type StudioProps = { session: Session; catalog: StudioCatalog; reload: () => void }
@@ -18,24 +18,6 @@ export const identifier = (title: string) =>
     .slice(0, 48)
 export const post = <T,>(session: Session, body: StudioAction, signal?: AbortSignal) =>
   request<T>(session, "studio", body, signal, "POST")
-
-export function useAction() {
-  const [busy, wait] = useState(false)
-  const [error, setError] = useState("")
-  async function run(action: () => Promise<void>) {
-    if (busy) return
-    setError("")
-    wait(true)
-    try {
-      await action()
-    } catch (err) {
-      setError(errorText(err))
-    } finally {
-      wait(false)
-    }
-  }
-  return { busy, error, run }
-}
 
 export function Identifier({
   label,
@@ -157,51 +139,51 @@ export function FormatType({
     </label>
   )
 }
-export function Output({
-  result,
-  mode,
-  format,
-  onDrill,
-  annotations,
-}: {
-  result: Result
-  mode: Chart
-  format?: ValueFormat
-  onDrill?: (label: string, series?: string) => void
-  annotations?: { date: string; text: string }[]
-}) {
-  const [table, toggle] = useState(false)
-  return (
-    <div className="studio-output">
-      {result.stale && (
-        <span role="status" className="badge invalid">
-          Refresh overdue · Showing earlier data
-        </span>
-      )}
-      <Plot
-        annotations={annotations}
-        format={format}
-        onDrill={mode === "cumulative" ? undefined : onDrill}
-        columns={result.columns}
-        rows={result.rows}
-        mode={table ? "table" : mode}
-      />
-      <div className="between studio-wrap">
-        <small title={"Executed " + new Date(result.executedAt).toLocaleString()}>
-          {result.truncated ? "First " : ""}
-          {count(result.rows.length)} {result.rows.length === 1 ? "row" : "rows"}
-          {result.cached ? " · Cached" : ""}
-          {result.dataAt > 0
-            ? " · Data as of " +
-              new Date(result.dataAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
-            : ""}
-        </small>
-        {mode !== "table" && result.rows.length > 0 && (
-          <button className="ghost" type="button" onClick={() => toggle(!table)}>
-            {table ? "View chart" : "View data"}
-          </button>
+export const Output = screen(
+  "Output",
+  (_: {
+    result: Result
+    mode: Chart
+    format?: ValueFormat
+    onDrill?: (label: string, series?: string) => void
+    annotations?: { date: string; text: string }[]
+  }) => ({ table: false }),
+  (ui, { result, mode, format, onDrill, annotations }) => {
+    const [table, toggle] = ui.bind("table")
+    return (
+      <div className="studio-output">
+        {result.stale && (
+          <span role="status" className="badge invalid">
+            Refresh overdue · Showing earlier data
+          </span>
         )}
+        <Plot
+          annotations={annotations}
+          format={format}
+          onDrill={mode === "cumulative" ? undefined : onDrill}
+          truncated={result.truncated}
+          columns={result.columns}
+          rows={result.rows}
+          mode={table ? "table" : mode}
+        />
+        <div className="between studio-wrap">
+          <small title={"Executed " + new Date(result.executedAt).toLocaleString()}>
+            {result.truncated ? "First " : ""}
+            {count(result.rows.length)} {result.rows.length === 1 ? "row" : "rows"}
+            {result.engine && " · Iceberg"}
+            {result.cached ? " · Cached" : ""}
+            {result.dataAt > 0
+              ? " · Data as of " +
+                new Date(result.dataAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+              : ""}
+          </small>
+          {mode !== "table" && result.rows.length > 0 && (
+            <button className="ghost" type="button" onClick={() => toggle(!table)}>
+              {table ? "View chart" : "View data"}
+            </button>
+          )}
+        </div>
       </div>
-    </div>
-  )
-}
+    )
+  },
+)
