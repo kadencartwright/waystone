@@ -1,0 +1,162 @@
+import { DatabaseSync } from "node:sqlite"
+import { afterEach, expect, it } from "vitest"
+import { compileDrill, compileInsight, isEventMetric, type Insight } from "../src/core/insights.ts"
+import { select, sqlPlan } from "../src/worker/studioSql.ts"
+
+const asOf = Date.parse("2026-11-04T12:00:00Z")
+const day = 86400000
+const trend: Insight = { kind: "trend", days: 3, asOf, events: ["Read"] }
+const databases: DatabaseSync[] = []
+afterEach(() => databases.splice(0).forEach((db) => db.close()))
+
+function fixture() {
+  const db = new DatabaseSync(":memory:")
+  databases.push(db)
+  db.exec("CREATE TABLE events(user_id TEXT,event TEXT,timestamp INTEGER,properties TEXT)")
+  const insert = db.prepare("INSERT INTO events VALUES (?,?,?,?)")
+  const add = (id: string, name: string, age: number, props = {}) =>
+    insert.run(id, name, asOf - age * day, JSON.stringify(props))
+  const run = (text: string) => {
+    const { sql, bindings } = select(sqlPlan(text, {}), {}, {}, 1000)
+    return db.prepare(sql).all(...bindings)
+  }
+  const rows = (spec: Insight, cohort?: string) => run(compileInsight(spec, cohort))
+  const people = (spec: Insight, label: string, series?: string, cohort?: string) =>
+    run(compileDrill(spec, label, series, cohort)).map((r) => r.user_id)
+  return { add, rows, people }
+}
+
+it("aligns previous dates before weekly bucketing, including a Chicago DST boundary", () => {
+  const { add, rows, people } = fixture()
+  add("a", "Read", 2)
+  add("b", "Read", 5)
+  add("c", "Read", 5 + 7 / 24)
+  add("d", "Read", 5 + 8 / 24)
+  add("a", "Write", 4)
+  const spec: Insight = { ...trend, events: ["Read", "Write"], timezone: "America/Chicago", compare: true }
+  expect(rows(spec)).toHaveLength(12)
+  expect(rows(spec).filter((r) => r.value)).toEqual([
+    { label: "2026-11-02", series: "Read · Current", value: 1 },
+    { label: "2026-11-02", series: "Read · Previous", value: 2 },
+    { label: "2026-11-03", series: "Write · Previous", value: 1 },
+  ])
+  expect(people(spec, "2026-11-02", "Read · Previous")).toEqual(["b", "c"])
+  expect(rows({ ...spec, interval: "week" })).toHaveLength(4)
+  expect(people({ ...spec, interval: "week" }, "2026-11-01", "Read · Previous")).toEqual(["b", "c"])
+})
+
+it("evaluates formula precedence over counts, leaves zero denominators null, and disallows arbitrary SQL", () => {
+  const { add, rows } = fixture()
+  add("a", "Read", 1)
+  add("b", "Read", 1)
+  add("b", "Write", 1)
+  add("a", "Read", 0)
+  const spec = { ...trend, events: ["Read", "Write"], formula: "100 * B / A - (B + 0.5)" }
+  expect(rows(spec).map((row) => row.value)).toEqual([null, 48.5, -0.5])
+  for (const formula of ["", "avg(A)", "B / C", "A OR 1", "A1", "2 + 3", "A + )", "A/B;"]) {
+    expect(() => compileInsight({ ...spec, formula })).toThrow()
+  }
+  expect(() => compileDrill(spec, "2026-11-02")).toThrow()
+  expect(isEventMetric(trend)).toBe(true)
+  expect(isEventMetric({ ...trend, compare: true })).toBe(false)
+  expect(isEventMetric({ ...trend, events: ["Read", "Write"] })).toBe(false)
+  expect(isEventMetric({ ...trend, formula: "A" })).toBe(false)
+})
+
+it("applies dashboard and pinned cohort restrictions even with OR property filters and both breakdowns", () => {
+  const { add, rows, people } = fixture()
+  const props = { platform: "web", plan: "free", country: "US" }
+  add("a", "Read", 1, { ...props, score: 8 })
+  add("b", "Read", 1, { ...props, city: "Austin" })
+  add("c", "Read", 1, { ...props, score: "9" })
+  add("d", "Read", 1, { ...props, score: 10, country: "CA" })
+  const spec: Insight = {
+    ...trend,
+    breakdown: "platform",
+    secondBreakdown: "plan",
+    filterMode: "any",
+    filters: [
+      { property: "city", op: "contains", value: "ust" },
+      { property: "score", op: "gt", value: "5" },
+    ],
+    dashboardFilters: [{ property: "country", value: "US" }],
+  }
+  expect(rows(spec).map((row) => row.value)).toEqual([0, 2, 0])
+  expect(people(spec, "2026-11-03", "web · free")).toEqual(["a", "b"])
+  const cohort = "SELECT 'a' AS user_id"
+  expect(rows(spec, cohort)[1].value).toBe(1)
+  expect(people(spec, "2026-11-03", "web · free", cohort)).toEqual(["a"])
+  expect(() => people(spec, "x; DELETE")).toThrow()
+  expect(() =>
+    rows({ ...spec, filters: [{ property: "city", value: "a", op: "invalid" }] as never }),
+  ).toThrow()
+})
+
+it("attributes funnel conversion and losses to entry dates and identifies the right people at each step", () => {
+  const { add, rows, people } = fixture()
+  add("a", "Read", 2)
+  add("a", "Share", 1.5)
+  add("b", "Read", 2)
+  add("b", "Share", 0)
+  add("c", "Read", 1)
+  const spec: Insight = { ...trend, kind: "funnel", events: ["Read", "Share"] }
+  expect(rows({ ...spec, funnelView: "conversion" }).map((row) => row.value)).toEqual([100, 33.33])
+  expect(rows({ ...spec, funnelView: "dropoff" })).toEqual([{ label: "Share", value: 2 }])
+  expect(rows({ ...spec, funnelView: "trend" })).toEqual([
+    { label: "2026-11-02", value: 50, converted: 1, entrants: 2 },
+    { label: "2026-11-03", value: 0, converted: 0, entrants: 1 },
+  ])
+  expect(people(spec, "Share")).toEqual(["a"])
+  expect(people({ ...spec, funnelView: "dropoff" }, "Share")).toEqual(["b", "c"])
+  expect(people({ ...spec, funnelView: "trend" }, "2026-11-02")).toEqual(["a"])
+})
+
+it("keeps retention by cohort and hides periods that are still in progress", () => {
+  const { add, rows, people } = fixture()
+  add("a", "Read", 3)
+  add("b", "Read", 2)
+  add("a", "Read", 2)
+  add("b", "Read", 0)
+  const spec: Insight = {
+    ...trend,
+    kind: "retention",
+    days: 4,
+    events: ["Read", "Read"],
+    retentionView: "grid",
+  }
+  expect(rows(spec)).toEqual([
+    { label: "Day 1", series: "2026-11-01", value: 100, retained: 1, eligible: 1 },
+    { label: "Day 1", series: "2026-11-02", value: 0, retained: 0, eligible: 1 },
+    { label: "Day 2", series: "2026-11-01", value: 0, retained: 0, eligible: 1 },
+  ])
+  expect(people(spec, "Day 1", "2026-11-01")).toEqual(["a"])
+})
+
+it("finds consecutive transitions per person, active periods and lifecycle, using available pre-window history", () => {
+  const { add, rows, people } = fixture()
+  add("a", "Read", 2)
+  add("a", "Share", 1.9)
+  add("a", "Read", 1.8)
+  add("a", "Read", 1)
+  add("b", "Read", 30)
+  add("b", "Read", 0)
+  add("c", "Read", 3)
+  const paths: Insight = { ...trend, kind: "paths", events: ["Read", "Share"] }
+  expect(rows(paths)).toContainEqual({ label: "Read → Share", value: 1, people: 1 })
+  expect(people(paths, "Read → Share")).toEqual(["a"])
+  const sticky: Insight = { ...trend, kind: "stickiness" }
+  expect(rows(sticky)).toEqual([
+    { label: "1", value: 1 },
+    { label: "2", value: 1 },
+  ])
+  expect(people(sticky, "2")).toEqual(["a"])
+  const lifecycle: Insight = { ...trend, kind: "lifecycle" }
+  expect(rows(lifecycle).filter((r) => r.value)).toEqual([
+    { label: "2026-11-02", series: "Dormant", value: 1 },
+    { label: "2026-11-02", series: "New", value: 1 },
+    { label: "2026-11-03", series: "Returning", value: 1 },
+    { label: "2026-11-04", series: "Dormant", value: 1 },
+    { label: "2026-11-04", series: "Resurrected", value: 1 },
+  ])
+  expect(people(lifecycle, "2026-11-04", "Resurrected")).toEqual(["b"])
+})

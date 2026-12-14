@@ -35,6 +35,7 @@ export const stack = (local: boolean) =>
           WAYSTONE_SOURCES: local
             ? ""
             : Config.Redacted("WAYSTONE_SOURCES").pipe(Config.withDefault(Redacted.make(""))),
+          WAYSTONE_DELIVERY: Config.Redacted("WAYSTONE_DELIVERY").pipe(Config.withDefault(Redacted.make(""))),
           WEBHOOK_HOSTS: Config.String("WEBHOOK_HOSTS").pipe(Config.withDefault("")),
           BRIDGES: local ? "{}" : Config.Redacted("WAYSTONE_BRIDGES"),
           ADMIN_TOKEN: Config.Redacted(local ? "FLAGSTONE_LOCAL_ADMIN" : "ADMIN_TOKEN"),

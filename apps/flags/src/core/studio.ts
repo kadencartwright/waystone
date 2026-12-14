@@ -11,14 +11,14 @@ export type LakeInfo = {
 }
 
 import type { MetricSpec, PublishedMetric } from "./metrics.js"
-import type { Insight } from "./insights.js"
+import type { Insight, chartTypes, ValueFormat } from "./insights.js"
 
 export type Cell = string | number | null
 export type Row = Record<string, Cell>
 export type Columns = Record<string, "TEXT" | "INTEGER" | "REAL">
 export type Params = Record<string, "text" | "number" | "boolean">
 export type Values = Record<string, string | number | boolean>
-export type Chart = "table" | "line" | "bar" | "number"
+export type Chart = (typeof chartTypes)[number]
 export type QuerySpec = {
   name: string
   engine?: "basin"
@@ -27,9 +27,71 @@ export type QuerySpec = {
   params: Params
   ttlSeconds: number
   chart: Chart
+  format?: ValueFormat
 } & ({ sql: string; insight?: never } | { insight: Insight; sql?: never })
-export type Tile = { title?: string; name: string; version: number; values: Values; chart: Chart }
-export type Dashboard = { name: string; title: string; tiles: Tile[] }
+export type DashboardFilters = {
+  days?: number
+  asOf?: number
+  interval?: "day" | "week"
+  filters?: { property: string; value: string }[]
+  breakdown?: string
+  cohort?: string
+}
+export type DashboardVariable = {
+  key: string
+  label: string
+  type: Params[string]
+  default: Cell | boolean
+  options?: { label: string; value: Values[string]; values?: Values }[]
+}
+export type Tile = {
+  title?: string
+  name: string
+  version: number
+  values: Values
+  chart: Chart
+  format?: ValueFormat
+  id?: string
+  kind?: "query" | "text" | "image" | "experiments"
+  text?: string
+  url?: string
+  group?: string
+  width?: number
+  height?: number
+  ignoreFilters?: boolean
+  bindings?: Record<string, string>
+  filters?: DashboardFilters
+  environment?: string
+}
+export type Dashboard = {
+  name: string
+  title: string
+  tiles: Tile[]
+  description?: string
+  pinned?: boolean
+  tags?: string[]
+  folder?: string
+  template?: boolean
+  view?: "sections" | "tabs"
+  groups?: { id: string; title: string; collapsed?: boolean }[]
+  annotations?: { date: string; text: string }[]
+  filters?: DashboardFilters
+  variables?: DashboardVariable[]
+  access?: "team" | "private"
+  viewers?: string[]
+  editors?: string[]
+  archived?: boolean
+  canEdit?: boolean
+  shared?: boolean
+}
+export type TileRequest = {
+  dashboard: string
+  index: number
+  version: number
+  variables?: Values
+  filters?: DashboardFilters
+  refresh?: boolean
+}
 export type Versioned = { version: number; createdAt: number }
 export type TableInfo = {
   name: string
@@ -44,6 +106,8 @@ export type TableInfo = {
 }
 export type StudioCatalog = {
   admin: boolean
+  members?: { id: string; name: string }[]
+  cohorts?: string[]
   metrics: PublishedMetric[]
   lake?: LakeInfo[]
   lakeReports?: QuerySpec[]
@@ -53,6 +117,7 @@ export type StudioCatalog = {
   dashboards: (Dashboard & Versioned)[]
 }
 export type Result = {
+  ignored?: string[]
   rows: Row[]
   columns: string[]
   truncated: boolean
@@ -76,5 +141,11 @@ export type StudioAction =
   | { op: "refresh"; name: string }
   | { op: "preview"; query: QuerySpec; values: Values }
   | { op: "run"; name: string; version: number; values: Values; refresh?: boolean }
-  | { op: "tile"; dashboard: string; index: number; version: number }
+  | ({ op: "tile" } & TileRequest)
+  | ({ op: "drill"; label: string; series?: string } & TileRequest)
+  | { op: "dashboardArchive"; boards: { name: string; expected: number }[] }
+  | { op: "dashboardHistory"; name: string }
+  | { op: "dashboardRestore"; name: string; expected: number; version: number }
+  | { op: "dashboardDelete" | "dashboardUnshare"; name: string; expected: number }
+  | { op: "dashboardShare"; name: string; expected: number; password?: string; expiresAt?: number }
   | { op: "freeze"; name: string; version: number; values: Values; key: string }

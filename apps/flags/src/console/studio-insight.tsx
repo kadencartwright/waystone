@@ -1,5 +1,7 @@
-import { Plus, X, ChartSpline, Funnel, Repeat2 } from "lucide-react"
-import type { Insight } from "../core/insights"
+import { Plus, X, ChartSpline, Funnel, Repeat2, Route, CalendarCheck, UsersRound } from "lucide-react"
+import { filterOperators, type Insight } from "../core/insights"
+import type { QuerySpec } from "../core/studio"
+import "./studio-insight.css"
 
 export const newTrend = (): Insight => ({
   kind: "trend",
@@ -8,6 +10,52 @@ export const newTrend = (): Insight => ({
   measure: "people",
   interval: "day",
 })
+
+// Only changing the analysis or view resets its presentation. Authors can
+// keep a custom chart and unit while revising events, dates and filters.
+export function displayChange(from: Insight, to: Insight): Partial<Pick<QuerySpec, "chart" | "format">> {
+  if (to.kind === from.kind && to.funnelView === from.funnelView && to.retentionView === from.retentionView)
+    return {}
+  switch (to.kind) {
+    case "retention":
+      return { chart: to.retentionView === "grid" ? "heatmap" : "line", format: "percent" }
+    case "funnel":
+      return {
+        chart: to.funnelView === "trend" ? "line" : "bar",
+        format: to.funnelView === "trend" || to.funnelView === "conversion" ? "percent" : "number",
+      }
+    case "paths":
+      return { chart: "table", format: "number" }
+    case "stickiness":
+      return { chart: "bar", format: "number" }
+    default:
+      return { chart: "line", format: "number" }
+  }
+}
+
+const options = [
+  ["trend", ChartSpline, "Trend"],
+  ["funnel", Funnel, "Funnel"],
+  ["retention", Repeat2, "Retention"],
+  ["paths", Route, "Paths"],
+  ["stickiness", CalendarCheck, "Stickiness"],
+  ["lifecycle", UsersRound, "Lifecycle"],
+] as const
+const help = {
+  trend:
+    "Event letters refer to counts in the same time period and breakdown. A ratio with a zero denominator is left blank.",
+  retention:
+    "Each point shows the percentage who returned in that exact period. Only completed periods count. The starting event determines the cohort.",
+  funnel:
+    "People must complete steps in order within the window. Conversion uses the first step as the denominator. Drop-off counts people lost before the named step.",
+  paths:
+    "Follow consecutive events per person among the selected events. Transitions use the first event’s breakdown. The table includes both transitions and unique people.",
+  stickiness: "Group people by the number of distinct periods in which they performed this event.",
+  lifecycle:
+    "New means first observed in the source. Returning people were active in the prior period. Resurrected people came back after a gap. Dormant marks the first inactive period.",
+}
+const propertyPattern = "[a-zA-Z0-9_$.\\-]{1,64}"
+type Filter = NonNullable<Insight["filters"]>[number]
 
 export function InsightBuilder({
   insight,
@@ -22,33 +70,38 @@ export function InsightBuilder({
 }) {
   const { kind, events, filters = [] } = insight
   const update = (patch: Partial<Insight>) => change({ ...insight, ...patch })
+  const updateFilter = (index: number, patch: Partial<Filter>) =>
+    update({ filters: filters.map((filter, i) => (i === index ? { ...filter, ...patch } : filter)) })
+  const multiple = kind === "paths" || kind === "trend"
+  const steps = kind === "funnel"
   function switchType(next: Insight["kind"]) {
     if (next === kind) return
-    const { days, breakdown, filters, source, asOf } = insight
-    const base = {
-      timezone: insight.timezone,
-      days,
-      breakdown,
-      filters,
-      source,
-      asOf,
-      events: [events[0], events[1] ?? ""],
-    }
-    if (next === "trend") change({ ...newTrend(), ...base, events: [events[0]] })
-    if (next === "funnel") change({ ...base, kind: "funnel", windowHours: 24 })
-    if (next === "retention") change({ ...base, kind: "retention", interval: "day" })
+    const { timezone, days, breakdown, secondBreakdown, filters, filterMode, source, asOf, interval } =
+      insight
+    const base = { timezone, days, breakdown, secondBreakdown, filters, filterMode, source, asOf, interval }
+    change({
+      ...base,
+      kind: next,
+      events:
+        next === "funnel" || next === "retention"
+          ? [events[0], events[1] ?? ""]
+          : next === "paths"
+            ? [...new Set(events)]
+            : [events[0]],
+      ...(next === "funnel" ? { windowHours: 24 } : {}),
+      ...(next === "trend" ? { measure: "people" } : {}),
+    })
   }
-  const propertyPattern = "[a-zA-Z0-9_$.\\-]{1,64}"
+  function eventLabel(i: number) {
+    if (steps) return "Step " + (i + 1)
+    if (kind === "retention") return i === 0 ? "Starting event" : "Return event"
+    if (kind === "trend" && events.length > 1) return "Event " + String.fromCharCode(65 + i)
+    return events.length === 1 ? "Event" : "Event " + (i + 1)
+  }
   return (
     <div className="stack">
-      <div className="studio-segment">
-        {(
-          [
-            ["trend", ChartSpline, "Trend"],
-            ["funnel", Funnel, "Funnel"],
-            ["retention", Repeat2, "Retention"],
-          ] as const
-        ).map(([key, Icon, label]) => (
+      <div className="studio-segment studio-insight-switch">
+        {options.map(([key, Icon, label]) => (
           <button type="button" key={key} aria-pressed={key === kind} onClick={() => switchType(key)}>
             <Icon />
             {label}
@@ -74,13 +127,7 @@ export function InsightBuilder({
         {events.map((event, i) => (
           <div className="inline bottom" key={i}>
             <label className="grow">
-              {kind === "trend"
-                ? "Event"
-                : kind === "retention"
-                  ? i === 0
-                    ? "Starting event"
-                    : "Return event"
-                  : "Step " + (i + 1)}
+              {eventLabel(i)}
               <input
                 list="studio-event-names"
                 placeholder="Choose or enter an event"
@@ -90,35 +137,89 @@ export function InsightBuilder({
                 onChange={(e) => update({ events: events.map((v, j) => (j === i ? e.target.value : v)) })}
               />
             </label>
-            {events.length > 2 && (
+            {((multiple && events.length > 1) || (steps && events.length > 2)) && (
               <button
                 type="button"
-                aria-label={"Remove step " + (i + 1)}
+                aria-label={"Remove " + eventLabel(i).toLowerCase()}
                 className="icon ghost"
-                onClick={() => update({ events: events.filter((_, j) => j !== i) })}
+                onClick={() => update({ events: events.filter((_, j) => j !== i), formula: undefined })}
               >
                 <X />
               </button>
             )}
           </div>
         ))}
-        {kind === "funnel" && events.length < 5 && (
+        {((steps && events.length < 5) || (multiple && events.length < 6)) && (
           <button className="start" type="button" onClick={() => update({ events: [...events, ""] })}>
             <Plus />
-            Add step
+            {steps ? "Add step" : "Add event"}
           </button>
+        )}
+        {kind === "trend" && (
+          <label>
+            Formula (optional)
+            <input
+              value={insight.formula ?? ""}
+              maxLength={160}
+              placeholder={events.length > 1 ? "100 * B / A" : "A / 1000"}
+              onChange={(e) => update({ formula: e.target.value || undefined })}
+            />
+          </label>
         )}
       </div>
       <div className="studio-fields">
         {kind === "trend" && (
+          <>
+            <label>
+              Count
+              <select
+                value={insight.measure ?? "people"}
+                onChange={(e) => update({ measure: e.target.value as Insight["measure"] })}
+              >
+                <option value="people">Unique people</option>
+                <option value="events">All events</option>
+              </select>
+            </label>
+            <label>
+              Comparison
+              <select
+                value={insight.compare ? "prior" : "none"}
+                onChange={(e) => update({ compare: e.target.value === "prior" })}
+              >
+                <option value="none">None</option>
+                <option value="prior">Previous period</option>
+              </select>
+            </label>
+          </>
+        )}
+        {kind === "retention" && (
           <label>
-            Count
+            Retention view
             <select
-              value={insight.measure ?? "people"}
-              onChange={(e) => update({ measure: e.target.value as Insight["measure"] })}
+              value={insight.retentionView ?? "curve"}
+              onChange={(e) => update({ retentionView: e.target.value as Insight["retentionView"] })}
             >
-              <option value="people">Unique people</option>
-              <option value="events">All events</option>
+              <option value="curve">Return rate</option>
+              <option value="grid">Cohort grid</option>
+            </select>
+          </label>
+        )}
+        {steps && (
+          <label>
+            Funnel view
+            <select
+              value={insight.funnelView ?? "steps"}
+              onChange={(e) =>
+                update({
+                  funnelView: e.target.value as Insight["funnelView"],
+                  allHistory: e.target.value === "trend" ? false : insight.allHistory,
+                })
+              }
+            >
+              <option value="steps">People at each step</option>
+              <option value="conversion">Conversion rate</option>
+              <option value="dropoff">Drop-off</option>
+              <option value="trend">Conversion over time</option>
             </select>
           </label>
         )}
@@ -132,7 +233,7 @@ export function InsightBuilder({
             <option value="America/Chicago">America/Chicago</option>
           </select>
         </label>
-        {kind === "funnel" && (
+        {steps && insight.funnelView !== "trend" && (
           <label>
             History
             <select
@@ -156,7 +257,19 @@ export function InsightBuilder({
             onChange={(e) => update({ days: Number(e.target.value) })}
           />
         </label>
-        {kind === "funnel" ? (
+        <label>
+          Through (UTC)
+          <input
+            type="date"
+            min="1970-01-01"
+            max="9999-12-31"
+            value={insight.asOf === undefined ? "" : new Date(insight.asOf).toISOString().slice(0, 10)}
+            onChange={(e) =>
+              update({ asOf: e.target.value ? e.target.valueAsNumber + 86400000 - 1 : undefined })
+            }
+          />
+        </label>
+        {steps && (
           <label>
             Window in hours
             <input
@@ -168,7 +281,8 @@ export function InsightBuilder({
               onChange={(e) => update({ windowHours: Number(e.target.value) })}
             />
           </label>
-        ) : (
+        )}
+        {kind !== "paths" && (!steps || insight.funnelView === "trend") && (
           <label>
             Interval
             <select
@@ -186,42 +300,78 @@ export function InsightBuilder({
             pattern={propertyPattern}
             value={insight.breakdown ?? ""}
             placeholder="Property, e.g. plan"
-            onChange={(e) => update({ breakdown: e.target.value || undefined })}
+            onChange={(e) =>
+              update({
+                breakdown: e.target.value || undefined,
+                secondBreakdown: e.target.value ? insight.secondBreakdown : undefined,
+              })
+            }
           />
         </label>
+        {insight.breakdown && (
+          <label>
+            Then by
+            <input
+              pattern={propertyPattern}
+              value={insight.secondBreakdown ?? ""}
+              placeholder="Another property"
+              onChange={(e) => update({ secondBreakdown: e.target.value || undefined })}
+            />
+          </label>
+        )}
       </div>
       <small>
-        {kind === "trend"
-          ? "Includes today in UTC."
-          : kind === "funnel"
-            ? "People must complete steps in order within the window. The first step determines their breakdown."
-            : "Each point shows the percentage of eligible people who returned in that period. The starting event determines their breakdown."}
-        {insight.interval === "week" && " Weeks begin on Sunday in UTC."}
+        {help[kind]}
+        {insight.compare && " Prior calendar dates align with the selected dates. Today may be incomplete."}
+        {insight.interval === "week" && kind !== "paths" && " Weeks begin on Sunday."}
       </small>
+      {filters.length > 1 && (
+        <label>
+          Match
+          <select
+            value={insight.filterMode ?? "all"}
+            onChange={(e) => update({ filterMode: e.target.value as Insight["filterMode"] })}
+          >
+            <option value="all">All filters</option>
+            <option value="any">Any filter</option>
+          </select>
+        </label>
+      )}
       {filters.map((filter, i) => (
-        <div className="inline bottom" key={i}>
+        <div className="inline bottom studio-property" key={i}>
           <label className="grow">
             Property
             <input
               required
               value={filter.property}
               pattern={propertyPattern}
-              onChange={(e) =>
-                update({ filters: filters.map((f, j) => (j === i ? { ...f, property: e.target.value } : f)) })
-              }
+              onChange={(e) => updateFilter(i, { property: e.target.value })}
             />
           </label>
           <label className="grow">
-            Equals
-            <input
-              required
-              value={filter.value}
-              maxLength={160}
-              onChange={(e) =>
-                update({ filters: filters.map((f, j) => (j === i ? { ...f, value: e.target.value } : f)) })
-              }
-            />
+            Condition
+            <select
+              value={filter.op ?? "eq"}
+              onChange={(e) => updateFilter(i, { op: e.target.value as Filter["op"] })}
+            >
+              {Object.entries(filterOperators).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
           </label>
+          {filter.op !== "set" && filter.op !== "unset" && (
+            <label className="grow">
+              Value
+              <input
+                required
+                value={filter.value}
+                maxLength={160}
+                onChange={(e) => updateFilter(i, { value: e.target.value })}
+              />
+            </label>
+          )}
           <button
             type="button"
             className="icon ghost"

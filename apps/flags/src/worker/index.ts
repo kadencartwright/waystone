@@ -1,4 +1,5 @@
-import { studio, scheduledStudio, queryEndpoint } from "./studio.js"
+import { dashboardDelivery, scheduledDashboardDelivery } from "./dashboardDelivery.js"
+import { sharedDashboard, studio, scheduledStudio, queryEndpoint } from "./studio.js"
 export { ListenerIndex } from "./listenerIndex.js"
 export { Warehouse } from "./warehouse.js"
 import * as Effect from "effect/Effect"
@@ -44,6 +45,7 @@ const route = (request: Request, env: Env) =>
       env.ADMIN_TOKEN === env.UNIT_SECRET
     )
       return yield* fault(503, "Worker secrets must be configured")
+    if (action === "shared" && !param) return yield* sharedDashboard(request, env, name)
     if (action === "queries" && param) return yield* queryEndpoint(request, env, name, param)
     if (action === "browser") return yield* browser(request, env, name, param)
     if (sdkRoutes.has(action)) {
@@ -51,6 +53,7 @@ const route = (request: Request, env: Env) =>
         return yield* fault(401, "Invalid credentials for this environment")
     } else {
       const actor = yield* authenticateActor(request, env, name)
+      if (action === "subscriptions" && !param) return yield* dashboardDelivery(request, env, name, actor)
       if (action === "studio" && !param) return yield* studio(request, env, name, actor)
       const managed = yield* govern(request, env, name, action, param, actor)
       if (managed) return managed
@@ -134,7 +137,7 @@ export default {
       drainHooks(env),
       purgeAudiences(env),
       scheduledExports(env),
-      scheduledStudio(env),
+      scheduledStudio(env).finally(() => scheduledDashboardDelivery(env)),
       env.DB.prepare(
         "DELETE FROM evaluations WHERE id IN (SELECT id FROM evaluations WHERE expires<=unixepoch() LIMIT 5000)",
       ).run(),

@@ -1,3 +1,4 @@
+import { chartTypes, type ValueFormat } from "../core/insights"
 import { useState } from "react"
 import type { Chart, Params, Result, StudioAction, StudioCatalog, Values } from "../core/studio"
 import { request, type Session } from "./api"
@@ -69,10 +70,11 @@ export function ChartType({ value, change }: { value: Chart; change: (value: Cha
     <label>
       Display
       <select value={value} onChange={(e) => change(e.target.value as Chart)}>
-        <option value="line">Line</option>
-        <option value="bar">Bars</option>
-        <option value="number">Number</option>
-        <option value="table">Table</option>
+        {chartTypes.map((kind) => (
+          <option key={kind} value={kind}>
+            {kind === "bar" ? "Bars" : kind[0].toUpperCase() + kind.slice(1)}
+          </option>
+        ))}
       </select>
     </label>
   )
@@ -136,7 +138,38 @@ export function ParameterValues({
   )
 }
 
-export function Output({ result, mode }: { result: Result; mode: Chart }) {
+export function FormatType({
+  value,
+  change,
+}: {
+  value?: ValueFormat
+  change: (format: ValueFormat) => void
+}) {
+  return (
+    <label>
+      Value format
+      <select value={value ?? "number"} onChange={(e) => change(e.target.value as ValueFormat)}>
+        <option value="number">Number</option>
+        <option value="percent">Percentage</option>
+        <option value="usd">USD</option>
+        <option value="duration">Duration</option>
+      </select>
+    </label>
+  )
+}
+export function Output({
+  result,
+  mode,
+  format,
+  onDrill,
+  annotations,
+}: {
+  result: Result
+  mode: Chart
+  format?: ValueFormat
+  onDrill?: (label: string, series?: string) => void
+  annotations?: { date: string; text: string }[]
+}) {
   const [table, toggle] = useState(false)
   return (
     <div className="studio-output">
@@ -145,7 +178,14 @@ export function Output({ result, mode }: { result: Result; mode: Chart }) {
           Refresh overdue · Showing earlier data
         </span>
       )}
-      <Plot columns={result.columns} rows={result.rows} mode={table ? "table" : mode} />
+      <Plot
+        annotations={annotations}
+        format={format}
+        onDrill={mode === "cumulative" ? undefined : onDrill}
+        columns={result.columns}
+        rows={result.rows}
+        mode={table ? "table" : mode}
+      />
       <div className="between studio-wrap">
         <small title={"Executed " + new Date(result.executedAt).toLocaleString()}>
           {result.truncated ? "First " : ""}

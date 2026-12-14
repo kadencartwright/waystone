@@ -22,6 +22,7 @@ export async function local(options: {
   assets?: boolean
   webhookHosts?: string
   sources?: string
+  delivery?: string
   lake?: string
   bridges?: Record<string, { origin: string; key: string; erasureKey?: string }>
   outboundService?: DevConfig["outboundService"]
@@ -49,6 +50,7 @@ export async function local(options: {
           env: {
             LISTENER_INDEX: { type: "durable-object", worker: "flagstone", exportName: "ListenerIndex" },
             STUDIO: { type: "durable-object", worker: "flagstone", exportName: "Warehouse" },
+            WAYSTONE_DELIVERY: { type: "text", value: options.delivery ?? "" },
             WAYSTONE_LAKE: { type: "text", value: options.lake ?? "" },
             ...(options.lake
               ? { DATASETS: { type: "pipeline" as const, streamId: "waystone-datasets" } }

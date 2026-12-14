@@ -12,6 +12,7 @@ export interface Env extends LakeEnv {
   WAYSTONE_SOURCES?: string
   ADMIN_TOKEN: string
   UNIT_SECRET: string
+  WAYSTONE_DELIVERY?: string
   WEBHOOK_HOSTS?: string
   BRIDGES?: string
 }

@@ -2,13 +2,14 @@ import { scheduledDatasets } from "./listenerRun.js"
 import { lakes } from "./lake.js"
 import * as Effect from "effect/Effect"
 import type { CaptureRow, Fact } from "../../../../packages/protocol/index.js"
-import type { Result, StudioCatalog, StudioAction } from "../core/studio.js"
+import type { QuerySpec, Result, StudioCatalog, StudioAction } from "../core/studio.js"
 import { createAudience } from "./audiences.js"
 import { authenticated, dbCall, fault, json, mac, readBody, validated, type Env } from "./common.js"
 import { auditStatement, requireAdmin, type Actor } from "./governance.js"
 import { configuredEnvironments, listSources, pullSource } from "./sources.js"
 import { identifier, revision, StudioError } from "./studioSql.js"
-import type { Task } from "./warehouse.js"
+import type { RemoteSpecs } from "./dashboards.js"
+import type { Task, RemoteTile } from "./warehouse.js"
 
 const call = <T>(env: Env, name: string, task: Task) =>
   Effect.tryPromise({
@@ -17,7 +18,7 @@ const call = <T>(env: Env, name: string, task: Task) =>
       e instanceof StudioError ? fault(e.status, e.message) : fault(503, "Warehouse unavailable"),
   })
 
-async function send<T>(env: Env, name: string, task: Task): Promise<T> {
+export async function send<T>(env: Env, name: string, task: Task): Promise<T> {
   if (!env.STUDIO) throw new StudioError("Studio is not configured", 503)
   const res = await env.STUDIO.get(env.STUDIO.idFromName(name)).fetch("https://warehouse.internal/", {
     method: "POST",
@@ -185,6 +186,13 @@ const publicActions = new Set([
   "model",
   "save",
   "dashboard",
+  "dashboardHistory",
+  "dashboardArchive",
+  "dashboardShare",
+  "dashboardUnshare",
+  "dashboardDelete",
+  "dashboardRestore",
+  "drill",
   "preview",
   "run",
   "refresh",
@@ -194,23 +202,54 @@ const publicActions = new Set([
   "tile",
   "revoke",
 ])
+const hashLink = (env: Env, name: string, token: string) => mac(env.UNIT_SECRET, ["board-link", name, token])
+const hashPassword = (env: Env, name: string, token: string, password: string) =>
+  mac(env.UNIT_SECRET, ["board-password", name, token, password])
+export const sharedDashboard = (request: Request, env: Env, name: string) =>
+  Effect.gen(function* () {
+    if (request.method !== "POST") return yield* fault(405, "Use POST")
+    const token = request.headers.get("Authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1]
+    if (!token) return yield* fault(404, "Link unavailable")
+    const body = yield* readBody(request, 4096)
+    if (body.index !== undefined && (!Number.isSafeInteger(body.index) || Number(body.index) < 0))
+      return yield* fault(400, "Choose a report tile")
+    const password =
+      typeof body.password === "string" && body.password
+        ? hashPassword(env, name, token, body.password)
+        : undefined
+    const result = yield* call(env, name, {
+      op: "shared",
+      key: hashLink(env, name, token),
+      password,
+      index: body.index as number | undefined,
+    }).pipe(
+      Effect.mapError((e) =>
+        e.status === 401 || e.status === 404 ? e : fault(e.status, "Report unavailable"),
+      ),
+    )
+    return json(result)
+  })
+
 export const studio = (request: Request, env: Env, name: string, actor: Actor) =>
   Effect.gen(function* () {
     const sources = yield* Effect.try({
       try: () => listSources(env.WAYSTONE_SOURCES, name),
       catch: () => fault(503, "Check warehouse source configuration"),
     })
-    if (request.method === "GET")
-      return json(
-        yield* call<StudioCatalog>(env, name, {
-          op: "catalog",
-          admin: actor.role === "owner" || actor.role === "admin",
-          sources,
-        }),
-      )
+    if (request.method === "GET") {
+      const admin = actor.role === "owner" || actor.role === "admin"
+      const catalog = yield* call<StudioCatalog>(env, name, { op: "catalog", admin, sources, actor })
+      if (admin)
+        catalog.members = (yield* dbCall(() =>
+          env.DB.prepare("SELECT id,name FROM team_members WHERE env=? AND revoked_at IS NULL ORDER BY name")
+            .bind(name)
+            .all<{ id: string; name: string }>(),
+        )).results
+      return json(catalog)
+    }
     if (request.method !== "POST") return yield* fault(405, "Use GET or POST")
     const body = yield* readBody(request, 3 * 1024 * 1024)
-    if (body.op !== "tile") yield* requireAdmin(actor)
+    if (body.op !== "tile" && body.op !== "dashboard") yield* requireAdmin(actor)
     if (typeof body.op !== "string" || !publicActions.has(body.op))
       return yield* fault(400, "Unknown Studio action")
     if (body.op !== "import" && JSON.stringify(body).length > 128 * 1024)
@@ -271,5 +310,70 @@ export const studio = (request: Request, env: Env, name: string, actor: Actor) =
       yield* dbCall(() => audit.run())
       return json({ key: yield* accessKey(env, name, task.name, task.version) })
     }
-    return json(yield* call(env, name, task))
+    if (task.op === "dashboardShare") {
+      if (
+        task.password !== undefined &&
+        (typeof task.password !== "string" || task.password.length < 8 || task.password.length > 256)
+      )
+        return yield* fault(400, "Use a password of 8–256 characters")
+      const token = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "")
+      const password = task.password ? hashPassword(env, name, token, task.password) : undefined
+      yield* call(env, name, { ...task, password, actor, shareDigest: hashLink(env, name, token) })
+      yield* dbCall(() => auditStatement(env.DB, name, actor, "dashboard.share", task.name).run())
+      return json({ token })
+    }
+    const remote: RemoteSpecs = {}
+    if (task.op === "dashboard" && Array.isArray(task.dashboard?.tiles)) {
+      for (const t of task.dashboard.tiles) {
+        if (!t?.environment) continue
+        if (actor.role !== "owner") return yield* fault(403, "Only owners may use another environment")
+        if (typeof t.environment !== "string" || !/^[a-z][a-z0-9-]{0,47}$/.test(t.environment))
+          return yield* fault(400, "Invalid environment")
+        const key = t.environment + "/" + t.name + "@" + t.version
+        if (Object.keys(remote).length >= 20 && !remote[key])
+          return yield* fault(400, "Use at most 20 remote reports")
+        remote[key] ??= yield* call<QuerySpec>(env, t.environment, {
+          op: "remoteSpec",
+          name: t.name,
+          version: t.version,
+        })
+      }
+    }
+    // Trust only the authenticated actor and server-resolved external definitions.
+    const data = yield* call<object>(env, name, { ...task, actor, remote }).pipe(
+      Effect.mapError((e) =>
+        task.op === "tile" && actor.role !== "owner" && actor.role !== "admin" && e.status !== 409
+          ? fault(e.status, "Report unavailable. Check your filters and access.")
+          : e,
+      ),
+    )
+    if ((task.op === "tile" || task.op === "drill") && "remoteEnvironment" in data) {
+      if (actor.role !== "owner") return yield* fault(403, "Only owners may use another environment")
+      const { remoteEnvironment, report } = data as RemoteTile
+      return json(yield* call(env, remoteEnvironment, { op: "remoteReport", report }))
+    }
+    if (task.op === "dashboardArchive")
+      yield* dbCall(() =>
+        auditStatement(
+          env.DB,
+          name,
+          actor,
+          "studio.dashboardArchive",
+          task.boards.map((b) => b.name + "@" + b.expected).join(","),
+        ).run(),
+      )
+    if (
+      task.op === "dashboard" ||
+      task.op === "dashboardRestore" ||
+      task.op === "dashboardDelete" ||
+      task.op === "dashboardUnshare" ||
+      task.op === "save"
+    ) {
+      const resource =
+        task.op === "dashboard" ? task.dashboard.name : task.op === "save" ? task.query.name : task.name
+      yield* dbCall(() =>
+        auditStatement(env.DB, name, actor, "studio." + task.op, resource + "@" + task.expected).run(),
+      )
+    }
+    return json(data)
   })

@@ -1,3 +1,4 @@
+import { isEventMetric } from "../core/insights"
 import { useEffect, useRef, useState } from "react"
 import {
   Braces,
@@ -18,6 +19,7 @@ import type { Session } from "./api"
 import { Alert, Modal, pretty } from "./ui"
 import {
   ChartType,
+  FormatType,
   Identifier,
   Output,
   ParameterValues,
@@ -29,7 +31,7 @@ import {
   type Saved,
   type StudioProps,
 } from "./studio-ui"
-import { InsightBuilder, newTrend } from "./studio-insight"
+import { InsightBuilder, newTrend, displayChange } from "./studio-insight"
 
 const eventsSQL = "SELECT event AS label, count(*) AS value\nFROM events\nGROUP BY event\nORDER BY value DESC"
 const blank = (visual: boolean, sql = eventsSQL): QuerySpec => {
@@ -267,10 +269,10 @@ export function QueryEditor({
     if ("query" in seed) load(seed.query, undefined, seed.values)
     else load(undefined, seed.sql)
   }, [seed])
-  function change(next: QuerySpec) {
+  function change(next: QuerySpec, keepResult = false) {
     edit(true)
     setQuery(next)
-    setResult(undefined)
+    if (!keepResult) setResult(undefined)
   }
   async function execute(refresh = false) {
     if (!form.current?.reportValidity()) return
@@ -286,6 +288,7 @@ export function QueryEditor({
     })
   }
   function publish() {
+    if (!form.current?.reportValidity()) return
     void run(async () => {
       const result = await post<{ version: number }>(session, {
         op: "save",
@@ -430,12 +433,7 @@ export function QueryEditor({
                     ...query,
                     sql: undefined,
                     insight,
-                    chart:
-                      insight.kind === query.insight?.kind
-                        ? query.chart
-                        : insight.kind === "funnel"
-                          ? "bar"
-                          : "line",
+                    ...displayChange(query.insight!, insight),
                   })
                 }}
               />
@@ -525,7 +523,8 @@ export function QueryEditor({
               </>
             )}
             <div className="studio-fields">
-              <ChartType value={query.chart} change={(chart) => change({ ...query, chart })} />
+              <FormatType value={query.format} change={(format) => change({ ...query, format }, true)} />
+              <ChartType value={query.chart} change={(chart) => change({ ...query, chart }, true)} />
               <label>
                 Cache in seconds
                 <input
@@ -569,7 +568,7 @@ export function QueryEditor({
             {pinned && <span className="badge mono">v{pinned.version}</span>}
           </div>
           {result ? (
-            <Output result={result} mode={query.chart} />
+            <Output result={result} mode={query.chart} format={query.format} />
           ) : (
             <div className="studio-placeholder">
               {visual ? <Braces /> : <SquareTerminal />}
@@ -583,7 +582,13 @@ export function QueryEditor({
                 disabled={busy}
                 onClick={() => {
                   if (form.current?.reportValidity())
-                    addTile({ name: pinned.name, version: pinned.version, chart: pinned.chart, values })
+                    addTile({
+                      name: pinned.name,
+                      version: pinned.version,
+                      chart: pinned.chart,
+                      format: pinned.format,
+                      values,
+                    })
                 }}
               >
                 <CirclePlus />
@@ -599,16 +604,12 @@ export function QueryEditor({
                   Freeze audience
                 </button>
               )}
-              {pinned.insight?.kind === "trend" &&
-                (pinned.insight.source ?? "events") === "events" &&
-                pinned.insight.measure !== "events" &&
-                !pinned.insight.breakdown &&
-                !pinned.insight.filters?.length && (
-                  <button disabled={busy} onClick={() => addMetric(pinned)}>
-                    <FlaskConical />
-                    Use in experiment
-                  </button>
-                )}
+              {isEventMetric(pinned.insight) && (
+                <button disabled={busy} onClick={() => addMetric(pinned)}>
+                  <FlaskConical />
+                  Use in experiment
+                </button>
+              )}
             </div>
           )}
           {!pinned && result && (

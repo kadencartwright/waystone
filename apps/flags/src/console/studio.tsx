@@ -152,21 +152,22 @@ export function Studio({
               }}
             />
           )}
-          {board && (
-            <DashboardEditor
-              {...props}
-              draft={board}
-              close={() => editBoard(undefined)}
-              saved={(name) => {
-                reload()
-                editBoard(undefined)
-                select(name)
-                open("Dashboards")
-                setNotice("Saved the dashboard for your team.")
-              }}
-            />
-          )}
         </>
+      )}
+      {board && (admin || board.board?.canEdit) && (
+        <DashboardEditor
+          {...props}
+          draft={board}
+          owner={access.actor.role === "owner"}
+          close={() => editBoard(undefined)}
+          saved={(name) => {
+            reload()
+            editBoard(undefined)
+            select(name)
+            open("Dashboards")
+            setNotice("Saved the dashboard for your team.")
+          }}
+        />
       )}
     </div>
   )

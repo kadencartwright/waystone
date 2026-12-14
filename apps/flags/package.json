@@ -37,6 +37,7 @@
     "@openfeature/server-sdk": "1.23.0",
     "@openfeature/web-sdk": "1.10.0",
     "effect": "4.2.1",
+    "html-to-image": "^1.11.13",
     "json-schema-library": "11.6.16",
     "lucide-react": "1.91.0",
     "re2js": "2.11.0",

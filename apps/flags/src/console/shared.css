@@ -1,0 +1,14 @@
+.studio.shared-report {
+  max-width: 1440px;
+  margin: auto;
+  padding: clamp(12px, 3vw, 42px);
+  overflow-wrap: anywhere;
+}
+.shared-report form {
+  max-width: 440px;
+  width: 100%;
+  margin: 8vh auto;
+}
+.shared-report header p {
+  white-space: pre-wrap;
+}

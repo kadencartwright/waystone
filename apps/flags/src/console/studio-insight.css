@@ -1,0 +1,17 @@
+.studio-segment.studio-insight-switch {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(118px, 100%), 1fr));
+}
+.studio-insight-switch button {
+  min-width: 0;
+}
+.studio-property > .grow {
+  min-width: 0;
+  flex: 1 1 105px;
+}
+.studio-property > label.grow:has(select) {
+  flex-basis: 135px;
+}
+.studio-property.inline {
+  flex-wrap: wrap;
+}

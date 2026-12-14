@@ -1,3 +1,6 @@
+import { DashboardStore, admin, controls, type RemoteSpecs } from "./dashboards.js"
+import { compileInsight, compileDrill, isEventMetric } from "../core/insights.js"
+import type { Actor } from "./governance.js"
 import { scheduledDatasets } from "./listenerRun.js"
 import { Lake, lakes, type LakeEnv, type LakeConfig } from "./lake.js"
 import { changedRows, WarehousePrivacy, type Erase } from "./warehousePrivacy.js"
@@ -6,7 +9,8 @@ import { membership, metricKey, verifyPins, type Pin } from "./metrics.js"
 import type { CaptureRow, Fact } from "../../../../packages/protocol/index.js"
 import type {
   Columns,
-  Dashboard,
+  TileRequest,
+  DashboardFilters,
   QuerySpec,
   Result,
   Row,
@@ -18,7 +22,6 @@ import type {
 } from "../core/studio.js"
 import {
   byteLength,
-  chart,
   check,
   definition,
   identifier,
@@ -29,7 +32,6 @@ import {
   snapshot,
   sqlPlan,
   StudioError,
-  title,
   validateValues,
   type Pins,
   type Plan,
@@ -50,7 +52,20 @@ type Model = TableInfo & {
   order: number
 }
 type Sync = { token: string; started: number; lastSuccess?: number; everyMinutes: number; error?: string }
-export type Task =
+type Point = { label: string; series?: string }
+type Report = {
+  name: string
+  version: number
+  values: Values
+  effective: DashboardFilters
+  refresh: boolean
+  point?: Point
+}
+export type RemoteTile = { remoteEnvironment: string; report: Report }
+export type Task = (
+  | { op: "shared"; key: string; password?: string; index?: number }
+  | { op: "remoteReport"; report: Report }
+  | { op: "remoteSpec"; name: string; version: number }
   | Erase
   | StudioAction
   | { op: "lakeTick"; name: string }
@@ -61,6 +76,7 @@ export type Task =
   | { op: "begin"; source: Source; manual: boolean }
   | { op: "replace"; source: Source; token: string; columns: Columns; rows: Row[] }
   | { op: "failed"; source: Source; token: string; error: string }
+) & { actor?: Actor; remote?: RemoteSpecs; shareDigest?: string }
 const events: Columns = {
   uuid: "TEXT",
   source: "TEXT",
@@ -91,7 +107,6 @@ const interval = (minutes: number) => minutes * 60000
 const tableKey = (name: string) => "table/" + name
 const modelKey = (name: string, v: number) => "model/" + name + "/" + v
 const queryKey = (name: string, v: number) => "query/" + name + "/" + v
-const dashboardKey = (name: string) => "dashboard/" + name
 function next(version: number | undefined, expected: number) {
   check((version ?? 0) === expected, "Definition changed. Reload and retry.", 409)
   return expected + 1
@@ -104,6 +119,7 @@ export class Warehouse {
   private db: SqlStorage
   private privacy: WarehousePrivacy
   private kv: SyncKvStorage
+  private boards: DashboardStore
   private cache = new Map<string, { result: Result; inputs: string[] }>()
   private lake: Lake
   private lakeConfig?: LakeConfig
@@ -116,6 +132,7 @@ export class Warehouse {
     this.store = state.storage
     this.db = this.store.sql
     this.kv = this.store.kv
+    this.boards = new DashboardStore(this.kv, (name, v) => this.query(name, v).spec)
     this.db.exec(`CREATE TABLE IF NOT EXISTS ws_events(
       uuid TEXT NOT NULL, source TEXT NOT NULL, user_id TEXT NOT NULL, event TEXT NOT NULL,
       timestamp INTEGER NOT NULL, properties TEXT NOT NULL CHECK(json_valid(properties)), session_id TEXT,
@@ -226,12 +243,12 @@ export class Warehouse {
     this.kv.put("revision/" + input, this.revision(input) + 1)
     for (const [key, entry] of this.cache) if (entry.inputs.includes(input)) this.cache.delete(key)
   }
-  private catalog(admin: boolean, sources: Source[]): StudioCatalog {
-    const dashboards = this.list<Dashboard & Versioned>("dashboard/")
+  private catalog(admin: boolean, sources: Source[], actor?: Actor): StudioCatalog {
+    const dashboards = this.boards.list(actor)
     if (!admin)
       return {
         admin,
-        dashboards: dashboards.map((d) => ({ ...d, tiles: d.tiles.map((t) => ({ ...t, values: {} })) })),
+        dashboards,
         metrics: [],
         sources: [],
         tables: [],
@@ -240,6 +257,12 @@ export class Warehouse {
     return {
       admin,
       dashboards,
+      cohorts: this.list<PublishedMetric>("metric/")
+        .map((m) => "members_" + m.key + "@" + m.revision)
+        .filter((ref) => {
+          const [name, v] = ref.split("@")
+          return !this.query(name, Number(v)).spec.engine
+        }),
       lake: this.lakeConfig ? this.lake.info(this.lakeConfig) : [],
       lakeReports: Object.entries(this.lakeConfig?.reports ?? {}).map(([name, { sql, params }]) => ({
         name,
@@ -531,7 +554,12 @@ export class Warehouse {
     }
     return { ok: !failed.size }
   }
-  private run(q: StoredQuery, values: Values, refresh = false): Result | Promise<Result> {
+  private run(
+    q: StoredQuery,
+    values: Values,
+    refresh = false,
+    cacheVariant?: unknown,
+  ): Result | Promise<Result> {
     const spec = q.spec
     if (spec.engine === "basin") {
       const config = this.lakeConfig
@@ -547,7 +575,12 @@ export class Warehouse {
       )
     }
     validateValues(spec.params, values)
-    const key = JSON.stringify([spec.name, q.version, Object.keys(spec.params).map((k) => values[k])])
+    const key = JSON.stringify([
+      spec.name,
+      q.version,
+      cacheVariant,
+      Object.keys(spec.params).map((k) => values[k]),
+    ])
     const cached = this.cache.get(key)
     const now = Date.now()
     if (!refresh && cached && now - cached.result.executedAt < spec.ttlSeconds * 1000)
@@ -656,21 +689,97 @@ export class Warehouse {
     this.kv.put(queryKey(query.name, version), { spec: query, pins, lakePin, version, createdAt: now })
     return { ok: true, version }
   }
-  private dashboard(d: Dashboard, expected: number, now: number) {
-    check(object(d), "Provide a dashboard")
-    identifier(d.name)
-    title(d.title)
-    check(Array.isArray(d.tiles) && d.tiles.length > 0 && d.tiles.length <= 24, "Choose 1–24 tiles")
-    const tiles = d.tiles.map((t) => {
-      const q = this.query(t.name, t.version)
-      chart(t.chart)
-      validateValues(q.spec.params, t.values)
-      return { name: t.name, title: q.spec.title, version: t.version, chart: t.chart, values: t.values }
-    })
-    const key = dashboardKey(d.name)
-    const version = next(this.kv.get<Dashboard & Versioned>(key)?.version, expected)
-    this.kv.put(key, { name: d.name, title: d.title, tiles, version, createdAt: now })
-    return { ok: true, version }
+  private async report({ name, version, values, effective, refresh, point }: Report) {
+    const q = this.query(name, version)
+    const insight = q.spec.insight
+    if (!insight) {
+      check(!point, "Point inspection requires a visual report")
+      const ignored = Object.keys(effective)
+      return { ...(await this.run(q, values, refresh)), ignored }
+    }
+    const { cohort, filters, ...overrides } = effective
+    const visual = {
+      ...insight,
+      ...overrides,
+      ...(overrides.days ? { allHistory: false } : {}),
+      dashboardFilters: [...(insight.dashboardFilters ?? []), ...(filters ?? [])],
+    }
+    const pins = { ...q.pins }
+    let membership: string | undefined
+    if (cohort) {
+      const [member, v] = cohort.split("@")
+      check(
+        member.startsWith("members_") && this.kv.get(metricKey(member.slice(8), Number(v))),
+        "Choose a published metric cohort",
+      )
+      const m = this.query(member, Number(v))
+      check(!m.spec.engine && m.spec.sql, "Choose a local metric")
+      for (const [key, revision] of Object.entries(m.pins)) {
+        check(!pins[key] || pins[key] === revision, "Cohort and report pin different model revisions")
+        pins[key] = revision
+      }
+      membership = m.spec.sql
+    }
+    if (!point && !membership)
+      return this.run(
+        { ...q, spec: { ...q.spec, insight: visual, sql: undefined } },
+        values,
+        refresh,
+        effective,
+      )
+    let sql: string
+    try {
+      sql = point
+        ? compileDrill(visual, point.label, point.series, membership)
+        : compileInsight(visual, membership)
+    } catch (e) {
+      throw new StudioError(e instanceof Error ? e.message : "Invalid filters")
+    }
+    return this.run({ ...q, pins, spec: { ...q.spec, insight: undefined, sql } }, values, refresh, [
+      effective,
+      point,
+    ])
+  }
+  private async tile(t: TileRequest, actor?: Actor, point?: Point) {
+    revision(t.version)
+    const board = this.boards.read(t.dashboard, actor, t.version)
+    check(!board.archived, "Dashboard archived", 409)
+    const tile = board.tiles[t.index]
+    check(
+      Number.isInteger(t.index) && tile && tile.kind !== "text" && tile.kind !== "image",
+      "Invalid report tile",
+    )
+    const { values, effective } = controls(board, tile, t, actor)
+    if (tile.kind === "experiments") {
+      check(!point, "Select a visual report")
+      const { days, asOf, ...other } = effective
+      const end = asOf ?? Date.now()
+      const start = days ? end - days * 86400000 : 0
+      const sql =
+        "SELECT experiment, sum(kind='exposure') AS exposures, sum(kind='outcome') AS outcomes, max(occurred_at_ms) AS last_activity FROM experiment_facts WHERE experiment IS NOT NULL AND occurred_at_ms BETWEEN :start AND :end GROUP BY experiment ORDER BY last_activity DESC"
+      const spec: QuerySpec = {
+        name: "experiments",
+        title: "Experiments",
+        chart: "table",
+        params: { start: "number", end: "number" },
+        sql,
+        ttlSeconds: 0,
+      }
+      return {
+        ...(await this.run({ spec, version: 0, pins: {}, createdAt: 0 }, { start, end }, true)),
+        ignored: Object.keys(other),
+      }
+    }
+    const report = {
+      name: tile.name,
+      version: tile.version,
+      values,
+      effective,
+      refresh: t.refresh === true && admin(actor),
+      point,
+    }
+    if (tile.environment) return { remoteEnvironment: tile.environment, report }
+    return this.report(report)
   }
   private erase(t: Erase, now: number) {
     if (this.lakeConfig && t.scope !== "operational") this.lake.invalidate(this.lakeConfig)
@@ -701,7 +810,7 @@ export class Warehouse {
       case "erase":
         return this.erase(t, now)
       case "catalog":
-        return this.catalog(t.admin, t.sources)
+        return this.catalog(t.admin, t.sources, t.actor)
       case "project":
         if (t.through !== undefined)
           this.kv.put("projected", Math.max(t.through, this.kv.get<number>("projected") ?? 0))
@@ -744,21 +853,49 @@ export class Warehouse {
       case "save":
         return this.save(t.query, t.expected, now)
       case "dashboard":
-        return this.dashboard(t.dashboard, t.expected, now)
+        return this.boards.save(t.dashboard, t.expected, t.actor, t.remote)
+      case "dashboardArchive":
+        check(
+          Array.isArray(t.boards) && t.boards.length > 0 && t.boards.length <= 100,
+          "Choose up to 100 dashboards",
+        )
+        return { archived: t.boards.map((b) => this.boards.restore(b.name, b.expected, undefined, t.actor)) }
+      case "dashboardHistory":
+        return this.boards.history(t.name, t.actor)
+      case "dashboardDelete":
+        return this.boards.restore(t.name, t.expected, undefined, t.actor)
+      case "dashboardRestore":
+        revision(t.version)
+        return this.boards.restore(t.name, t.expected, t.version, t.actor)
+      case "dashboardShare":
+        check(t.shareDigest, "Missing share key")
+        return this.boards.share(t.name, t.expected, t.actor, {
+          key: t.shareDigest,
+          password: t.password,
+          expiresAt: t.expiresAt,
+        })
+      case "dashboardUnshare":
+        return this.boards.share(t.name, t.expected, t.actor)
+      case "shared": {
+        const board = this.boards.shared(t.key, t.password)
+        return t.index === undefined
+          ? this.boards.publicView(board)
+          : this.tile({ dashboard: board.name, version: board.version, index: t.index })
+      }
+      case "remoteSpec":
+        return this.query(t.name, t.version).spec
+      case "remoteReport":
+        return this.report(t.report)
       case "preview":
         return this.run(
           { spec: t.query, pins: this.pins(definition(t.query)), createdAt: now, version: 0 },
           t.values,
           true,
         )
-      case "tile": {
-        identifier(t.dashboard)
-        const d = this.kv.get<Dashboard & Versioned>(dashboardKey(t.dashboard))
-        check(d && t.version === d.version, "Dashboard changed. Reload to see the current revision.", 409)
-        const tile = d.tiles[t.index]
-        check(Number.isInteger(t.index) && tile, "Invalid tile")
-        return this.run(this.query(tile.name, tile.version), tile.values)
-      }
+      case "tile":
+        return this.tile(t, t.actor)
+      case "drill":
+        return this.tile(t, t.actor, { label: t.label, series: t.series })
       case "freeze":
       case "run":
         return this.run(this.query(t.name, t.version), t.values, t.op === "freeze" || t.refresh === true)
@@ -768,11 +905,7 @@ export class Warehouse {
       case "metric": {
         const { insight } = this.query(t.name, t.version).spec
         check(
-          insight?.kind === "trend" &&
-            (insight.source ?? "events") === "events" &&
-            insight.measure !== "events" &&
-            !insight.breakdown &&
-            !insight.filters?.length,
+          isEventMetric(insight),
           "Only unfiltered single-event people trends map to binary experiment rules",
         )
         return { ref: t.name + "_v" + t.version, rule: { event: insight.events[0], source: "either" } }
@@ -824,7 +957,7 @@ export class Warehouse {
         }
         return Response.json({ status })
       }
-      if (["preview", "run", "tile", "freeze"].includes(task.op))
+      if (["preview", "run", "tile", "drill", "shared", "remoteReport", "freeze"].includes(task.op))
         return Response.json(await this.dispatch(task, now))
       if (task.op === "tick") this.reconcileCounts(now)
       if (task.op === "tick" || task.op === "refresh")

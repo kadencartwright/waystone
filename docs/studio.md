@@ -16,6 +16,18 @@ WHERE event = :event_name AND user_id IS NOT NULL
 ORDER BY user_id
 ```
 
+## Visual insights and charts
+
+In **Studio → Insights**, select `events` or a local table or model with `event`, `user_id`, `timestamp` in milliseconds and JSON `properties`. Choose 1–90 calendar days, optionally pin the cutoff with **Through (UTC)** and choose daily or Sunday-start weekly buckets. Group by up to two top-level properties. Match all or any of five property filters. Dashboard filters apply in addition to this group.
+
+- **Trend** compares up to six events. For example, set A to visits and B to signups, then enter `100 * B / A` to compare their counts. A zero denominator leaves a gap. **Previous period** aligns the preceding calendar dates with the selected dates. Check source retention before comparing long windows.
+- **Funnel** follows each person from their first entry through two to five ordered steps within one conversion window. Compare counts, conversion from entry, losses before each step or final conversion by entry date. **Retention** shows exact-period return rates as a curve or cohort grid. Unfinished periods stay out of the denominator.
+- **Paths** counts consecutive transitions among selected events per person across the window, including across sessions. **Stickiness** counts active periods per person. **Lifecycle** classifies new, returning, resurrected and dormant people using available source history. Expired history can make a returning person appear new.
+
+Choose **Preview** and switch displays or units without rerunning the query. Percent formatting expects 25 for 25%. Durations use seconds. Cumulative lines sum the displayed buckets, so repeat visitors can count more than once. Charts fall back to tables for ambiguous data, more than 366 labels or more than 24 series (120 for heatmaps). Check for truncation at 1,000 rows, particularly on cohort grids.
+
+On local dashboard insights, admins can select a point or open **View data → People** to inspect contributing IDs. Formula and cumulative charts have no point-level people list. Anonymous events can contribute to event counts without supplying an ID.
+
 ## Shared metrics
 
 Open **Studio → Metrics**. Define the people who performed an event during a rolling window and optionally filter by event source and typed property values. Alternatively, use a SQL query returning `user_id`, including a join to a local model or a registered [Iceberg membership query](iceberg.md). Publishing atomically creates two immutable query revisions. **Count** opens the number of distinct people and **Members** opens the deduplicated IDs. Each has a dashboard tile and an independently scoped endpoint. Members can feed a frozen audience.

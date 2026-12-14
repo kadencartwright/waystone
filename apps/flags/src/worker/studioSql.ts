@@ -1,4 +1,4 @@
-import { compileInsight } from "../core/insights.js"
+import { compileInsight, chartTypes } from "../core/insights.js"
 import type { Chart, Columns, Params, QuerySpec, Row, Values } from "../core/studio.js"
 
 export class StudioError extends Error {
@@ -30,8 +30,15 @@ export function title(label: unknown): asserts label is string {
     "Give this a title of 1–100 characters",
   )
 }
+export function format(kind: unknown) {
+  check(
+    kind === undefined ||
+      (typeof kind === "string" && ["percent", "number", "usd", "duration"].includes(kind)),
+    "Invalid value format",
+  )
+}
 export function chart(kind: unknown): asserts kind is Chart {
-  check(typeof kind === "string" && ["line", "bar", "table", "number"].includes(kind), "Invalid chart type")
+  check(typeof kind === "string" && (chartTypes as readonly string[]).includes(kind), "Invalid chart type")
 }
 export function validateValues(params: Params, values: Values) {
   check(
@@ -143,6 +150,7 @@ export function definition(spec: QuerySpec) {
   identifier(spec.name)
   title(spec.title)
   chart(spec.chart)
+  format(spec.format)
   check(
     Number.isInteger(spec.ttlSeconds) && spec.ttlSeconds >= 0 && spec.ttlSeconds <= 86400,
     "Use a cache lifetime of 0–86400 seconds",

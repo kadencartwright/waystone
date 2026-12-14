@@ -1,84 +1,32 @@
-import { useEffect, useState } from "react"
-import { ArrowUp, ArrowUpRight, Check, Edit3, LayoutDashboard, Link2, Plus, X } from "lucide-react"
-import type { Result, Tile } from "../core/studio"
-import { Modal, Alert, ResourceState, errorText } from "./ui"
+import { useState } from "react"
 import {
-  ChartType,
-  Identifier,
-  Output,
-  ParameterValues,
-  identifier,
-  post,
-  ref,
-  useAction,
-  type Board,
-  type Saved,
-  type StudioProps,
-} from "./studio-ui"
+  Archive,
+  Copy,
+  Edit3,
+  History,
+  LayoutDashboard,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Share2,
+} from "lucide-react"
+import type { Tile } from "../core/studio"
+import { Alert } from "./ui"
+import { post, ref, useAction, type StudioProps } from "./studio-ui"
+import { definition, type BoardDraft } from "./dashboard-editor"
+import { DashboardView } from "./dashboard-grid"
+import { DashboardDelivery } from "./dashboard-delivery"
+import { ArchiveDialog, HistoryDialog, ShareDialog } from "./dashboard-sharing"
+import "./dashboard-layout.css"
 
-export type BoardDraft = { board?: Board; tile?: Tile }
-const tileFor = (q: Saved): Tile => ({ name: q.name, version: q.version, values: {}, chart: q.chart })
-
-function DashboardTile({
-  session,
-  board,
-  index,
-  inspect,
-}: Pick<StudioProps, "session"> & { board: Board; index: number; inspect?: () => void }) {
-  const [result, setResult] = useState<Result>()
-  const [error, setError] = useState("")
-  const [attempt, retry] = useState(0)
-  const tile = board.tiles[index]
-  useEffect(() => {
-    const controller = new AbortController()
-    setError("")
-    setResult(undefined)
-    post<Result>(
-      session,
-      { op: "tile", dashboard: board.name, version: board.version, index },
-      controller.signal,
-    ).then(
-      (data) => {
-        if (!controller.signal.aborted) setResult(data)
-      },
-      (e) => {
-        if (!controller.signal.aborted) setError(errorText(e))
-      },
-    )
-    return () => controller.abort()
-  }, [session, board, index, attempt])
-  return (
-    <section className="card stack pad studio-tile">
-      <div className="between">
-        <h3>{tile.title ?? tile.name}</h3>
-        <div className="inline">
-          <span className="badge mono" title={tile.name}>
-            v{tile.version}
-          </span>
-          {inspect && (
-            <button
-              className="icon ghost"
-              title="Inspect query"
-              aria-label={"Inspect " + ref(tile)}
-              onClick={inspect}
-            >
-              <ArrowUpRight />
-            </button>
-          )}
-        </div>
-      </div>
-      {result ? (
-        <Output result={result} mode={tile.chart} />
-      ) : (
-        <ResourceState error={error} retry={() => retry(attempt + 1)} />
-      )}
-    </section>
-  )
-}
+export { DashboardEditor, type BoardDraft } from "./dashboard-editor"
+export { BoardGrid } from "./dashboard-grid"
 
 export function Dashboards({
   session,
   catalog,
+  reload,
   admin,
   dashboard,
   select,
@@ -93,23 +41,30 @@ export function Dashboards({
   start: () => void
   inspect: (tile: Tile) => void
 }) {
-  const board = dashboard ? catalog.dashboards.find((d) => d.name === dashboard) : catalog.dashboards[0]
-  const [copied, copy] = useState("")
-  const [fallback, show] = useState("")
-  const [tileFilter, filter] = useState("")
-  const create = () => (catalog.queries.length ? edit({}) : start())
-  const url = new URL(location.pathname, location.origin)
-  url.searchParams.set("env", session.env)
-  url.hash = "#studio/" + board?.name
-  async function share() {
-    try {
-      await navigator.clipboard.writeText(url.href)
-      copy(url.href)
-    } catch {
-      show(url.href)
-    }
-  }
-  if (!catalog.dashboards.length)
+  const [search, find] = useState("")
+  const [folder, inFolder] = useState("")
+  const [scope, setScope] = useState("active")
+  const [dialog, show] = useState<"share" | "history"|"archive">()
+  const { busy, error, run } = useAction()
+  const all = catalog.dashboards.slice().sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned))
+  const selected = dashboard
+    ? all.find((d) => d.name === dashboard)
+    : (all.find((d) => !d.archived) ?? all[0])
+  const matches = all.filter(
+    (d) =>
+      !!d.archived === (scope === "archive") &&
+      (scope !== "template" || d.template) &&
+      (!folder || folder === d.folder) &&
+      [d.name, d.title, d.description, d.folder, ...(d.tags ?? [])].some((part) =>
+        part?.toLowerCase().includes(search.trim().toLowerCase()),
+      ),
+  )
+  const board =
+    folder || search || scope !== "active" ? (matches.find((d) => d === selected) ?? matches[0]) : selected
+  const folders = [...new Set(all.flatMap((d) => (d.folder ? [d.folder] : [])))].sort()
+  const clear=()=>{setScope("active");find("");inFolder("")}
+  const create = () => {clear();edit({})}
+  if (!all.length)
     return (
       <div className="card empty">
         <div className="tile large">
@@ -118,65 +73,60 @@ export function Dashboards({
         <h2>No dashboards yet</h2>
         {admin ? (
           <>
-            <p>
-              {catalog.queries.length
-                ? "Choose the queries your team should see together."
-                : "Build an insight or save a SQL query to start your first dashboard."}
-            </p>
-            <button className="primary" onClick={create}>
-              <Plus />
-              {catalog.queries.length ? "New dashboard" : "Build an insight"}
-            </button>
+            <p>Collect reports, experiment results and notes in a shared workspace.</p>
+            <div className="inline studio-wrap">
+              {!catalog.queries.length && <button onClick={start}>Build an insight</button>}
+              <button className="primary" onClick={create}>
+                <Plus />
+                New dashboard
+              </button>
+            </div>
           </>
         ) : (
           <p>Dashboards will appear here once an admin shares them with your team.</p>
         )}
       </div>
     )
+  const props = { session, catalog, reload, close: () => show(undefined) }
   return (
     <div className="stack">
-      <div className="between studio-wrap">
+      <div className="between studio-wrap dashboard-toolbar">
         <select
           aria-label="Dashboard"
           className="studio-picker"
           value={board?.name ?? ""}
-          onChange={(e) => {
-            select(e.target.value)
-            filter("")
-          }}
+          onChange={(e) => select(e.target.value)}
         >
           {!board && (
             <option disabled value="">
-              Choose a dashboard
+              {matches.length ? "Choose a dashboard" : "No matches"}
             </option>
           )}
-          {catalog.dashboards.map((d) => (
+          {board?.archived && !matches.includes(board) && (
+            <option value={board.name}>{board.title} · Archived</option>
+          )}
+          {matches.map((d) => (
             <option key={d.name} value={d.name}>
+              {d.pinned ? "★ " : ""}
               {d.title}
             </option>
           ))}
         </select>
         <div className="inline studio-wrap">
-          {board && (
-            <button title="Only signed-in team members can open this link" onClick={share}>
-              {copied === url.href ? (
-                <>
-                  <Check />
-                  Link copied
-                </>
-              ) : (
-                <>
-                  <Link2 />
-                  Copy link
-                </>
+          {board && !board.archived && (
+            <>
+              <button onClick={() => show("share")}>
+                <Share2 />
+                Share
+              </button>
+              {admin && !board.tiles.some(item=>item.environment) && <DashboardDelivery session={session} board={board} />}
+              {(admin || board.canEdit) && (
+                <button onClick={() => edit({ board })}>
+                  <Edit3 />
+                  Edit
+                </button>
               )}
-            </button>
-          )}
-          {admin && board && (
-            <button onClick={() => edit({ board })}>
-              <Edit3 />
-              Edit
-            </button>
+            </>
           )}
           {admin && (
             <button className="primary" onClick={create}>
@@ -186,217 +136,126 @@ export function Dashboards({
           )}
         </div>
       </div>
-      {fallback === url.href && (
-        <label>
-          Team link
-          <input readOnly onFocus={(e) => e.target.select()} value={url.href} />
-        </label>
-      )}
+      <div className="between studio-wrap dashboard-toolbar">
+        <div className="inline studio-wrap dashboard-browse">
+          <label className="input-icon">
+            <Search />
+            <input
+              type="search"
+              aria-label="Search dashboards"
+              placeholder="Search dashboards, tags…"
+              value={search}
+              onChange={(e) => find(e.target.value)}
+            />
+          </label>
+          {!!folders.length && (
+            <select aria-label="Folder" value={folder} onChange={(e) => inFolder(e.target.value)}>
+              <option value="">All folders</option>
+              {folders.map((f) => (
+                <option key={f}>{f}</option>
+              ))}
+            </select>
+          )}
+          <select value={scope} aria-label="Dashboard collection" onChange={(e) => setScope(e.target.value)}>
+            <option value="active">All dashboards</option>
+            <option value="template">Templates</option>
+            {admin && <option value="archive">Archive</option>}
+          </select>
+        </div>
+        {admin && board && (
+          <div className="inline studio-wrap">
+            {!board.archived && (
+              <>
+                <button
+                  className="ghost"
+                  title={board.pinned ? "Unpin dashboard" : "Pin dashboard"}
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      if (
+                        board.shared &&
+                        !confirm("Pinning changes this dashboard and revokes its external link. Continue?")
+                      )
+                        return
+                      await post(session, {
+                        op: "dashboard",
+                        dashboard: { ...definition(board), pinned: !board.pinned },
+                        expected: board.version,
+                      })
+                      select(board.name)
+                      reload()
+                    })
+                  }
+                >
+                  {board.pinned ? (
+                    <>
+                      <PinOff />
+                      Unpin
+                    </>
+                  ) : (
+                    <>
+                      <Pin />
+                      Pin
+                    </>
+                  )}
+                </button>
+                <button
+                  className="ghost"
+                  onClick={() => {
+                    clear()
+                    edit({ copy: board })
+                  }}
+                >
+                  <Copy />
+                  {board.template ? "Use template" : "Duplicate"}
+                </button>
+              </>
+            )}
+            {scope!=="archive" && matches.length>1 && <button className="ghost" onClick={()=>show("archive")}><Archive/>Bulk archive</button>}
+            <button className="ghost" onClick={() => show("history")}>
+              <History />
+              History
+            </button>
+          </div>
+        )}
+      </div>
+      {error && <Alert>{error}</Alert>}
       {!board ? (
-        <Alert>This dashboard is unavailable in this environment.</Alert>
+        <Alert>
+          {search || folder || scope !== "active"
+            ? "No dashboards match these filters."
+            : "This dashboard is unavailable in this environment."}
+        </Alert>
       ) : (
         <>
-          <div className="between studio-wrap">
-            <small>
-              Revision {board.version} · {board.tiles.length}{" "}
-              {board.tiles.length === 1 ? "report" : "reports"} · Updated{" "}
-              {new Date(board.createdAt).toLocaleDateString()}
-            </small>
-            {board.tiles.length > 5 && (
-              <input
-                className="studio-filter"
-                type="search"
-                aria-label="Find a report"
-                placeholder="Find a report…"
-                value={tileFilter}
-                onChange={(e) => filter(e.target.value)}
-              />
-            )}
-          </div>
-          <div className="studio-grid">
-            {board.tiles.map((tile, i) =>
-              board.tiles.length <= 5 ||
-              (tile.title ?? tile.name).toLowerCase().includes(tileFilter.toLowerCase()) ? (
-                <DashboardTile
-                  key={ref(board) + "-" + i}
-                  session={session}
-                  board={board}
-                  index={i}
-                  inspect={admin ? () => inspect(tile) : undefined}
-                />
-              ) : null,
-            )}
-          </div>
+          {board.archived ? (
+            <div className="card empty">
+              <Archive />
+              <h2>{board.title} is archived</h2>
+              <button
+                onClick={() => {
+                  select(board.name)
+                  clear()
+                  show("history")
+                }}
+              >
+                Restore from history
+              </button>
+            </div>
+          ) : (
+            <DashboardView
+              key={ref(board)}
+              board={board}
+              session={session}
+              catalog={catalog}
+              inspect={admin ? inspect : undefined}
+            />
+          )}
+          {dialog==="archive" && <ArchiveDialog boards={matches} {...props}/>}
+          {dialog === "share" && <ShareDialog key={ref(board)} board={board} {...props} />}
+          {dialog === "history" && <HistoryDialog key={ref(board)} board={board} {...props} />}
         </>
       )}
     </div>
-  )
-}
-
-export function DashboardEditor({
-  session,
-  catalog,
-  draft,
-  close,
-  saved,
-}: StudioProps & {
-  draft: BoardDraft
-  close: () => void
-  saved: (name: string) => void
-}) {
-  const { tile } = draft
-  const [board, setBoard] = useState(draft.board)
-  const [title, setTitle] = useState(board?.title ?? "")
-  const [name, setName] = useState(board?.name ?? "")
-  const [tiles, setTiles] = useState<Tile[]>(board?.tiles ?? (tile ? [tile] : [tileFor(catalog.queries[0])]))
-  const { busy, error, run } = useAction()
-  const replace = (i: number, next: Tile) => setTiles(tiles.map((v, j) => (j === i ? next : v)))
-  return (
-    <Modal
-      title={tile ? "Add to dashboard" : board ? "Edit dashboard" : "New dashboard"}
-      wide
-      close={() => !busy && close()}
-    >
-      <form
-        onSubmit={(e) => {
-          e.preventDefault()
-          void run(async () => {
-            await post(session, {
-              op: "dashboard",
-              expected: board?.version ?? 0,
-              dashboard: {
-                name,
-                title,
-                tiles: tiles.map(({ name, version, values, chart }) => ({ name, version, values, chart })),
-              },
-            })
-            saved(name)
-          })
-        }}
-      >
-        <div className="stack modal-body">
-          {tile && (
-            <label>
-              Destination
-              <select
-                value={board?.name ?? ""}
-                onChange={(e) => {
-                  const target = catalog.dashboards.find((d) => d.name === e.target.value)
-                  setBoard(target)
-                  setTitle(target?.title ?? "")
-                  setName(target?.name ?? "")
-                  setTiles([...(target?.tiles ?? []), tile])
-                }}
-              >
-                <option value="">Create a dashboard</option>
-                {catalog.dashboards.map((d) => (
-                  <option key={d.name} value={d.name} disabled={d.tiles.length >= 24}>
-                    {d.title}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <div className="columns">
-            <label>
-              Dashboard title
-              <input
-                value={title}
-                required
-                maxLength={100}
-                onChange={(e) => {
-                  if (!board && name === identifier(title)) setName(identifier(e.target.value))
-                  setTitle(e.target.value)
-                }}
-              />
-            </label>
-            <Identifier label="Dashboard key" value={name} change={setName} locked={!!board} />
-          </div>
-          <p>
-            Team members can see the results of each pinned query version. Parameter values stay with the
-            dashboard.
-          </p>
-          {tiles.map((item, i) => {
-            const query = catalog.queries.find((q) => ref(q) === ref(item))
-            return (
-              <div key={i} className="studio-edit-tile stack">
-                <div className="between">
-                  <h3>Report {i + 1}</h3>
-                  <div className="inline">
-                    {i > 0 && (
-                      <button
-                        type="button"
-                        className="icon"
-                        aria-label={"Move report " + (i + 1) + " up"}
-                        onClick={() => {
-                          const next = [...tiles]
-                          next.splice(i - 1, 2, item, tiles[i - 1])
-                          setTiles(next)
-                        }}
-                      >
-                        <ArrowUp />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="icon"
-                      disabled={tiles.length === 1}
-                      aria-label={"Remove report " + (i + 1)}
-                      onClick={() => setTiles(tiles.filter((_, j) => i !== j))}
-                    >
-                      <X />
-                    </button>
-                  </div>
-                </div>
-                <div className="studio-fields">
-                  <label>
-                    Saved query
-                    <select
-                      required
-                      value={ref(item)}
-                      onChange={(e) =>
-                        replace(i, tileFor(catalog.queries.find((q) => ref(q) === e.target.value)!))
-                      }
-                    >
-                      {catalog.queries.map((q) => (
-                        <option key={ref(q)} value={ref(q)}>
-                          {q.title} · {ref(q)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <ChartType value={item.chart} change={(chart) => replace(i, { ...item, chart })} />
-                </div>
-                {query && (
-                  <ParameterValues
-                    params={query.params}
-                    values={item.values}
-                    change={(values) => replace(i, { ...item, values })}
-                  />
-                )}
-              </div>
-            )
-          })}
-          <button
-            type="button"
-            className="start"
-            disabled={tiles.length >= 24}
-            onClick={() => setTiles([...tiles, tileFor(catalog.queries[0])])}
-          >
-            <Plus />
-            Add report
-          </button>
-          {error && <Alert>{error}</Alert>}
-        </div>
-        <footer>
-          <button type="button" disabled={busy} onClick={close}>
-            Cancel
-          </button>
-          <button className="primary" disabled={busy}>
-            Save dashboard
-          </button>
-        </footer>
-      </form>
-    </Modal>
   )
 }

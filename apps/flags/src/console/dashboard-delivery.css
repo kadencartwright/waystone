@@ -1,0 +1,40 @@
+.delivery {
+  text-align: left;
+  white-space: normal;
+}
+.delivery p {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+.delivery-reports {
+  display: grid;
+  gap: 10px;
+  max-height: 25svh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px;
+}
+.delivery-reports label {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.delivery-reports input {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: var(--accent);
+}
+.delivery-schedule {
+  display: grid;
+  gap: 10px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.delivery-schedule:last-child {
+  padding-bottom: 0;
+  border: 0;
+}
