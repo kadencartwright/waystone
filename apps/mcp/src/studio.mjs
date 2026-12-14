@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { chartTypes } from "../apps/flags/src/core/insights.ts"
+import { chartTypes } from "@waystone/core/insights"
 
 const name = z.string().regex(/^[a-z][a-z0-9_]{0,47}$/)
 const title = z.string().trim().min(1).max(100)

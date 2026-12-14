@@ -1,11 +1,11 @@
 # Waystone MCP
 
-The [MCP server](../scripts/mcp.mjs) runs as a local [stdio process](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) using the TypeScript SDK. It calls the same Studio APIs as the console. It can connect to a local pilot or a deployed Waystone Worker. This release has no hosted MCP endpoint or OAuth grant flow.
+The [MCP server](../apps/mcp/src/index.mjs) runs as a local [stdio process](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) using the TypeScript SDK. It calls the same Studio APIs as the console. It can connect to a local pilot or a deployed Waystone Worker. This release has no hosted MCP endpoint or OAuth grant flow.
 
 ## Connect a client
 
-1. Install the repository dependencies using Node 24. For an offline audition, start the [local Alchemy stack](../README.md#run-locally) with `npm run dev`. Open the console URL, sign in to **pilot**, and create a dedicated team member under **Governance**. A viewer can read boards. An admin can also inspect metadata, preview aggregates and submit changes. Use a separate identity for the human approver.
-2. Configure the client to run `node` with the absolute path to [scripts/mcp.mjs](../scripts/mcp.mjs) as its argument. Set the environment below through the client's private environment or secret store. Use the printed origin without a path. HTTPS is required outside loopback.
+1. Run `pnpm install` from the repository root with Node 24. For an offline audition, start the [local Alchemy stack](../README.md#run-locally) with `pnpm dev`. Open the console URL, sign in to **pilot**, and create a dedicated team member under **Governance**. A viewer can read boards. An admin can also inspect metadata, preview aggregates and submit changes. Use a separate identity for the human approver.
+2. Configure the client to run `node` with the absolute path to [apps/mcp/src/index.mjs](../apps/mcp/src/index.mjs) as its argument. Set the environment below through the client's private environment or secret store. Use the printed origin without a path. HTTPS is required outside loopback.
 3. Open [the example policy](../apps/flags/examples/mcp-policy.json). Supply its JSON contents as the value of `WAYSTONE_MCP_POLICY`. Review every allowed query and selected column before reusing this configuration with other data. A column label alone cannot establish that its values are safe.
 
 | Environment variable | Value |
@@ -21,7 +21,7 @@ In a shell with a securely supplied token and origin, the following starts the p
 ```sh
 export WAYSTONE_ENVIRONMENT=pilot
 export WAYSTONE_MCP_POLICY="$(cat apps/flags/examples/mcp-policy.json)"
-node scripts/mcp.mjs
+node apps/mcp/src/index.mjs
 ```
 
 The adapter logs the tool name, environment, elapsed time and outcome to standard error. Keep tokens out of arguments, source control and prompts. The adapter holds its team's full credential. Scope the identity and isolate the process accordingly. The policy narrows the tools available to the client. Someone with direct possession of an admin credential retains normal Studio admin powers.
@@ -73,4 +73,4 @@ Proposals and receipts live in the environment's Durable Object. The Worker reco
 
 ## Verification
 
-Run `node --test scripts/mcp*.test.mjs` from the repository root. The [integration suite](../scripts/mcp.test.mjs) starts a local Worker and real stdio clients. It exercises visibility, revocation, choices, column projection, review, rejection, concurrent changes and retries. No live provider account is needed.
+Run `pnpm --filter @waystone/mcp test` from the repository root. The [integration suite](../apps/mcp/test/stdio.test.mjs) starts a local Worker and real stdio clients. It exercises visibility, revocation, choices, column projection, review, rejection, concurrent changes and retries. No live provider account is needed.

@@ -1,8 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod"
-import { contextTools } from "./mcp-context.mjs"
-import { studioTools, policySchema } from "./mcp-studio.mjs"
+import { contextTools } from "./context.mjs"
+import { studioTools, policySchema } from "./studio.mjs"
 
 function connection() {
   const {

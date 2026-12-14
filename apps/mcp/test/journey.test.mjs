@@ -2,8 +2,8 @@ import { strict as assert } from "node:assert"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { z } from "zod"
-import { compileInsight } from "../apps/flags/src/core/insights.ts"
-import { studioTools } from "./mcp-studio.mjs"
+import { compileInsight } from "@waystone/core/insights"
+import { studioTools } from "../src/studio.mjs"
 
 test("MCP accepts journey previews and returns aggregate people without exposing IDs", async (t) => {
   const db = new DatabaseSync(":memory:")

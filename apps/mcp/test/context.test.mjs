@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { z } from "zod"
-import { contextTools } from "./mcp-context.mjs"
+import { contextTools } from "../src/context.mjs"
 
 const tools = new Map()
 contextTools((tool, description, shape, handler) => {

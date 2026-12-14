@@ -3,8 +3,8 @@ import { after, before, test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
-import { createClient } from "../apps/flags/src/sdk.ts"
-import { studioDemo, studioEvents } from "../apps/flags/examples/studio.ts"
+import { createClient } from "@waystone/server"
+import { studioDemo, studioEvents } from "../../flags/examples/studio.ts"
 
 const owner = crypto.randomUUID()
 let runtime, origin, admin, viewer
@@ -32,8 +32,8 @@ const member = (role) => request({ role, name: crypto.randomUUID() }, owner, "me
 before(async () => {
   const cwd = process.cwd()
   try {
-    process.chdir(fileURLToPath(new URL("../apps/flags/", import.meta.url)))
-    const { local } = await import("../apps/flags/scripts/local.ts")
+    process.chdir(fileURLToPath(new URL("../../flags/", import.meta.url)))
+    const { local } = await import("../../flags/scripts/local.ts")
     runtime = await local({ admin: owner, secret: crypto.randomUUID() })
     origin = (await runtime.ready).origin
   } finally {
@@ -62,7 +62,7 @@ async function connect(t, user, write = false) {
   const client = new Client({ name: "test", version: "1" })
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [fileURLToPath(new URL("./mcp.mjs", import.meta.url))],
+    args: [fileURLToPath(new URL("../src/index.mjs", import.meta.url))],
     stderr: "pipe",
     env: {
       WAYSTONE_ORIGIN: origin,
