@@ -6,7 +6,7 @@
 
 DevCycle's [variations](https://docs.devcycle.com/platform/feature-flags/variables-and-variations/variations/) bundle several [variables](https://docs.devcycle.com/platform/feature-flags/variables-and-variations/variables/) into one assignment. Flagstone calls each bundle a **variant**. Use one flag for settings that must change together. Four independent flags could otherwise offer a week in the button text and grant a month in the billing code.
 
-Load the sample in an empty local environment and open **Variables**. The [checkout-offer flag](../src/core/sample.ts) serves these combinations.
+Load the sample in an empty local environment and open **Variables**. The [checkout-offer flag](../../../packages/core/src/sample.ts) serves these combinations.
 
 | Variable | Standard checkout | Weekly trial | Monthly trial |
 | --- | --- | --- | --- |

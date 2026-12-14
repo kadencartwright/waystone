@@ -1,6 +1,6 @@
 # Migrate a report with Studio
 
-Follow the [local setup](../README.md#run-locally) and run `npm run dev`. Open the console URL, sign in to **pilot** with your local admin token and choose **Studio → Dashboards**. The [demo definitions](../apps/flags/examples/studio.ts) use synthetic events, imported rows and the same versioned queries served through the API. The pilot persists across restarts. The counts below describe the initial seed.
+Follow the [local setup](../README.md#run-locally) and run `pnpm dev`. Open the console URL, sign in to **pilot** with your local admin token and choose **Studio → Dashboards**. The [demo definitions](../apps/flags/examples/studio.ts) use synthetic events, imported rows and the same versioned queries served through the API. The pilot persists across restarts. The counts below describe the initial seed.
 
 ## Series Analytics
 
@@ -66,7 +66,7 @@ Run `recurring_listeners` with `series_id = sunrise` in **Queries** to see the t
 
 ### Visual report definitions
 
-The [compiler](../apps/flags/src/core/insights.ts) reads the environment's `events` table by default. Choose another source to chart a warehouse table or materialized model. Each row should provide `user_id` and `event` as text, `timestamp` as integer Unix milliseconds, and `properties` as a JSON object encoded as text. Published queries keep the model version they used. Refreshing the model updates the rows for that version. Only native event trends without filters or breakdowns can supply a binary outcome rule.
+The [compiler](../packages/core/src/insights.ts) reads the environment's `events` table by default. Choose another source to chart a warehouse table or materialized model. Each row should provide `user_id` and `event` as text, `timestamp` as integer Unix milliseconds, and `properties` as a JSON object encoded as text. Published queries keep the model version they used. Refreshing the model updates the rows for that version. Only native event trends without filters or breakdowns can supply a binary outcome rule.
 
 The 1–90 day window includes today through query time. Select `UTC` or `America/Chicago` with `timezone`. Setting `allHistory: true` on a funnel uses all available history. Weeks begin on Sunday. The optional API field `asOf` fixes the evaluation instant in epoch milliseconds within available history. Up to five filters apply to every event. They compare top-level JSON properties as text. For example, boolean true and the string `"true"` both match `true`. A dot inside a property name is literal.
 
@@ -84,7 +84,7 @@ In a separate staging environment, configure [bounded exports](sources.md) using
 
 ### Compare captured Series Analytics responses offline
 
-Run `npm run compare:reports -- posthog.json waystone.json` against two local files. The comparator reads aggregate JSON only. It makes no network requests and needs no credentials. Keep the files outside version control.
+Run `pnpm compare:reports posthog.json waystone.json` against two local files. The comparator reads aggregate JSON only. It makes no network requests and needs no credentials. Keep the files outside version control.
 
 Each file contains `{"asOf":1793620800000,"reports":{}}` with **all four query names** from the table above as keys inside `reports`. Set the same cutoff in Unix milliseconds in both files. For each report include the exact request parameters in `values` and the unmodified JSON response in `response`. Use the same published station on both sides and the same `series_id` for all three listener reports.
 

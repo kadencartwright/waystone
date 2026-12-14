@@ -6,14 +6,14 @@ Waystone connects product analytics, a warehouse, feature flags and experiments 
 
 ## Run locally
 
-Install Node 24.11.1 or newer in the Node 24 series, npm and `uv`. From the repository root, run
+Install Node 24.11.1 or newer in the Node 24 series, pnpm 11.20.0 and `uv`. From the repository root, run
 
 ```sh
-npm ci
-npm run dev
+pnpm install --frozen-lockfile
+pnpm dev
 ```
 
-The same `npm run dev` works in either workspace. It builds the console and starts [one Alchemy stack](apps/flags/alchemy.dev.ts) for the flags Worker, ingestion Worker, D1, Durable Objects, R2 and [local Iceberg](docs/iceberg.md#run-iceberg-locally). Alchemy starts and stops the warehouse process. On first use, `uv` can download Python 3.12 and the pinned packages. The pilot needs no cloud account or deployment credentials. Use synthetic data only.
+`pnpm dev` builds the console and starts [one Alchemy stack](apps/flags/alchemy.dev.ts) for the flags Worker, ingestion Worker, D1, Durable Objects, R2 and [local Iceberg](docs/iceberg.md#run-iceberg-locally). Alchemy starts and stops the warehouse process. On first use, `uv` can download Python 3.12 and the pinned packages. The pilot needs no cloud account or deployment credentials. Use synthetic data only.
 
 Open the **console** URL from Alchemy with the **pilot** environment selected. In a private editor, open `apps/flags/.local/secrets.env` and copy just the value of `FLAGSTONE_LOCAL_ADMIN` into the sign-in form. Keep the file out of commits, terminal logs and screenshots.
 
@@ -26,11 +26,11 @@ On a fresh pilot, the Alchemy `Seed` command [loads sample data](apps/flags/scri
 
 ### Run the disposable checks
 
-From the repository root, `npm run demo` runs the [scripted replay](scripts/demo.mjs) and exits. It creates disposable Miniflare Workers with an in-memory sink, simulates delivery failures and advances enrollment timestamps to check mature results. It compares accepted facts with D1 and an independent event replay, then verifies the dashboards and a frozen audience. It discards its fixtures on exit and leaves the persistent pilot untouched.
+From the repository root, `pnpm demo` runs the [scripted replay](scripts/demo.mjs) and exits. It creates disposable Miniflare Workers with an in-memory sink, simulates delivery failures and advances enrollment timestamps to check mature results. It compares accepted facts with D1 and an independent event replay, then verifies the dashboards and a frozen audience. It discards its fixtures on exit and leaves the persistent pilot untouched.
 
 ## Instrument a feature
 
-Build `@waystone/server` and `@waystone/browser` with `npm run build`. Install the local `apps/flags/build/sdk` package in the backend. Supply the origin of the flags Worker and an environment SDK key from the console. Verify account ownership and access in the application. Keep server credentials off the client. This example assumes the unmodified sharing pilot is published in staging.
+Run `pnpm build` from the repository root. Install `packages/server/dist` in your backend and, if needed, `packages/browser/dist` in your web app. The [SDK guide](apps/flags/docs/sdks.md) covers optional peers. Supply the origin of the flags Worker and an environment SDK key from the console. Verify account ownership and access in the application. Keep server credentials off the client. This example assumes the unmodified sharing pilot is published in staging.
 
 ```ts
 import { createClient, renderedFlags } from "@waystone/server"
@@ -67,8 +67,9 @@ Use a fresh event ID for each new action and keep it stable on retries. A view e
 
 | Component | Responsibility |
 | --- | --- |
-| [Flags and console](apps/flags/README.md) | Effect Worker, Effect UI console and D1. Owns releases, typed decisions, trusted targeting context, enrollments, outcomes, reports and approval evidence. |
-| [Shared protocol](packages/protocol/index.ts) | Both Workers validate the same product event shape and apply the same identity and property redaction rules. |
+| [Flags](apps/flags/README.md) | Effect Worker and D1. Owns releases, typed decisions, trusted targeting context, enrollments, outcomes, reports and approval evidence. |
+| [Console](apps/console/src/main.ts) | The flags Worker serves the Effect UI application and a [separate viewer](apps/console/src/shared.ts) for shared dashboards. |
+| [Shared protocol](packages/protocol/src/index.ts) | Both Workers validate the same product event shape and apply the same identity and property redaction rules. |
 | [Ingestion](apps/ingest/README.md) | Effect Worker and a SQLite Durable Object per project. Reconciles identity links, deduplicates events and delivers product events and identity history to Basin. A separate authenticated stream takes release and experiment facts. |
 | [Studio](docs/studio.md) | A Durable Object per environment manages recent SQLite data, versioned models, metric definitions and publication of larger Iceberg datasets. New SQL queries use Basin to read Iceberg. Saved queries serve dashboards and endpoints. |
 | [Warehouse readers](apps/ingest/docs/bridge.md) | Three Iceberg tables on R2. SQL resolves current and historical identities, joins events to exposures, checks for conflicting retries and reads accepted outcomes. |
@@ -77,11 +78,19 @@ Each Alchemy deployment pair represents a tenant. An environment maps to the sam
 
 Send ordinary high-volume analytics directly to the [collector](apps/ingest/docs/capture.md). Send events that drive measurement, trusted traits or audiences through `capture` or `identify` on the product SDK. The D1 outbox forwards them automatically. Sending a second copy through a public route creates a different producer record.
 
+## Workspace layout
+
+[The pnpm workspace](pnpm-workspace.yaml) groups applications under `apps/` and reusable code under `packages/`. [Turbo](turbo.json) coordinates builds, type checks and tests. Run root commands for the full project or select a package, for example `pnpm --filter @waystone/core test`.
+
+- [Flags](apps/flags) and [ingestion](apps/ingest) are the two Workers. [Console](apps/console) builds the static assets served by flags. [MCP](apps/mcp) runs as a separate local stdio process.
+- [Core](packages/core/src) shares evaluation, measurement and Studio query logic across applications and SDKs. [Protocol](packages/protocol/src) defines the data exchanged by the Workers and the [ingestion schema](packages/protocol/src/contract.ts). [Infra](packages/infra/src) contains shared Alchemy resources and state configuration.
+- `pnpm build` writes the [server](packages/server) and [browser](packages/browser) SDKs to each package’s `dist/` directory. Build the [.NET SDK](packages/dotnet) separately with `pnpm --filter @waystone/dotnet pack:nuget`.
+
 ## Guides
 
 - [Studio and app queries](docs/studio.md), [choosing a chart](docs/chart-design.md), [source setup](docs/sources.md) and [migrating and comparing reports](docs/examples.md)
 - [Dashboard parity with PostHog](docs/dashboard-parity.md) and [MCP reads and reviewed writes](docs/mcp.md) alongside [subscriptions and alerts](docs/dashboard-delivery.md)
-- [Server, Effect, OpenFeature and browser SDKs](apps/flags/docs/sdks.md) and [.NET 8 server SDK](apps/flags/dotnet/README.md)
+- [Server, Effect, OpenFeature and browser SDKs](apps/flags/docs/sdks.md) and [.NET 8 server SDK](packages/dotnet/README.md)
 - [Audiences, consented sampling, baseline estimates and release previews](apps/flags/docs/audiences.md)
 - [Decision rules and statistical assumptions](apps/flags/docs/statistics.md) and [evidence-backed rollout proposals](docs/proposals.md)
 - [Observe an existing assignment provider and compare counts offline](docs/shadow.md)
@@ -90,13 +99,13 @@ Send ordinary high-volume analytics directly to the [collector](apps/ingest/docs
 ## Verification
 
 ```sh
-npm run check                 # Type checks, builds, tests and integrated replay
-npx playwright install chromium
-npm run verify                # Adds console, browser SDK, local Alchemy and .NET tests
-npm run cost                  # Configurable workload estimate
+pnpm check                    # Type checks, builds, tests and integrated replay
+pnpm --filter @waystone/flags exec playwright install chromium
+pnpm verify                   # Adds console, browser SDK, local Alchemy and .NET tests
+pnpm cost                     # Configurable workload estimate
 ```
 
-Full verification needs Chromium and the .NET 8 SDK or a compatible SDK with .NET 8 targeting packs. Set `DOTNET_ROOT` if needed. The source workspaces retain the npm names `flagstone` and `waymark` for their individual scripts. They started from Flagstone `b770378` and Waymark `082166f`. All runtime sources, SQL, migrations and tooling live in this repository.
+Full verification needs Chromium and the .NET 8 SDK or a compatible SDK with .NET 8 targeting packs. Set `DOTNET_ROOT` if needed. The two Workers started from Flagstone `b770378` and Waymark `082166f`. All runtime sources, SQL, migrations and tooling live in this repository.
 
 ## Scope
 

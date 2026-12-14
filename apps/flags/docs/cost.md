@@ -7,9 +7,9 @@ These are monthly USD estimates from public list prices checked on December 13, 
 ## Reproduce the estimates
 
 ```sh
-npm run cost
-npm run cost -- --help
-npm run --silent cost -- --requests 100000000 --json
+pnpm --filter @waystone/flags run cost
+pnpm --filter @waystone/flags run cost --help
+pnpm --silent --filter @waystone/flags run cost --requests 100000000 --json
 ```
 
 The [calculator](../scripts/cost.ts) compares the same number of billable **remote calls**. Each can evaluate any number of flags. `--json` shows inputs, usage and each charge before rounding. [Tests](../test/cost.test.ts) cover tier boundaries, the published Workers example, storage limits and the CLI.
@@ -61,7 +61,7 @@ The baseline above isolates serving and binary experiments. The [Alchemy product
 An example with 100M remote requests includes 20M browser evaluations, 1M additional numeric events, 1% sampled history, 120 analytics views and the production schedule.
 
 ```sh
-npm run --silent cost -- --requests 100000000 --numeric-events 1000000 \
+pnpm --silent --filter @waystone/flags run cost --requests 100000000 --numeric-events 1000000 \
   --browser-requests 20000000 --browser-sessions 1000000 --browser-preflights 1000000 \
   --sample-rate 0.01 --retention-days 7 --history-reports 120 --cron-runs 43200 --json
 ```
@@ -107,5 +107,5 @@ Single-database queries serialize. At 1B remote calls over 30 days, the average 
 With [PostHog local evaluation billing](https://posthog.com/docs/billing/what-you-pay-for-per-feature-flag), each full definition download consumes 10 request units and a supported unchanged ETag refresh consumes one. In-memory decisions are free on both sides. Count actual fallback remote calls in `--requests` and pass explicit exposure and event totals for local decisions. For example, the following workload uses 990,000 PostHog units and keeps PostHog free, while Cloudflare costs $5.
 
 ```sh
-npm run cost -- --requests 0 --snapshots 1000 --unchanged 980000 --exposures 20000 --events 4000
+pnpm --filter @waystone/flags run cost --requests 0 --snapshots 1000 --unchanged 980000 --exposures 20000 --events 4000
 ```

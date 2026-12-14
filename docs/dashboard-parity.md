@@ -6,7 +6,7 @@ Start with [Studio](studio.md), the [fixture walkthrough](examples.md) or the [M
 
 ## Compose and organize
 
-Compare [PostHog dashboards](https://posthog.com/docs/product-analytics/dashboards) and [dashboard authoring over MCP](https://posthog.com/docs/product-analytics/surfaces/mcp) with the [Waystone editor](../apps/flags/src/console/studio-dashboards.ts), [layout](../apps/flags/src/console/dashboard-layout.css) and [storage model](../apps/flags/src/worker/dashboards.ts).
+Compare [PostHog dashboards](https://posthog.com/docs/product-analytics/dashboards) and [dashboard authoring over MCP](https://posthog.com/docs/product-analytics/surfaces/mcp) with the [Waystone editor](../apps/console/src/studio-dashboards.ts), [layout](../apps/console/src/dashboard-layout.css) and [storage model](../apps/flags/src/worker/dashboards.ts).
 
 | Workflow | PostHog | Waystone today | Coverage |
 | --- | --- | --- | --- |
@@ -25,7 +25,7 @@ Stable tile IDs survive a move. Every save checks the expected revision, records
 
 ## Filter and investigate
 
-Compare [dashboard and tile overrides](https://posthog.com/docs/product-analytics/dashboards), [SQL variables](https://posthog.com/docs/data-warehouse/sql/variables), [trends interactions](https://posthog.com/docs/product-analytics/trends/tips) and [annotations](https://posthog.com/docs/data/annotations) with [Studio types](../apps/flags/src/core/studio.ts), [tile execution](../apps/flags/src/worker/warehouse.ts) and [result display](../apps/flags/src/console/studio-ui.ts).
+Compare [dashboard and tile overrides](https://posthog.com/docs/product-analytics/dashboards), [SQL variables](https://posthog.com/docs/data-warehouse/sql/variables), [trends interactions](https://posthog.com/docs/product-analytics/trends/tips) and [annotations](https://posthog.com/docs/data/annotations) with [Studio types](../packages/core/src/studio.ts), [tile execution](../apps/flags/src/worker/warehouse.ts) and [result display](../apps/console/src/studio-ui.ts).
 
 | Workflow | PostHog | Waystone today | Coverage |
 | --- | --- | --- | --- |
@@ -41,7 +41,7 @@ The [Series Analytics example](series-analytics.md) binds a single approved choi
 
 ## Analyze and reuse
 
-Compare [PostHog insight types](https://posthog.com/docs/product-analytics/insights), [charts](https://posthog.com/docs/product-analytics/trends/charts), [query tools](https://posthog.com/docs/product-analytics/surfaces/mcp) and [endpoints](https://posthog.com/docs/endpoints/surfaces/web-app) with the [insight compiler](../apps/flags/src/core/insights.ts), [chart renderer](../apps/flags/src/console/studio-chart.ts), [Studio queries and metrics](studio.md) and [Iceberg registry](iceberg.md).
+Compare [PostHog insight types](https://posthog.com/docs/product-analytics/insights), [charts](https://posthog.com/docs/product-analytics/trends/charts), [query tools](https://posthog.com/docs/product-analytics/surfaces/mcp) and [endpoints](https://posthog.com/docs/endpoints/surfaces/web-app) with the [insight compiler](../packages/core/src/insights.ts), [chart renderer](../apps/console/src/studio-chart.ts), [Studio queries and metrics](studio.md) and [Iceberg registry](iceberg.md).
 
 | Workflow | PostHog | Waystone today | Coverage |
 | --- | --- | --- | --- |
@@ -76,9 +76,9 @@ Compare [access controls](https://posthog.com/docs/settings/access-control), [sh
 ## What the pilot proves
 
 - The [browser suite](../apps/flags/scripts/test-studio.ts) opens a 100-tile board and verifies that the last tile waits until scrolling. It covers responsive layouts, public sharing, revocation, charts, CSV and PNG export, bulk archive, restore and an owner-only remote report.
-- The [chart tests](../apps/flags/scripts/test-charts.ts) check funnel proportions, keyboard selection in the matrix, journey drilldown and narrow screens. The [journey SQL tests](../apps/flags/test/journey-sql.test.ts) check the underlying sequences.
+- The [chart tests](../apps/flags/scripts/test-charts.ts) check funnel proportions, keyboard selection in the matrix, journey drilldown and narrow screens. The [journey SQL tests](../packages/core/test/journey-sql.test.ts) check the underlying sequences.
 - The [Worker tests](../apps/flags/test/dashboard-store.test.ts) cover private access, redacted layout edits, choices, cohort-aware cache isolation, drilldown, archive transactions and fixed external views. [Delivery tests](../apps/flags/test/dashboard-delivery.test.ts) run against simulated destinations.
-- The [demo](../scripts/demo.mjs) and [MCP tests](../scripts/mcp.test.mjs) exercise synthetic Series Analytics data, revision checks, isolated credential scopes and independently reviewed changes.
+- The [demo](../scripts/demo.mjs) and [MCP tests](../apps/mcp/test/stdio.test.mjs) exercise synthetic Series Analytics data, revision checks, isolated credential scopes and independently reviewed changes.
 
 ## Before production migration
 

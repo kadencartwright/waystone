@@ -1,11 +1,11 @@
 # Waystone SDKs
 
-Use an environment's server SDK key only in trusted code. Run `npm ci` at the Waystone repository root, then `npm run build:server -w flagstone`. In the consuming project, install the local package and the peers needed for your chosen entry points.
+Use an environment's server SDK key only in trusted code. Run `pnpm install --frozen-lockfile` at the Waystone repository root, then `pnpm --filter @waystone/server build`. In the consuming project, install the local package and the peers needed for your chosen entry points.
 
 ```sh
-npm install /absolute/path/to/waystone/apps/flags/build/sdk
-npm install effect@^4.2.1
-npm install @openfeature/server-sdk@^1.23.0
+pnpm add /absolute/path/to/waystone/packages/server/dist
+pnpm add effect@^4.2.1
+pnpm add @openfeature/server-sdk@^1.23.0
 ```
 
 The Promise entry point needs neither peer. All network calls require HTTPS except on loopback. Flag requests default to a three-second timeout and named queries to fifteen seconds. Both reject redirects. A server credential grants access to the environment's targeting rules and measurement endpoints. Leave that credential, raw identifiers and full decisions out of browser responses. Browser sessions are described below.
@@ -203,17 +203,16 @@ The Effect service uses the same arguments with `yield* flags.browserSession(...
 
 ## .NET 8 and later
 
-Build a local NuGet package from `apps/flags` with a .NET 8 or newer SDK. The integration test packs the library, starts a temporary local Worker and D1 database and runs a C# consumer against them. Set `DOTNET_ROOT` if the executable is outside your normal path.
+Use a .NET 8 or newer SDK. Set `DOTNET_ROOT` if the executable is outside your normal path. From the repository root, build a local NuGet package with `pnpm --filter @waystone/dotnet pack:nuget`. To also start a temporary local Worker and D1 database and run a C# consumer, use the integration test. It packs the library as part of the test.
 
 ```sh
-dotnet pack dotnet/Flagstone.Server -c Release -o build/nuget
-npm run test:dotnet
+pnpm --filter @waystone/flags test:dotnet
 ```
 
 In the consuming server project, install the generated package.
 
 ```sh
-dotnet add package Waystone.Server --source /absolute/path/to/waystone/apps/flags/build/nuget
+dotnet add package Waystone.Server --source /absolute/path/to/waystone/packages/dotnet/dist
 ```
 
 ```csharp
@@ -228,7 +227,7 @@ var label = result.VariableValue("checkout-label", "Subscribe");
 var days = result.Variable("trial-days", 0);
 ```
 
-Reuse one client per environment. The .NET SDK performs remote assignment and reads typed variables directly from the returned evaluation. It does not run a local snapshot evaluator. `ExposeAsync`, `TrackAsync` and `BrowserSessionAsync` support the same workflows as TypeScript. See the [NuGet package guide](../dotnet/README.md) and [runnable integration example](../dotnet/Flagstone.Integration/Program.cs) for cancellation, group contexts and numeric metrics.
+Reuse one client per environment. The .NET SDK performs remote assignment and reads typed variables directly from the returned evaluation. It does not run a local snapshot evaluator. `ExposeAsync`, `TrackAsync` and `BrowserSessionAsync` support the same workflows as TypeScript. See the [NuGet package guide](../../../packages/dotnet/README.md) and [runnable integration example](../../../packages/dotnet/Flagstone.Integration/Program.cs) for cancellation, group contexts and numeric metrics.
 
 ## Capture an event once
 
@@ -281,7 +280,7 @@ For a local snapshot, call `const enriched = await client.context(user)` when lo
 
 On login, verify the account and bind the anonymous ID to the login session on your backend. Call `await client.identify(user, { anonymousId, set: { plan: "pro" }, uuid: loginEventId })` there. Send only a short-lived session with an exact origin and explicitly scoped keys to the browser. For browser collection, issue it with `allowEvents: true`. Browser-reported events are suitable only for metrics that permit this source.
 
-Install `apps/flags/build/browser` in your frontend. Pass the [first-party collector](../../ingest/docs/sdk.md) for the same project to share session and consent state. The scoped endpoint receives each event once, so a second `waymark.capture` is unnecessary.
+Build the SDK with `pnpm --filter @waystone/browser build` at the repository root, then install `packages/browser/dist` in your frontend. Pass the [first-party collector](../../ingest/docs/sdk.md) for the same project to share session and consent state. The scoped endpoint receives each event once, so a second `waymark.capture` is unnecessary.
 
 ```js
 import { createBrowserClient } from "@waystone/browser"

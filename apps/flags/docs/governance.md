@@ -53,4 +53,4 @@ When approval is required, `PUT config` returns HTTP 403. Use `PUT reviews` and 
 
 ## Verification
 
-Run `npx vitest run test/governance.test.ts` for D1 integration checks. After installing Chromium and building the console, `node scripts/test-governance-console.ts` exercises the workflow in a disposable local environment.
+Run `pnpm --filter @waystone/flags exec vitest run test/governance.test.ts` for D1 integration checks. After installing Chromium and building the console, `pnpm --filter @waystone/flags exec node scripts/test-governance-console.ts` exercises the workflow in a disposable local environment.

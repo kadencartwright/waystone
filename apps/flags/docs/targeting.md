@@ -1,6 +1,6 @@
 # Targeting and allocation
 
-A release contains a dictionary of reusable segments and an ordered list of flags. The same evaluator runs in the simulator, Worker and local SDK. The [sample release](../src/core/sample.ts) includes a workspace rollout, a dependent flag, a two-arm experiment and a three-variant offer with named variables.
+A release contains a dictionary of reusable segments and an ordered list of flags. The same evaluator runs in the simulator, Worker and local SDK. The [sample release](../../../packages/core/src/sample.ts) includes a workspace rollout, a dependent flag, a two-arm experiment and a three-variant offer with named variables.
 
 ## Example
 
@@ -159,11 +159,11 @@ Missing fields fail every comparison except `exists: false` (written as `"op": "
 The assignment protocol uses SHA-256 over the UTF-8 bytes of JavaScript's compact `JSON.stringify` of a tuple of strings.
 
 - Rollout and variant draws use `["flagstone/v1", domain, flag.key, salt, experimentId, groupName, unitId]`, with domain `rollout` or `variant`.
-- Explicit `bucketBy` ID paths use the same tuple as equivalent subject or group defaults. For any other custom property path, replace `groupName` with `"property:" + path` and `unitId` with `JSON.stringify(value)`. The numeric value `7` and string `"7"` therefore have distinct inputs. The [property and schedule tests](../test/targeting.test.ts) include fixed bucket examples.
+- Explicit `bucketBy` ID paths use the same tuple as equivalent subject or group defaults. For any other custom property path, replace `groupName` with `"property:" + path` and `unitId` with `JSON.stringify(value)`. The numeric value `7` and string `"7"` therefore have distinct inputs. The [property and schedule tests](../../../packages/core/test/targeting.test.ts) include fixed bucket examples.
 - Layer draws use `["flagstone/v1", "layer", layer.key, groupName, unitId]`. Flags sharing a layer must use the same kind of unit and disjoint ranges. Gaps keep traffic out of the assigned experiments. Reserve those ranges until the associated studies end.
 - Missing salt, experiment ID or group name becomes an empty string. Changing any tuple element can reshuffle users. Changing the order or weights of variants can move their boundaries even with the same draw.
 
-Read big-endian unsigned 32-bit words from the digest in order. Divide the first word below 4,294,960,000 by 429,496 and round down. This gives 10,000 equally sized buckets. If every word is rejected, hash the raw digest and repeat. A unit passes a rollout when its bucket is strictly below the rollout count. Weighted allocation selects the first cumulative weight strictly above its independent draw. The [engine tests](../test/engine.test.ts) include cross-runtime test vectors and a rejected first word.
+Read big-endian unsigned 32-bit words from the digest in order. Divide the first word below 4,294,960,000 by 429,496 and round down. This gives 10,000 equally sized buckets. If every word is rejected, hash the raw digest and repeat. A unit passes a rollout when its bucket is strictly below the rollout count. Weighted allocation selects the first cumulative weight strictly above its independent draw. The [engine tests](../../../packages/core/test/engine.test.ts) include cross-runtime test vectors and a rejected first word.
 
 ## Validation and diagnostics
 

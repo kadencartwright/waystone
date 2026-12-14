@@ -2,7 +2,7 @@
 
 ## Scoped browser SDK
 
-Run `npm run build:server`. Install the package from `build/browser` in your web app. Add `@openfeature/web-sdk` only if using the OpenFeature entry point.
+Run `pnpm --filter @waystone/browser build` at the repository root. Install the package from `packages/browser/dist` in your web app. Add `@openfeature/web-sdk` only if using the OpenFeature entry point.
 
 1. Enable **Browser access** in each relevant flag's Settings. It starts off. Only allow values that can be publicly inspected by a visitor. Every variable in an allowed variant is visible.
 2. In your application backend, create an authenticated same-origin endpoint that uses the [server SDK](sdks.md#browser-sessions). Use your application's signed-in subject and allowlist. Ignore visitor-supplied IDs, attributes, keys and origins. Return the session over HTTPS with `Cache-Control: private, no-store`.

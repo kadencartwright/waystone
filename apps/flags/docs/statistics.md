@@ -87,7 +87,7 @@ For each challenger, `probabilityBetter` estimates the chance that its true conv
 
 For the decision, each arm and decision metric receives an equal-tailed interval with tail mass `0.05 / (2 × arms × decision metrics)`. Subtract opposite endpoints to bound the treatment difference. This conservative rule reserves uncertainty for all primary and guardrail rates. Use the same signed target, minimum sample size and allocation checks as in sequential mode. A new posterior is computed on each look. Never interpret a series of Bayesian looks as a 5% false-positive guarantee.
 
-The [implementation](../src/core/posterior.ts) integrates the beta density in standardized coordinates using Gauss–Legendre quadrature. It checks the integrated mass against a second log-factorial calculation. The numerical approximation uses a fixed 40-standard-deviation cutoff in each direction and requires no random seed. [Tests](../test/bayesian.test.ts) compare closed-form probabilities and endpoints through billion-unit samples. No equivalence to an external provider's prior, stopping rule or statistical output has been established.
+The [implementation](../../../packages/core/src/posterior.ts) integrates the beta density in standardized coordinates using Gauss–Legendre quadrature. It checks the integrated mass against a second log-factorial calculation. The numerical approximation uses a fixed 40-standard-deviation cutoff in each direction and requires no random seed. [Tests](../../../packages/core/test/bayesian.test.ts) compare closed-form probabilities and endpoints through billion-unit samples. No equivalence to an external provider's prior, stopping rule or statistical output has been established.
 
 ## Sequential repeated looks and simultaneous coverage
 
@@ -101,7 +101,7 @@ E(p) = Beta(x + 1, n - x + 1) / (p^x (1-p)^(n-x))
 
 Under independent Bernoulli outcomes with a fixed success probability, this is a nonnegative test martingale for interior `p` and a supermartingale at the endpoints. Ville's inequality bounds the probability of ever reaching `1 / error` by `error`. Flagstone inverts this test to obtain an interval at each look and allocates `error = 0.05 / (arms × metrics)` to each cell. The union bound gives at least 95% simultaneous coverage across these rates, the derived differences and all looks within this experiment. Metrics can be correlated. The cost is wider intervals, especially with many safety metrics. This follows the multinomial construction in [Lindon and Malek, §2](https://papers.neurips.cc/paper_files/paper/2022/file/12f3bd5d2b7d93eadc1bf508a0872dc2-Paper-Conference.pdf), specialized to two categories.
 
-The [implementation](../src/core/stats.ts) uses bisection in log space. It separates the log likelihood at the observed rate from small log-factorial remainders using [Stirling's expansion](https://dlmf.nist.gov/5.11). This avoids direct factorial overflow. The [tests](../test/stats.test.ts) check exact small-count results and propagate probability mass across repeated looks.
+The [implementation](../../../packages/core/src/stats.ts) uses bisection in log space. It separates the log likelihood at the observed rate from small log-factorial remainders using [Stirling's expansion](https://dlmf.nist.gov/5.11). This avoids direct factorial overflow. The [tests](../../../packages/core/test/stats.test.ts) check exact small-count results and propagate probability mass across repeated looks.
 
 ### Bounded numeric outcomes
 
@@ -112,7 +112,7 @@ E(p) = exp(2 × S² / (n + 1)) / sqrt(n + 1)
 r(n) = sqrt((n + 1) × log((n + 1) / error²)) / (2n)
 ```
 
-Multiply the radius by `max - min`, center it at the observed arm mean and intersect with the original bounds. The mixture is over betting parameters. Individual outcomes may be skewed, discrete or continuous. The same family-wide error budget covers every binary and numeric cell at every look. The [numeric tests](../test/numeric.test.ts) verify boundary inversion, repeated looks, mixed guardrails and rescaling. [Worker tests](../test/numeric-worker.test.ts) check deduplication, clipping, missing events and attribution.
+Multiply the radius by `max - min`, center it at the observed arm mean and intersect with the original bounds. The mixture is over betting parameters. Individual outcomes may be skewed, discrete or continuous. The same family-wide error budget covers every binary and numeric cell at every look. The [numeric tests](../../../packages/core/test/numeric.test.ts) verify boundary inversion, repeated looks, mixed guardrails and rescaling. [Worker tests](../test/numeric-worker.test.ts) check deduplication, clipping, missing events and attribution.
 
 ### Sample ratio mismatch
 
@@ -129,7 +129,7 @@ E = (k-1)! × product(n_i!) / ((sum(n_i)+k-1)! × product(w_i^n_i))
 Use the exported `plan` helper with assumed control and treatment rates for binary outcomes and bounded per-unit means for numeric outcomes. It assumes the same scenario for each challenger.
 
 ```ts
-import { plan } from "../src/core/stats.ts"
+import { plan } from "@waystone/core/stats"
 
 const estimate = plan(experiment, variants, {
   revenue: { control: 20, treatment: 28 },

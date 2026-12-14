@@ -16,7 +16,7 @@ Use [resolved_events.sql](sql/resolved_events.sql) in the downstream reader. For
 
 ## Run locally
 
-Install Node 24.11.1 or later in the Node 24 series, npm and `uv`. Run `npm ci` from the repository root. Then run `npm run dev` from the root or either workspace. The [local stack](../flags/alchemy.dev.ts) builds the console and starts the product and ingestion Workers together. Alchemy manages the [local Iceberg service](../../docs/iceberg.md#run-iceberg-locally), including automatic Python 3.12 and package setup through `uv`. No Cloudflare account is needed.
+Install Node 24.11.1 or later in the Node 24 series, pnpm 11.20.0 and `uv`. From the repository root, run `pnpm install --frozen-lockfile` and then `pnpm dev`. The [local stack](../flags/alchemy.dev.ts) builds the console and starts the product and ingestion Workers together. Alchemy manages the [local Iceberg service](../../docs/iceberg.md#run-iceberg-locally), including automatic Python 3.12 and package setup through `uv`. No Cloudflare account is needed.
 
 Open the Alchemy **console** URL for **pilot**. Copy the value of `FLAGSTONE_LOCAL_ADMIN` from `apps/flags/.local/secrets.env` in a private editor. Keep this ignored file out of logs and commits. A fresh pilot gets synthetic events through the SDK and the authenticated Worker bridge. In **Studio → Queries**, run **Event counts · Iceberg** to see committed events. To send more, use the [product SDK](../../README.md#instrument-a-feature) with the local console origin and the **pilot** SDK key. Keep the admin credential separate. The collector requires signed identity operations.
 
@@ -24,13 +24,13 @@ The journal persists under `apps/flags/.alchemy`. The local stream bindings comm
 
 ## Disposable checks
 
-Run the following in `apps/ingest` for collector-only checks.
+Run the following from the repository root for collector-only checks.
 
 ```sh
-npm run check
-npm run demo
-npm run bench -- 12000 1 16
-npm run cost
+pnpm --filter @waystone/ingest check
+pnpm --filter @waystone/ingest demo
+pnpm --filter @waystone/ingest bench 12000 1 16
+pnpm --filter @waystone/ingest cost
 ```
 
 The workspace demo submits four events, repeats the request and prints the profile and both streams. Expect four accepted events, four duplicates and two devices resolving to the same account. It uses local workerd and SQLite with simulated Basin bindings. The [root demo](../../README.md#run-the-disposable-checks) checks both Workers together. Both demos discard their fixtures on exit.
@@ -49,6 +49,6 @@ Prefer opaque, stable account IDs and a UUID per event. Use `$identify` to conne
 
 Follow the [deployment guide](docs/deploy.md) for credentials, Alchemy setup and a synthetic test against the Iceberg tables. Run that test before forwarding production traffic. The stack provisions billable resources. Nothing in the offline commands changes a PostHog project or imports its history.
 
-The standalone ingestion [cost model](docs/cost.md) targets at least a tenfold reduction against paid event capture and identification. At an illustrative 60 million events and $4,000 baseline, it estimates about $257 per month with two events per request and a year of accumulated storage. Supply your own traffic, byte, profile and spend assumptions with `npm run cost -- events=60000000 baselineUsd=4000`. Measure a shadow deployment before treating the estimate as a budget.
+The standalone ingestion [cost model](docs/cost.md) targets at least a tenfold reduction against paid event capture and identification. At an illustrative 60 million events and $4,000 baseline, it estimates about $257 per month with two events per request and a year of accumulated storage. Supply your own traffic, byte, profile and spend assumptions with `pnpm --filter @waystone/ingest cost events=60000000 baselineUsd=4000`. Measure a shadow deployment before treating the estimate as a budget.
 
 The ingestion model covers the event and identity paths. Include the separate facts stream, analytical scans, extra D1 writes and shared account allowances in a full Waystone budget.

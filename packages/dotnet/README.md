@@ -29,9 +29,9 @@ The SDK uses remote evaluation to keep all targeting and assignment logic in the
 
 The optional `CancellationToken` propagates to HTTP calls. Non-success responses throw `HttpRequestException` with the HTTP status. Timeout and caller cancellation throw `OperationCanceledException`. HTTPS is required except on loopback. Redirects are disabled. Credentials, context, traces, decisions and raw randomization units belong on the server. To authorize the separate browser SDK, call `BrowserSessionAsync` with a trusted context, exact allowed origin and allowed flag keys. Return only the restricted token and its Unix millisecond expiry to the browser.
 
-To build locally, run `dotnet pack dotnet/Flagstone.Server -c Release -o build/nuget` from `apps/flags`. Install in your backend with `dotnet add package Waystone.Server --source /absolute/path/to/waystone/apps/flags/build/nuget`.
+From the repository root, run `pnpm --filter @waystone/dotnet pack:nuget` to build locally. The equivalent .NET CLI command is `dotnet pack packages/dotnet/Flagstone.Server -c Release -o packages/dotnet/dist`. Install in your backend with `dotnet add package Waystone.Server --source /absolute/path/to/waystone/packages/dotnet/dist`.
 
-Use `await flags.EvaluateEssentialAsync(context, keys)` for reads without sampled evaluation history. Apply a verified withdrawal with `await flags.SetConsentAsync(context.Id, false)` to suppress measurement for this distinct ID across integrated sessions. The method returns the resulting consent state. See [consent and erasure](../../../docs/privacy.md).
+Use `await flags.EvaluateEssentialAsync(context, keys)` for reads without sampled evaluation history. Apply a verified withdrawal with `await flags.SetConsentAsync(context.Id, false)` to suppress measurement for this distinct ID across integrated sessions. The method returns the resulting consent state. See [consent and erasure](../../docs/privacy.md).
 
 ## Product event collection
 

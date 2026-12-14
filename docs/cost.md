@@ -1,11 +1,11 @@
 # Combined monthly infrastructure estimate
 
-Run from the repository root with Node 24. The inputs are traffic and storage assumptions for 30 days. Use `npm run cost -- --help` to list the overrides. Run `node --test scripts/cost.test.mjs` to check the arithmetic.
+Run from the repository root with Node 24. The inputs are traffic and storage assumptions for 30 days. Use `pnpm run cost --help` to list the overrides. Run `node --test scripts/cost.test.mjs` to check the arithmetic.
 
 ```sh
-npm run cost
-npm run cost -- events=60000000 integrated=60000000 requests=100000000 scansGB=1000
-npm run cost -- integrated=3000000 retained=20000000 queueMinutes=240 audienceGB=1
+pnpm cost
+pnpm run cost events=60000000 integrated=60000000 requests=100000000 scansGB=1000
+pnpm run cost integrated=3000000 retained=20000000 queueMinutes=240 audienceGB=1
 ```
 
 The default scenario sends 3M of 60M events through the flags Worker. The remaining 57M go straight to ingestion. It assumes 100M remote flag requests, 1M new enrollments, 200k binary outcomes, 100 releases, 1,000 GB of compressed SQL scans and a year of accumulated lake storage. The modeled monthly cost is **$301.87** against $4,000 of analytics spend plus $1,960 of flag spend. Sending all 60M events through the flags Worker raises the estimate to **$1,084.55**, mostly from D1 writes. Use direct ingestion for events that do not need trusted attribution, audience updates or sampled previews.

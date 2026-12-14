@@ -1,6 +1,6 @@
 # Waystone Studio
 
-Start the [local Alchemy stack](../README.md#run-locally) with `npm run dev`, open the console URL and sign in to **pilot** using the saved local admin token. Choose **Studio → Dashboards**. The [report walkthrough](examples.md) covers the four listener queries, a recap funnel and retention, and an offline comparison with PostHog responses.
+Start the [local Alchemy stack](../README.md#run-locally) with `pnpm dev`, open the console URL and sign in to **pilot** using the saved local admin token. Choose **Studio → Dashboards**. The [report walkthrough](examples.md) covers the four listener queries, a recap funnel and retention, and an offline comparison with PostHog responses.
 
 ## From a question to a release
 
@@ -52,7 +52,7 @@ A board can have 100 tiles within the Studio request limit. Large boards defer o
 
 Open **Studio → Metrics**. Define the people who performed an event during a rolling window and optionally filter by event source and typed property values. For SQL membership, return a `user_id` column. The default is interactive Iceberg SQL. You can also choose a registered [Iceberg membership query](iceberg.md) or local SQLite. Both generated queries use the selected source. Publishing atomically creates two immutable query revisions. **Count** opens the number of distinct people and **Members** opens the deduplicated IDs. Each has a dashboard tile and an independently scoped endpoint. Members can feed a frozen audience.
 
-The [server SDK](../apps/flags/src/core/metrics.ts) exposes `metricQueries({key, revision})` and `metricBinding(metric)`. In Studio choose a mapped binary draft experiment and **Pin as primary**. For an event metric the draft records the exact event rule and metric revision. Release validation rechecks the source, filters and window. A report looks back from query time. The experiment measures forward from exposure or activation. SQL membership defines eligibility and exploratory reports. Only verified capture events drive prospective experiment credit. See [Alchemy declarations](../apps/flags/docs/alchemy.md#versioned-studio-metrics).
+The [server SDK](../packages/core/src/metrics.ts) exposes `metricQueries({key, revision})` and `metricBinding(metric)`. In Studio choose a mapped binary draft experiment and **Pin as primary**. For an event metric the draft records the exact event rule and metric revision. Release validation rechecks the source, filters and window. A report looks back from query time. The experiment measures forward from exposure or activation. SQL membership defines eligibility and exploratory reports. Only verified capture events drive prospective experiment credit. See [Alchemy declarations](../apps/flags/docs/alchemy.md#versioned-studio-metrics).
 
 ## Data and freshness
 
@@ -72,7 +72,7 @@ Authenticate with a bearer credential over HTTPS. The environment path selects a
 | Request | Purpose |
 | --- | --- |
 | `GET /v1/pilot/studio` | List the caller's catalog and current dashboards. |
-| `POST /v1/pilot/studio` | Submit a [Studio action](../apps/flags/src/core/studio.ts). Use `expected: 0` for the first model, query or dashboard revision. Send the current revision for an edit. A conflicting edit returns HTTP 409. |
+| `POST /v1/pilot/studio` | Submit a [Studio action](../packages/core/src/studio.ts). Use `expected: 0` for the first model, query or dashboard revision. Send the current revision for an edit. A conflicting edit returns HTTP 409. |
 | `POST /v1/pilot/queries/{name}` | Run one saved revision using a server-side query key and a JSON body containing `version` and `values`. |
 
 For example, send this request body to the Studio route to inspect the first listener card in the local source demo.

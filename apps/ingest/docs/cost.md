@@ -1,11 +1,11 @@
 # Infrastructure budget
 
-Run `npm run cost` for the rounded example below. Each input in the output is an override. Supply the total for **events plus identified-event processing** over the same period, excluding replay, flags and other products. The comparator is an input because accounts have different tiers, credits and billing reset dates. PostHog describes its [event pricing](https://posthog.com/docs/billing/what-you-pay-for-per-event) and [free allowance](https://posthog.com/product-analytics/pricing). The 10× target only applies to a paid workload. A free PostHog project cannot save money on a paid Workers plan.
+Run `pnpm --filter @waystone/ingest cost` for the rounded example below. Each input in the output is an override. Supply the total for **events plus identified-event processing** over the same period, excluding replay, flags and other products. The comparator is an input because accounts have different tiers, credits and billing reset dates. PostHog describes its [event pricing](https://posthog.com/docs/billing/what-you-pay-for-per-event) and [free allowance](https://posthog.com/product-analytics/pricing). The 10× target only applies to a paid workload. A free PostHog project cannot save money on a paid Workers plan.
 
 ```sh
-npm run cost -- events=60000000 baselineUsd=4000
-npm run cost -- eventsPerRequest=1
-npm run cost -- eventsPerRequest=1 bytesPerEvent=16000 monthsStored=36 identityWrites=1
+pnpm --filter @waystone/ingest cost events=60000000 baselineUsd=4000
+pnpm --filter @waystone/ingest cost eventsPerRequest=1
+pnpm --filter @waystone/ingest cost eventsPerRequest=1 bytesPerEvent=16000 monthsStored=36 identityWrites=1
 ```
 
 The first two examples estimate $257.31 and $333.81 per 30 days. Both fit within a $400 budget. The third deliberately exceeds the budget. The calculator reports a full line-item breakdown and a boolean `meetsTarget`. These are projections for ingestion, identity processing and storage. They exclude engineering, on-call, migration, taxes, downstream compute, other PostHog products and extraordinary retry or abuse traffic.

@@ -28,4 +28,4 @@ Use the same management credential as the console. All paths below follow `/v1/{
 2. `POST recommend/{experimentId}` with `{"version":1,"variant":"compact"}` recomputes the report and queues the proposal. Supply the displayed version to detect intervening changes. You may omit the variant when there is exactly one choice. The server derives the release content and evidence. HTTP 201 includes the review ID, version, pending state, action and variant.
 3. `GET reviews/{id}` includes `evidence` and, once approved, `approvalEvidence`. Use [the normal review API](../apps/flags/docs/governance.md) to decide the request.
 
-Run `npm test -w flagstone -- test/proposals.test.ts` for the local Worker and D1 checks.
+Run `pnpm --filter @waystone/flags test test/proposals.test.ts` for the local Worker and D1 checks.

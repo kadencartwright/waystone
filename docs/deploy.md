@@ -7,9 +7,9 @@ Local verification needs no cloud access. The steps below provision billable ser
 Start at the repository root. The example uses one environment called `staging` and the same Alchemy stage on both stacks. A deployment pair belongs to one tenant. An additional environment needs its own ingestion project and bridge secret. Use separate deployment pairs for independent storage and administrative boundaries.
 
 ```sh
-npm ci
-npm run check
-npm run configure -- init staging
+pnpm install --frozen-lockfile
+pnpm check
+pnpm run configure init staging
 ```
 
 The initializer creates `apps/ingest/.env` and `apps/flags/.env` with restricted permissions. It generates independent credentials, connects the project IDs, enables signed identity and refuses to overwrite either file. It does not contact Cloudflare. Back up the values in a secret manager. For existing deployments retain the original secrets, state and stage. Configure these variables directly if deploying through CI.
@@ -33,17 +33,17 @@ The initializer creates `apps/ingest/.env` and `apps/flags/.env` with restricted
 2. Inspect and deploy the ingestion plan. Even planning can bootstrap cloud-hosted Alchemy state.
 
 ```sh
-npm run plan -w waymark -- --stage staging
-npm run deploy -w waymark -- --stage staging
+pnpm --filter @waystone/ingest run plan --stage staging
+pnpm --filter @waystone/ingest run deploy --stage staging
 ```
 
 3. Replace `https://replace-with-ingest-origin.invalid` in the flags file with the returned HTTPS origin, without path or trailing slash. Confirm that the two Workers can exchange authenticated HTTPS requests in the target Cloudflare account. Use a routable custom domain when necessary.
 4. Check both local files and inspect the flags plan. The checker verifies the registry shape, key separation, shared bridge, project identity requirement and stage. It neither evaluates credentials with Cloudflare nor tests connectivity.
 
 ```sh
-npm run configure -- check
-npm run plan -w flagstone -- --stage staging
-npm run deploy -w flagstone -- --stage staging
+pnpm run configure check
+pnpm --filter @waystone/flags run plan --stage staging
+pnpm --filter @waystone/flags run deploy --stage staging
 ```
 
 5. Sign in to the flags Worker with the owner credential and environment `staging`. Create individual team credentials and [require approvals](../apps/flags/docs/governance.md). The server SDK key is available from **SDK key**. Use short-lived, origin-bound browser sessions.

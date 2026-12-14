@@ -4,10 +4,10 @@ Use a Workers Paid account with R2 enabled, a workers.dev subdomain, and room fo
 
 ## Configure the deployment
 
-1. Run `npm ci` at the Waystone root and `npm run check` in `apps/ingest`. The infrastructure test builds the Alchemy resource graph offline. It checks binding targets, schema, SQL and deployment order.
-2. Set up Alchemy with `npx alchemy profile edit --add Cloudflare`. Choose the target account and allow management of Workers, Durable Objects, Secrets Store, R2, Basin Catalog and Pipelines. In CI use `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`.
+1. Run `pnpm install --frozen-lockfile` and `pnpm --filter @waystone/ingest check` at the Waystone root. The infrastructure test builds the [Alchemy resource graph](../../../packages/infra/src/ingestion.ts) offline. It checks binding targets, schema, SQL and deployment order.
+2. Set up Alchemy with `pnpm --filter @waystone/ingest exec alchemy profile edit --add Cloudflare`. Choose the target account and allow management of Workers, Durable Objects, Secrets Store, R2, Basin Catalog and Pipelines. In CI use `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`.
 3. Create a separate [R2 account API token](https://developers.cloudflare.com/basin-pipelines/getting-started/) with **Admin Read & Write** for the catalog and sinks. Use its token value. Keep it out of clients and the ingestion Worker.
-4. Copy `.env.example` to `.env` and restrict access to the file, or inject the variables directly through your deployment environment.
+4. Copy `apps/ingest/.env.example` to `apps/ingest/.env` and restrict access to the file, or inject the variables directly through your deployment environment.
 
 | Variable              | Value                                                                                                                                                                                                           |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -21,14 +21,14 @@ For integrated environments set `bridgeKey` to the same project-specific secret 
 
 ## Provision the stack
 
-Run from `apps/ingest` in an interactive shell.
+Run from the repository root in an interactive shell.
 
 ```sh
-npm run plan
-npm run deploy
+pnpm --filter @waystone/ingest run plan
+pnpm --filter @waystone/ingest run deploy
 ```
 
-Both commands contact Cloudflare. Even a first plan can bootstrap the dedicated `waystone-ingest-alchemy-state` Worker, Durable Object and Secrets Store entries. For CI, provision the store first with `npx alchemy state bootstrap`. Restrict access to state, logs and deployment credentials. The state store encrypts records at rest with a key held in Cloudflare Secrets Store. Keep the deployment state Worker and its secrets intact.
+Both commands contact Cloudflare. Even a first plan can bootstrap the dedicated `waystone-ingest-alchemy-state` Worker, Durable Object and Secrets Store entries. For CI, provision the store first with `pnpm --filter @waystone/ingest exec alchemy state bootstrap`. Restrict access to state, logs and deployment credentials. The state store encrypts records at rest with a key held in Cloudflare Secrets Store. Keep the deployment state Worker and its secrets intact.
 
 Record the Worker URL, bucket, catalog URI, warehouse and pipeline names printed on deploy. The Worker serves `/waymark.js` and receives event traffic. Its Basin streams disable public HTTP ingestion. The three [catalog sinks](https://developers.cloudflare.com/basin-pipelines/sinks/available-sinks/r2-data-catalog/) create their own tables using Zstandard-compressed Parquet. Leave the table names unused in the target catalog before deployment.
 

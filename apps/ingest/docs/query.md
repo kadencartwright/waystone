@@ -20,8 +20,8 @@ Use the [bridge reader guide](bridge.md) for exposure timelines, outcome counts 
 Use the warehouse from the Alchemy outputs with a [read-only query token](https://developers.cloudflare.com/basin-sql/query-data/) in `WRANGLER_BASIN_SQL_AUTH_TOKEN`. For a small test warehouse run these from `apps/ingest`.
 
 ```sh
-npx wrangler basin sql query "$WAREHOUSE" "$(cat sql/resolved_events.sql)"
-npx wrangler basin sql query "$WAREHOUSE" "$(cat sql/reconcile.sql)"
+pnpm dlx wrangler basin sql query "$WAREHOUSE" "$(cat sql/resolved_events.sql)"
+pnpm dlx wrangler basin sql query "$WAREHOUSE" "$(cat sql/reconcile.sql)"
 ```
 
 These examples read **all projects**. Every partition and join includes `project_id` to prevent cross-project merges. That protects attribution only. Restrict warehouse credentials separately and apply the reader's project filter to all base tables before exposing results.
