@@ -75,7 +75,7 @@ A new table can be missing at first. Right after one trial deployment Basin SQL 
 
 ### Unknown until the first live deployment
 
-Local checks cannot answer these.
+Local checks cannot answer these. The [trial](../../trial/README.md) deploys a disposable copy and measures each one.
 
 - Whether Basin SQL accepts every query. All of them run on a local DataFusion engine, which Basin builds on.
 - How long a user's object takes to answer when warm, just woken, and idle for a day or more. Flag evaluation waits for it. Cloudflare publishes no figure.

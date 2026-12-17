@@ -229,6 +229,52 @@ importers:
         specifier: workspace:*
         version: link:../../packages/server
 
+  apps/trial:
+    dependencies:
+      '@waystone/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@waystone/infra':
+        specifier: workspace:*
+        version: link:../../packages/infra
+      '@waystone/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      effect:
+        specifier: 4.2.1
+        version: 4.2.1
+    devDependencies:
+      '@alchemy.run/cloudflare':
+        specifier: 2.0.0-beta.88
+        version: 2.0.0-beta.88(@cloudflare/workers-types@5.20261210.1)(@effect/platform-bun@4.2.1(effect@4.2.1))(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(@types/node@24.19.5)(alchemy@2.0.0-beta.88(patch_hash=ca44eeedd9d1105ed1ceaf5fe6856b02e26a733fcd8debffd7b9b73270a1f19b)(@effect/platform-bun@4.2.1(effect@4.2.1))(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(effect@4.2.1)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))(ws@8.23.2))(effect@4.2.1)(typescript@5.9.3)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))
+      '@cloudflare/workers-types':
+        specifier: 5.20261210.1
+        version: 5.20261210.1
+      '@effect/platform-node':
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(redis@6.4.0)
+      '@types/node':
+        specifier: 24.19.5
+        version: 24.19.5
+      '@waystone/console':
+        specifier: workspace:*
+        version: link:../console
+      '@waystone/flags':
+        specifier: workspace:*
+        version: link:../flags
+      '@waystone/ingest':
+        specifier: workspace:*
+        version: link:../ingest
+      alchemy:
+        specifier: 2.0.0-beta.88
+        version: 2.0.0-beta.88(patch_hash=ca44eeedd9d1105ed1ceaf5fe6856b02e26a733fcd8debffd7b9b73270a1f19b)(@effect/platform-bun@4.2.1(effect@4.2.1))(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(effect@4.2.1)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))(ws@8.23.2)
+      tsx:
+        specifier: 4.23.16
+        version: 4.23.16
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
   packages/browser:
     dependencies:
       '@waystone/core':

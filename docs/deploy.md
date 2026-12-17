@@ -77,4 +77,4 @@ Use the incident ID returned in `X-Waystone-Incident` on a flags API 5xx to find
 
 ## Production boundaries
 
-Measure traffic distribution, payload size, queue recovery, D1 storage, CPU and scan volume in your own deployment. The [cost calculator](cost.md) is a model. Local verification exercises workerd, SQLite, both Worker handlers, the console and simulated stream acknowledgements. It cannot validate live Iceberg commits, account limits, edge networking or production cost.
+Measure traffic distribution, payload size, queue recovery, D1 storage, CPU and scan volume in your own deployment. The [cost calculator](cost.md) is a model. Local verification exercises workerd, SQLite, both Worker handlers, the console and simulated stream acknowledgements. It cannot validate live Iceberg commits, account limits, edge networking or production cost. The [trial](../apps/trial/README.md) deploys a disposable copy that measures those.

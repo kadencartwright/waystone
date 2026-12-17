@@ -1,0 +1,33 @@
+{
+  "name": "@waystone/trial",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.11.1 <25"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "trial": "tsx harness/cli.ts",
+    "local": "ALCHEMY_TELEMETRY_DISABLED=1 ALCHEMY_DISABLE_VERSION_CHECK=1 alchemy dev --stage local --env-file .local/trial.env --no-input"
+  },
+  "dependencies": {
+    "@waystone/core": "workspace:*",
+    "@waystone/infra": "workspace:*",
+    "@waystone/protocol": "workspace:*",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "@cloudflare/workers-types": "5.20261210.1",
+    "@effect/platform-node": "4.2.1",
+    "@types/node": "24.19.5",
+    "@waystone/console": "workspace:*",
+    "@waystone/flags": "workspace:*",
+    "@waystone/ingest": "workspace:*",
+    "alchemy": "2.0.0-beta.88",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3"
+  }
+}

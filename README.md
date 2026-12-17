@@ -88,7 +88,7 @@ Send ordinary high-volume analytics directly to the [collector](apps/ingest/docs
 
 [The pnpm workspace](pnpm-workspace.yaml) groups applications under `apps/` and reusable code under `packages/`. [Turbo](turbo.json) coordinates builds, type checks and tests. Run root commands for the full project or select a package, for example `pnpm --filter @waystone/core test`.
 
-- [Flags](apps/flags) and [ingestion](apps/ingest) are the two Workers. [Console](apps/console) builds the static assets served by flags. [MCP](apps/mcp) runs as a separate local stdio process.
+- [Flags](apps/flags) and [ingestion](apps/ingest) are the two Workers. [Console](apps/console) builds the static assets served by flags. [MCP](apps/mcp) runs as a separate local stdio process. [Trial](apps/trial) deploys a disposable copy to Cloudflare and tries to break it.
 - [Core](packages/core/src) shares evaluation, measurement and Studio query logic across applications and SDKs. [Protocol](packages/protocol/src) defines the data exchanged by the Workers and the [ingestion schema](packages/protocol/src/contract.ts). [Infra](packages/infra/src) contains shared Alchemy resources and state configuration.
 - `pnpm build` writes the [server](packages/server) and [browser](packages/browser) SDKs to each package’s `dist/` directory. Build the [.NET SDK](packages/dotnet) separately with `pnpm --filter @waystone/dotnet pack:nuget`.
 
