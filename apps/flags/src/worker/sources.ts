@@ -1,6 +1,7 @@
 import * as Data from "effect/Data"
 import * as Effect from "effect/Effect"
 import { BasinSql } from "./basinSql.js"
+import { factColumns } from "./icebergRelations.js"
 import { readWarehouseText, type WarehouseReadError } from "./warehouseRead.js"
 import type { Columns, Row } from "@waystone/core/studio"
 import { byteLength, identifier, object, snapshot, StudioError } from "@waystone/core/studioSql"
@@ -41,7 +42,7 @@ const lakeColumns = {
     user_id: "TEXT",
     kind: "TEXT",
     properties: "TEXT",
-    ingest_version: "INTEGER",
+    version: "INTEGER",
   },
   "lake-facts": {
     fact_id: "TEXT",
@@ -179,16 +180,23 @@ function query(lake: Lake, env: string) {
     .join(", ")
   const limit = `LIMIT ${maxRows + 1}`
   if (lake.kind === "iceberg") return `SELECT ${fields} FROM ${lake.table} WHERE ${scope} ${limit}`
-  const identities = `ranked_ids AS (
-      SELECT distinct_id, person_id, kind, properties_json, ingest_version,
-        ROW_NUMBER() OVER (PARTITION BY distinct_id ORDER BY ingest_version DESC) AS link_rank
-      FROM waymark.identities WHERE ${scope}
+  const identities = `decisions AS (
+      SELECT distinct_id, reason, denied, at_ms,
+        LEAD(at_ms) OVER (PARTITION BY distinct_id, reason ORDER BY revision) AS until_ms
+      FROM waymark.denials WHERE ${scope}
+    ), erased AS (
+      SELECT DISTINCT distinct_id FROM decisions WHERE reason = 'erasure' AND denied
+    ), ranked_ids AS (
+      SELECT distinct_id, person_id, kind, properties_json, version,
+        ROW_NUMBER() OVER (PARTITION BY distinct_id ORDER BY version DESC) AS link_rank
+      FROM waymark.identities WHERE ${scope} AND kind <> 'decision'
       ${lake.kind === "lake-events" ? "AND distinct_id IN (SELECT distinct_id FROM candidates)" : ""}
     )`
+  const kept = (id: string) => `NOT EXISTS (SELECT 1 FROM erased x WHERE x.distinct_id = ${id})`
   if (lake.kind === "lake-identities")
     return `WITH ${identities}
-    SELECT distinct_id, person_id AS user_id, kind, properties_json AS properties, ingest_version
-    FROM ranked_ids WHERE link_rank = 1 ${limit}`
+    SELECT i.distinct_id, i.person_id AS user_id, i.kind, i.properties_json AS properties, i.version
+    FROM ranked_ids i WHERE i.link_rank = 1 AND ${kept("i.distinct_id")} AND ${kept("i.person_id")} ${limit}`
 
   const end = lake.toMs ?? Date.now()
   const start = lake.fromMs ?? end - lake.lookbackHours! * 3_600_000
@@ -196,32 +204,44 @@ function query(lake: Lake, env: string) {
   const dates = `occurred_at_ms >= ${start} AND occurred_at_ms < ${end}`
   if (lake.kind === "lake-facts")
     return `WITH payloads AS (
-      SELECT DISTINCT * FROM waymark.facts WHERE ${scope}
+      SELECT DISTINCT ${factColumns} FROM waymark.facts WHERE ${scope}
     ), checked AS (
       SELECT p.*, COUNT(*) OVER (PARTITION BY fact_id) AS copies FROM payloads p
     )
     SELECT ${fields} FROM checked WHERE copies = 1 AND ${dates} ${limit}`
 
+  // An opt-out hides what arrived between it and the next decision. Captures
+  // through the flags Worker were checked when they were accepted.
+  const measured = (id: string) => `${kept(id)}
+      AND NOT EXISTS (SELECT 1 FROM decisions d
+        WHERE d.distinct_id = ${id} AND d.reason = 'consent' AND d.denied
+          AND e.source NOT IN ('server', 'browser')
+          AND e.received_at_ms >= d.at_ms AND (d.until_ms IS NULL OR e.received_at_ms < d.until_ms))`
+
   // Limit the wide payload scan and the identity window to this interval's candidates.
-  // Check the winning version against the entire project using only the key and clock,
+  // Check the winning copy against the entire project using only the key and clock,
   // so UUID reuse cannot move an event into an interval where it was never accepted.
   return `WITH candidates AS (
-      SELECT uuid, source, event, distinct_id, person_id, session_id, properties_json, occurred_at_ms, ingest_version,
-        ROW_NUMBER() OVER (PARTITION BY source, uuid ORDER BY ingest_version) AS event_rank
+      SELECT uuid, source, event, distinct_id, session_id, properties_json, occurred_at_ms, received_at_ms,
+        ROW_NUMBER() OVER (PARTITION BY source, uuid ORDER BY received_at_ms, occurred_at_ms) AS event_rank
       FROM waymark.events WHERE ${scope} AND ${dates}
     ), winners AS (
-      SELECT h.source, h.uuid, MIN(h.ingest_version) AS first_version
+      SELECT h.source, h.uuid, MIN(h.received_at_ms) AS first_received
       FROM waymark.events h
       JOIN (SELECT source, uuid FROM candidates WHERE event_rank = 1) k ON h.uuid = k.uuid AND h.source = k.source
       WHERE h.${scope} GROUP BY h.source, h.uuid
-    ), ${identities}
-    SELECT e.uuid, e.source,
-      CASE WHEN i.ingest_version > e.ingest_version THEN i.person_id ELSE e.person_id END AS user_id,
-      e.event, e.occurred_at_ms AS "timestamp", e.properties_json AS properties, e.session_id
-    FROM candidates e
-    JOIN winners w ON w.uuid = e.uuid AND w.source = e.source AND w.first_version = e.ingest_version
-    LEFT JOIN ranked_ids i ON i.distinct_id = e.distinct_id AND i.link_rank = 1
-    WHERE e.event_rank = 1 ${limit}`
+    ), ${identities}, resolved AS (
+      SELECT e.*, COALESCE(i.person_id, e.distinct_id) AS user_id
+      FROM candidates e
+      JOIN winners w ON w.uuid = e.uuid AND w.source = e.source AND w.first_received = e.received_at_ms
+      LEFT JOIN ranked_ids i ON i.distinct_id = e.distinct_id AND i.link_rank = 1
+      WHERE e.event_rank = 1
+    )
+    SELECT e.uuid, e.source, e.user_id, e.event, e.occurred_at_ms AS "timestamp",
+      e.properties_json AS properties, e.session_id
+    FROM resolved e
+    WHERE ${measured("e.distinct_id")}
+      AND ${measured("e.user_id")} ${limit}`
 }
 
 export class SourceError extends Data.TaggedError("SourceError")<{ readonly message: string }> {}

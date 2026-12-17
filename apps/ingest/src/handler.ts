@@ -1,41 +1,43 @@
 import { Cause, Clock, Data, Effect } from "effect";
 import { parseProjects, type Project } from "./config.ts";
-import type { ErasureResponse } from "./privacy.ts";
+import type { Denials, PrivacyResult } from "./control.ts";
 import { read, decode } from "./decode.ts";
-import { explicitMutation } from "./identity.ts";
 import type { Capture, FactRow } from "@waystone/protocol/contract";
+import { profileName } from "@waystone/protocol/traits";
 import { authenticated, decodeBridge } from "./bridge.ts";
+import {
+  changesProfile,
+  collect,
+  forget,
+  Suppressed,
+  type Streams,
+} from "./collect.ts";
 
-export type Receipt = {
-  accepted: number;
-  duplicates: number;
-  conflicts: number;
-  warnings?: string[];
-};
 export type Rejection = { status: number; message: string };
-export interface Collector {
+export interface Collector extends Streams {
   PROJECTS: string;
   FACTS: { send(rows: FactRow[]): Promise<void> };
-  JOURNALS: {
+  CONTROL: {
     getByName(name: string): {
-      ingest(
-        events: Capture[],
+      denials(project: string, known?: number): Promise<Denials | null>;
+      consent(
         project: string,
-        now: number,
-        trusted: boolean,
-      ): Promise<Receipt | Rejection>;
-      status(): Promise<unknown>;
-      resolve(id: string): Promise<unknown>;
-      retry(): Promise<void>;
-      consent?(
         id: string,
-        allowEvents: boolean,
+        allowed: boolean,
         revision: number,
-      ): Promise<ErasureResponse>;
-      erase?(id: string, op: "prepare" | "purge"): Promise<ErasureResponse>;
+      ): Promise<PrivacyResult>;
+      erase(
+        project: string,
+        id: string,
+        op: "prepare" | "purge",
+      ): Promise<PrivacyResult>;
+      status(): Promise<unknown>;
+      resolve(project: string, id: string): Promise<unknown>;
+      fold(project: string): Promise<unknown>;
     };
   };
 }
+type Background = Pick<ExecutionContext, "waitUntil">;
 
 const routes = new Set([
   "/e",
@@ -122,10 +124,10 @@ function admin(
       (p) => p.adminKey && key === "Bearer " + p.adminKey,
     );
     if (!project) return yield* Effect.fail(denied());
-    const journal = env.JOURNALS.getByName(project.id);
+    const control = env.CONTROL.getByName(project.id);
     if (path === "/admin/status" && request.method === "GET") {
       return yield* Effect.tryPromise({
-        try: () => journal.status(),
+        try: () => control.status(),
         catch: unavailable,
       });
     }
@@ -136,16 +138,15 @@ function admin(
           new HttpError({ status: 400, message: "Invalid distinct ID" }),
         );
       return yield* Effect.tryPromise({
-        try: () => journal.resolve(id),
+        try: () => control.resolve(project.id, id),
         catch: unavailable,
       });
     }
-    if (path === "/admin/retry" && request.method === "POST") {
-      yield* Effect.tryPromise({
-        try: () => journal.retry(),
+    if (path === "/admin/fold" && request.method === "POST") {
+      return yield* Effect.tryPromise({
+        try: () => control.fold(project.id),
         catch: unavailable,
       });
-      return { scheduled: true };
     }
     return yield* Effect.fail(
       new HttpError({ status: 404, message: "Unknown endpoint" }),
@@ -194,7 +195,22 @@ function readErasure(request: Request, consent: boolean) {
   });
 }
 
-function handle(request: Request, env: Collector) {
+function handle(request: Request, env: Collector, background: Background) {
+  // Nothing is stored before the streams accept the whole request, except a
+  // trait change, which its object keeps reporting until they do.
+  const accept = (
+    project: string,
+    events: Capture[],
+    now: number,
+    trusted: boolean,
+  ) =>
+    Effect.tryPromise({
+      try: () => collect(env, background, project, events, now, trusted),
+      catch: (cause) =>
+        cause instanceof Suppressed
+          ? new HttpError({ status: 422, message: "Suppressed identity" })
+          : unavailable(),
+    });
   return Effect.gen(function* () {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/$/, "");
@@ -211,14 +227,30 @@ function handle(request: Request, env: Collector) {
         return yield* Effect.fail(denied());
       const input = yield* readErasure(request, erasure[2] === "consent");
       const result = yield* Effect.tryPromise({
-        try: () =>
-          erasure[2] === "consent"
-            ? env.JOURNALS.getByName(project.id).consent!(
-                input.id,
-                input.allowEvents,
-                input.revision,
-              )
-            : env.JOURNALS.getByName(project.id).erase!(input.id, input.op),
+        try: async () => {
+          const control = env.CONTROL.getByName(project.id);
+          const result =
+            erasure[2] === "consent"
+              ? await control.consent(
+                  project.id,
+                  input.id,
+                  input.allowEvents,
+                  input.revision,
+                )
+              : await control.erase(project.id, input.id, input.op);
+          // Other isolates notice within a minute. This one knows already.
+          forget(project.id);
+          if ("ids" in result && input.op === "purge")
+            for (let at = 0; at < result.ids.length; at += 32)
+              await Promise.all(
+                result.ids
+                  .slice(at, at + 32)
+                  .map((id) =>
+                    env.PROFILES.getByName(profileName(project.id, id)).erase(),
+                  ),
+              );
+          return result;
+        },
         catch: unavailable,
       });
       if ("status" in result) return yield* Effect.fail(new HttpError(result));
@@ -250,23 +282,13 @@ function handle(request: Request, env: Collector) {
         });
         return Response.json({ accepted: facts.length }, { headers });
       }
-      const result = yield* Effect.tryPromise({
-        try: () =>
-          env.JOURNALS.getByName(project.id).ingest(
-            events,
-            project.id,
-            now,
-            true,
-          ),
-        catch: unavailable,
-      });
-      if ("status" in result) return yield* Effect.fail(new HttpError(result));
-      if (result.accepted + result.duplicates !== events.length)
-        return yield* Effect.fail(unavailable());
-      return Response.json(result, {
-        status: result.conflicts ? 409 : 200,
-        headers,
-      });
+      const { refused } = yield* accept(project.id, events, now, true);
+      return refused.length
+        ? yield* new HttpError({
+            status: 413,
+            message: "Person profile exceeds 128 KiB",
+          })
+        : Response.json({ accepted: events.length }, { headers });
     }
     if (path.startsWith("/admin/")) {
       const value = yield* admin(request, path, projects, env);
@@ -300,36 +322,26 @@ function handle(request: Request, env: Collector) {
     if (
       project.requireSignedIdentity &&
       (request.headers.has("x-waymark-signature") ||
-        events.some(explicitMutation))
+        events.some(changesProfile))
     ) {
       yield* verify(request, project, now, rawBody);
       trusted = true;
       for (const event of events)
         event.provenance = { source: "signed", subject: "" };
     }
-    const result: Receipt | Rejection = events.length
-      ? yield* Effect.tryPromise({
-          try: () =>
-            env.JOURNALS.getByName(project.id).ingest(
-              events,
-              project.id,
-              now,
-              trusted,
-            ),
-          catch: unavailable,
-        })
-      : { accepted: 0, duplicates: 0, conflicts: 0 };
-    if ("status" in result) return yield* Effect.fail(new HttpError(result));
-    const { warnings, ...counts } = result;
+    const { refused } = events.length
+      ? yield* accept(project.id, events, now, trusted)
+      : { refused: [] };
+    const receipt = { accepted: events.length };
     if (path !== "/i/v1/analytics/events")
-      return Response.json({ status: 1, ...counts }, { headers });
-    const conflicts = new Set(warnings);
+      return Response.json({ status: 1, ...receipt }, { headers });
+    const limited = new Set(refused);
     const results = Object.fromEntries([
       ...events.map(({ uuid }) => [
         uuid,
         {
-          ...(conflicts.has(uuid)
-            ? { result: "warning", details: "identity_conflict" }
+          ...(limited.has(uuid)
+            ? { result: "warning", details: "profile_limit" }
             : { result: "ok" }),
           duplicates_dropped: duplicateCounts[uuid],
         },
@@ -343,7 +355,7 @@ function handle(request: Request, env: Collector) {
       {
         request_id: request.headers.get("posthog-request-id"),
         results,
-        ...counts,
+        ...receipt,
       },
       { headers },
     );
@@ -379,7 +391,20 @@ function handle(request: Request, env: Collector) {
 }
 
 export default {
-  fetch(request: Request, env: Collector) {
-    return Effect.runPromise(handle(request, env), { signal: request.signal });
+  fetch(request: Request, env: Collector, ctx: Background) {
+    return Effect.runPromise(handle(request, env, ctx), {
+      signal: request.signal,
+    });
+  },
+  // One project's failure must not stop the others.
+  async scheduled(_: unknown, env: Collector) {
+    for (const { id } of parseProjects(env.PROJECTS)) {
+      try {
+        const result = await env.CONTROL.getByName(id).fold(id);
+        console.info({ event: "identity_fold", project: id, result });
+      } catch {
+        console.error({ event: "identity_fold_failed", project: id });
+      }
+    }
   },
 };

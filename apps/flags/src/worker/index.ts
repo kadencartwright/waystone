@@ -2,11 +2,22 @@ import { dashboardDelivery, scheduledDashboardDelivery } from "./dashboardDelive
 import { requestFailure, scheduledJob } from "./diagnostics.js"
 import { projectionBoundary, sharedDashboard, studio, scheduledStudio, queryEndpoint } from "./studio.js"
 export { Warehouse } from "./warehouse.js"
+export { Profile } from "@waystone/protocol/profile"
 import * as Effect from "effect/Effect"
 import { evaluate, validateContext } from "@waystone/core/engine"
-import { authenticated, dbCall, fault, json, readBody, sdkKey, validated, type Env } from "./common.js"
-import { historical, history, latest, snapshot } from "./releases.js"
-import { audiences, enrich, purgeAudiences } from "./audiences.js"
+import {
+  authenticated,
+  dbCall,
+  fault,
+  json,
+  nearest,
+  readBody,
+  sdkKey,
+  validated,
+  type Env,
+} from "./common.js"
+import { historical, history, latest, refresh, remembered, snapshot } from "./releases.js"
+import { audiences, enrich, purgeAudiences, withRelease } from "./audiences.js"
 import { ingestionLayer } from "./ingestion.js"
 import { consent, privacy } from "./privacy.js"
 import { capture, journey } from "./capture.js"
@@ -29,7 +40,7 @@ const sdkRoutes = new Set([
   "consent",
 ])
 
-const route = (request: Request, env: Env) =>
+const route = (request: Request, env: Env, later?: (work: Promise<unknown>) => void) =>
   Effect.gen(function* () {
     const { pathname } = new URL(request.url)
     if (pathname === "/health" && request.method === "GET") return json({ ok: true })
@@ -83,9 +94,14 @@ const route = (request: Request, env: Env) =>
       case "POST context": {
         const body = yield* readBody(request)
         const context = yield* validated(() => validateContext(body.context))
-        return action === "capture"
-          ? json(yield* capture(env, name, context, body))
-          : json({ context: yield* enrich(env, name, context) })
+        if (action === "capture") return json(yield* capture(env, name, context, body))
+        if (body.fresh !== undefined && typeof body.fresh !== "boolean")
+          return yield* fault(400, "fresh must be boolean")
+        const reads = body.fresh ? env : nearest(env)
+        const { config, enrich } = yield* withRelease(env, name, context, latest(reads.DB, name), reads)
+        // The caller evaluates this itself, perhaps against a newer release
+        // that does target an audience.
+        return json({ context: yield* enrich(config, { audiences: true }) })
       }
       case "POST sessiontoken":
         return yield* mintSession(env, name, yield* readBody(request))
@@ -104,7 +120,7 @@ const route = (request: Request, env: Env) =>
       }
       case "POST evaluate": {
         const body = yield* readBody(request)
-        const context = yield* enrich(env, name, yield* validated(() => validateContext(body.context)))
+        const input = yield* validated(() => validateContext(body.context))
         const keys = body.keys
         if (
           keys !== undefined &&
@@ -115,7 +131,15 @@ const route = (request: Request, env: Env) =>
           return yield* fault(400, "explain must be boolean")
         if (body.fresh !== undefined && typeof body.fresh !== "boolean")
           return yield* fault(400, "fresh must be boolean")
-        const { config, version } = yield* latest(db, name, !body.fresh)
+        const reads = body.fresh ? env : nearest(env)
+        const held = body.fresh ? undefined : remembered(reads.DB, name, later)
+        const { config, version, context } = held
+          ? { ...held, context: yield* enrich(env, name, input, held.config, reads) }
+          : yield* Effect.gen(function* () {
+              const release = body.fresh ? latest(env.DB, name) : refresh(reads.DB, name)
+              const found = yield* withRelease(env, name, input, release, reads)
+              return { ...found, context: yield* found.enrich(found.config) }
+            })
         const decisions = evaluate(config, context, { keys, explain: body.explain })
         if (body.allowEvents !== undefined && typeof body.allowEvents !== "boolean")
           return yield* fault(400, "allowEvents must be boolean")
@@ -164,9 +188,9 @@ export default {
   scheduled(_controller: ScheduledController, env: Env) {
     return Effect.runPromise(scheduled(env).pipe(Effect.provide(ingestionLayer(env.INGEST))))
   },
-  fetch(request: Request, env: Env) {
+  fetch(request: Request, env: Env, context?: ExecutionContext) {
     return Effect.runPromise(
-      route(request, env).pipe(
+      route(request, env, context && ((work) => context.waitUntil(work))).pipe(
         Effect.provide(ingestionLayer(env.INGEST)),
         Effect.catchCause((cause) => requestFailure(request, cause)),
         Effect.map((response) =>

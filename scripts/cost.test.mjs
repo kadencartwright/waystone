@@ -9,11 +9,12 @@ test("one Workers plan and one allowance across both applications", () => {
     releases: 0,
     integrated: 0,
     baselineUsd: 0,
-    activeProjects: 0,
-    alarms: 0,
+    readCalls: 0,
+    profileChanges: 0,
+    profileGB: 0,
+    foldRuns: 0,
     catalogOps: 0,
     objects: 0,
-    journalGB: 0,
     scansGB: 0,
   });
   assert.equal(tiny.total, 5);
@@ -49,7 +50,7 @@ test("captures replace direct events and measurement calls, while two independen
   assert.equal(result.usage.receiptWrites, 25_200_000);
   assert.equal(result.usage.queueWrites, 6 * (3_000_000 + 1_200_100));
   assert.equal(result.usage.extraExportGB, 1.34408);
-  assert.equal(result.charges.sqlScans, 990 * 0.0025);
+  assert.equal(result.charges.sqlScans, (990 + 720 * 5) * 0.0025);
   assert.ok(result.meetsTarget);
   const all = estimate({ integrated: 60e6 });
   assert.equal(all.usage.direct, 0);

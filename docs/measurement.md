@@ -43,7 +43,7 @@ Use JSON and a Bearer credential on `/v1/{environment}/`. The [SDK guide](../app
 
 | Request | Credential | Behavior |
 | --- | --- | --- |
-| `POST context` | Server SDK | Enrich `{context}` with projected traits and current memberships for local evaluation. Refresh when state changes. |
+| `POST context` | Server SDK | Enrich `{context}` with the stored traits the current release asks about and with current memberships for local evaluation. Refresh when state changes. Reads the nearest [replica](../apps/flags/docs/audiences.md#replicas) unless the body has `fresh: true`. |
 | `POST capture` | Server SDK | Up to 64 KiB. Send `{context, uuid, event, properties?, timestamp?, rendered?, sample?}`. Identity and audience mutations use the trusted server path. |
 | `POST browser/capture` | Browser session | Up to 4 KiB. Requires `allowEvents` and exact origin. Context and flag scope come from the session. Cannot send identity mutations or opt into preview sampling. |
 | `GET activity` | Team | Top 50 event and source pairs from the most recent 5,000 product receipts in 72 hours. Each accepted enrollment or outcome contributes one attribution. |
@@ -57,6 +57,6 @@ The Worker reserves properties beginning with `$waystone_`. Accepted integrated 
 
 ## Delivery boundaries
 
-D1 commits the receipt, enrollment or outcome, audience projection and export records together. Publishing a release writes its version marker in the same transaction. Product rows and facts have separate delivery queues. A received event can be visible in D1 before either lake table. A journal acknowledgement can precede the underlying Basin write. Use the [bridge SQL](../apps/ingest/docs/bridge.md) to reconcile after table commits. Use the D1 report for the official decision.
+D1 commits the receipt, enrollment or outcome, audience projection and export records together. Publishing a release writes its version marker in the same transaction. Product rows and facts have separate delivery queues. A received event can be visible in D1 before either lake table. A stream acknowledgement precedes the Iceberg commit. Use the [bridge SQL](../apps/ingest/docs/bridge.md) to reconcile after table commits. Use the D1 report for the official decision.
 
 The [shadow reader](shadow.md) reconstructs historical counts without running a second assignment engine. Use original provider decisions for ongoing legacy experiments. A fresh allocation hash can change the variant for a particular person. Compare exclusions, exposure timing, event sources, late arrivals and per-arm counts before comparing statistical methods.

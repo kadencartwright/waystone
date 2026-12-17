@@ -32,7 +32,7 @@ curl -i "$COLLECTOR/batch/" \
 JSON
 ```
 
-A successful response reports `accepted`, `duplicates` and `conflicts`. The example should accept two events on its first submission. The earlier anonymous event resolves to `acct-42` when both Iceberg tables catch up. See [reading resolved events](query.md). A conflict records the event and leaves the disputed link unchanged. Inspect conflicts before assuming an account has been linked.
+A successful response reports `accepted`, here two. A repeated request reports the same and stores its events again. [Readers](query.md) keep one copy per source and UUID. The earlier anonymous event resolves to `acct-42` after the next hourly fold. A disputed link is decided there too, so a successful response does not prove that the accounts were linked.
 
 ## Wire compatibility
 
@@ -40,8 +40,8 @@ A successful response reports `accepted`, `duplicates` and `conflicts`. The exam
 - The [posthog-js test](../tests/web.test.ts) exercises an anonymous capture, identify, authenticated capture and alias through the real SDK with an offline browser environment. The [posthog-node test](../tests/posthog.test.ts) exercises a gzip [Capture v1](https://posthog.com/docs/api/capture-v1) batch and the per-UUID success results. Point SDK analytics requests at this Worker using the project's Waymark write key. Disable unrelated SDK services such as flags, replay and remote config, or keep routing those paths to their existing provider. These tests cover event capture only.
 - On legacy routes, a validation error rejects the entire request. Split a malformed batch to isolate the invalid event. On every route, split a batch on HTTP 413, respect `Retry-After` on temporary failures and keep original UUIDs across retries.
 - On the v1 route, send a dashed UUID, a timestamp string with timezone, a string `distinct_id` and an event name on each row. Names and distinct IDs are limited to 200 UTF-8 bytes each. Malformed events with valid UUIDs receive individual `drop` results while valid events proceed. A missing or malformed UUID, mixed credentials, or a request-level error rejects the whole request. If a UUID repeats in one request, only its first result counts, even when that first event is invalid. Inspect the results even on HTTP 200.
-- Limits are 1 MiB on both incoming and decompressed bytes, 250 events per request, and 128 KiB per event measured as compact UTF-8 JSON. Deep property nesting beyond 32 levels is rejected. Large profile snapshots or a batch that expands to many identity links can also exceed delivery limits.
-- A receipt confirms durable acceptance by the project journal. Iceberg delivery is asynchronous. Use the [query contract](query.md) for retry and deduplication behavior.
+- Limits are 1 MiB on both incoming and decompressed bytes, 250 events per request, and 128 KiB per event measured as compact UTF-8 JSON. Deep property nesting beyond 32 levels is rejected.
+- A successful response means the private streams accepted every row. Rows become queryable after the next file commit, about five minutes. Use the [query contract](query.md) for retry and deduplication behavior.
 
 ## Event fields
 
@@ -61,6 +61,8 @@ By default, `sent_at` or the `PostHog-Request-Timestamp` header adjusts explicit
 ## Identity and privacy
 
 Use `$identify` with the canonical account as `distinct_id` and the former anonymous ID as `$anon_distinct_id`. For `$create_alias`, supply the additional ID in `properties.alias`. Ordinary captures never create links from arbitrary properties. An explicit `$is_identified: true` or a matching `$user_id` can mark an identity as known when trusted profile processing is enabled. See [PostHog person profiles](https://posthog.com/docs/data/persons) and the [Waymark browser client](sdk.md).
+
+A request that names an opted-out or erased ID is refused whole with HTTP 422. Each Worker isolate refreshes that list once a minute, and readers hide whatever was accepted in between. See [withdrawal and erasure](../../../docs/privacy.md).
 
 To suppress profile updates on an ordinary event use `$process_person_profile: false`, or `options.process_person_profile: false` for v1. Options take precedence. Send booleans. Combining profile opt-out with an identify or alias fails validation. Forced merges via `$merge_dangerously` are rejected.
 

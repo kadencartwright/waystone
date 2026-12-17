@@ -34,7 +34,9 @@ try {
     assert.equal(res.status, 200);
     console.log(run, await res.json());
   }
-  await eventually(() => worker.sink.events.length === events.length);
+  await eventually(() => worker.sink.events.length === 2 * events.length);
+  // Runs every hour when deployed.
+  await worker.fold();
   for (const id of ["device-a", "device-b", "member"]) {
     const profile = await worker.admin("resolve", demo, id);
     assert.equal(profile.person_id, "member");
@@ -43,7 +45,11 @@ try {
   console.log("Local pipeline records (simulated Basin)");
   console.log(
     JSON.stringify(
-      { events: worker.sink.events, identities: worker.sink.identities },
+      {
+        events: worker.sink.events,
+        identity_facts: worker.sink.identity_facts,
+        identities: worker.sink.identities,
+      },
       null,
       2,
     ),

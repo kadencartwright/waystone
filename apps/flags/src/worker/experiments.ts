@@ -29,8 +29,9 @@ export const expose = (env: Env, name: string, body: Record<string, unknown>) =>
       typeof body.variant !== "string"
     )
       return yield* fault(400, "Expected key, experiment, variant and context")
-    const context = yield* enrich(env, name, yield* validated(() => validateContext(body.context)))
+    const input = yield* validated(() => validateContext(body.context))
     const { config, version } = yield* latest(env.DB, name)
+    const context = yield* enrich(env, name, input, config)
     const decision = evaluate(config, context, { keys: [body.key] })[body.key]
     if (
       !decision?.experiment ||

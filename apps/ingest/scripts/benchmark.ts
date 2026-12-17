@@ -11,7 +11,7 @@ const arg = (n: number, fallback: number, max: number) => {
 const count = arg(2, 12_000, 100_000);
 const batch = arg(3, 4, 50);
 const clients = arg(4, 12, 128);
-const { send, admin, sink, dispose } = await local([demo]);
+const { send, fold, sink, dispose } = await local([demo]);
 try {
   const latency: number[] = [];
   let i = 0;
@@ -53,22 +53,18 @@ try {
         const res = await send(input);
         const receipt = (await res.json()) as {
           accepted: number;
-          conflicts: number;
         };
         assert.equal(res.status, 200, JSON.stringify(receipt));
         assert.equal(receipt.accepted, input.length);
-        assert.equal(receipt.conflicts, 0);
         latency.push(performance.now() - before);
       }
     }),
   );
   const accepted = performance.now();
-  await eventually(
-    async () =>
-      sink.events.length === count && (await admin("status")).batches === 0,
-    60_000,
-  );
-  const delivered = performance.now();
+  await eventually(() => sink.events.length === count, 60_000);
+  const folding = performance.now();
+  await fold();
+  const folded = performance.now();
   assert.equal(new Set(sink.events.map((e) => e.uuid)).size, count);
   assert.equal(
     sink.identities.filter((i) => i.kind === "link").length,
@@ -78,18 +74,18 @@ try {
   console.log(
     JSON.stringify(
       {
-        runtime: "local workerd, SQLite DO, simulated Basin",
+        runtime: "local workerd, one SQLite object per user, simulated Basin",
         count,
         batch,
         clients,
         requests: latency.length,
         acceptedPerSecond: Math.round((count * 1000) / (accepted - start)),
-        drainedPerSecond: Math.round((count * 1000) / (delivered - start)),
         p95RequestMs: Math.ceil(latency[Math.floor(latency.length * 0.95)]),
         p99RequestMs: Math.ceil(latency[Math.floor(latency.length * 0.99)]),
         uniqueEvents: count,
+        identityFacts: sink.identity_facts.length,
         identityRows: sink.identities.length,
-        storageBytes: (await admin("status")).storage_bytes,
+        foldMs: Math.round(folded - folding),
       },
       null,
       2,

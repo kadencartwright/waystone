@@ -1,0 +1,53 @@
+import { readFile, readdir } from "node:fs/promises"
+import { fileURLToPath } from "node:url"
+import { Effect } from "effect"
+import { BasinSql } from "../src/worker/basinSql.ts"
+import { ingestionRelations } from "../src/worker/icebergRelations.ts"
+import { pullSourceEffect } from "../src/worker/sources.ts"
+
+const tables = ["events", "identities", "facts"]
+const directory = fileURLToPath(new URL("../../ingest/sql/", import.meta.url))
+
+// Every statement reports send to Iceberg for one project, by name. The fold's
+// own queries depend on its progress, so callers record those as it runs.
+export async function lakeQueries(project: string) {
+  const queries = new Map<string, string>()
+  for (const name of tables)
+    queries.set(
+      "relation " + name,
+      `WITH ${ingestionRelations(project, new Set(tables)).join(",")} SELECT * FROM ${name}`,
+    )
+  const connection = { warehouse: "0".repeat(32) + "_lake", token: "unused" }
+  for (const name of tables) {
+    const kind = "lake-" + name
+    await Effect.runPromise(
+      pullSourceEffect(JSON.stringify({ [project]: { t: { kind, ...connection } } }), project, "t").pipe(
+        Effect.provideService(BasinSql, {
+          query: (_, sql) => {
+            queries.set("source " + kind, sql)
+            return Effect.succeed([])
+          },
+        }),
+      ),
+    )
+  }
+  for (const file of (await readdir(directory)).filter((file) => file.endsWith(".sql"))) {
+    const sql = await readFile(directory + file, "utf8")
+    queries.set(file, sql.replace(/^(\s*--.*\n)+/, "").replace(/;\s*$/, ""))
+  }
+  return queries
+}
+
+// SQLite has no booleans, and only some queries promise an order.
+export const plain = (rows: Record<string, unknown>[]) =>
+  rows
+    .map((row) =>
+      JSON.stringify(
+        Object.entries(row)
+          // Two lakes receive a row at different times.
+          .filter(([key]) => key !== "__ingest_ts")
+          .map(([key, value]) => [key, typeof value === "boolean" ? Number(value) : value])
+          .sort(),
+      ),
+    )
+    .sort()

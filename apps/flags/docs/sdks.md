@@ -260,7 +260,7 @@ const purchase = await client.capture(user, {
 
 Pass only keys that reached the user. The helper removes missing and unmatched decisions, even when a fallback has the control variant key. Omit the key if your application showed a code default. Outcomes do not need a fresh flag read. For group experiments, retain the original group in the trusted context.
 
-A receipt contains `uuid`, `duplicate`, `enrolled`, `credited` and `warnings`. Check warnings even when capture succeeds. The receipt acknowledges the flags Worker's transaction. The ingestion journal and Iceberg tables update asynchronously. Keep the same UUID and event body on retries. The SDK generates a UUID for a one-off call if omitted. Supply your own stable ID before sending events that must survive a lost response. Trusted `timestamp` values use Unix milliseconds. Set `sample: true` only with permission to retain a context for rollout previews.
+A receipt contains `uuid`, `duplicate`, `enrolled`, `credited` and `warnings`. Check warnings even when capture succeeds. The receipt acknowledges the flags Worker's transaction. Ingestion and the Iceberg tables update asynchronously. Keep the same UUID and event body on retries. The SDK generates a UUID for a one-off call if omitted. Supply your own stable ID before sending events that must survive a lost response. Trusted `timestamp` values use Unix milliseconds. Set `sample: true` only with permission to retain a context for rollout previews.
 
 The Effect entry point exports `Waystone` as an alias of `Flagstone` with the same lazy operations.
 
@@ -274,7 +274,7 @@ const deliver = Waystone.use((client) => client.capture(user, {
 }))
 ```
 
-For a local snapshot, call `const enriched = await client.context(user)` when loading or refreshing the account. Evaluate with `client.local(enriched)` after refreshing the snapshot. Refresh the enriched context when traits or memberships change. Local reads do no I/O.
+For a local snapshot, call `const enriched = await client.context(user)` when loading or refreshing the account. Evaluate with `client.local(enriched)` after refreshing the snapshot. Refresh the enriched context when traits or memberships change. It comes from the nearest replica. Right after a change, call `client.context(user, undefined, true)`, or `flags.context(user, { fresh: true })` in Effect, to read the primary. Local reads do no I/O.
 
 ### Identity, consent and browser sessions
 

@@ -3,21 +3,12 @@ import * as Command from "alchemy/Command"
 import { createHmac } from "node:crypto"
 import * as Cloudflare from "@alchemy.run/cloudflare"
 import * as Alchemy from "alchemy"
-import localProvider, { LocalBasin } from "./infra-local-basin.ts"
+import localProvider, { localLake } from "./infra-local-basin.ts"
 import { localKeys } from "./scripts/dev.ts"
 import * as Output from "alchemy/Output"
-import { Config, Layer, Effect, Redacted, Schema } from "effect"
+import { Layer, Effect, Redacted } from "effect"
 import { ingestionWorker } from "@waystone/infra/ingestion"
-import { eventFields, factFields, identityFields } from "@waystone/protocol/contract"
 import { application } from "./infra-app.ts"
-import { datasetFields } from "./infra-lake.ts"
-
-const schemas = {
-  events: eventFields,
-  identities: identityFields,
-  facts: factFields,
-  datasets: datasetFields,
-}
 
 export const localResources = Effect.gen(function* () {
   if (!(yield* Alchemy.AlchemyContext).dev)
@@ -31,28 +22,8 @@ export const localResources = Effect.gen(function* () {
   const warehouse = localWarehouse
   const bridgeKey = secret("bridge")
   const erasureKey = secret("erasure")
-  const commitDelayMs = yield* Config.schema(
-    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3_600_000 })),
-    "WAYSTONE_LOCAL_COMMIT_MS",
-  ).pipe(Config.withDefault(1_000))
-  const service = yield* LocalBasin("Iceberg", {
-    warehouse,
-    token: Redacted.make(token),
-    schemas,
-    commitDelayMs,
-  })
-  const sql = yield* Cloudflare.Worker("LocalBasin", {
-    main: "./scripts/local-basin.ts",
-    compatibility: { date: "2026-10-01" },
-    dev: { host: "127.0.0.1", port: 1339 },
-    env: {
-      TOKEN: Redacted.make(token),
-      ORIGIN: service.origin,
-    },
-  })
-  const stream = (table: keyof typeof schemas) =>
-    Cloudflare.WorkerEntrypoint(sql, { entrypoint: "Stream", props: { table } })
-  const ingest = yield* ingestionWorker({
+  const { sql, stream } = yield* localLake({ warehouse, token: Redacted.make(token) })
+  const { worker: ingest, profiles } = yield* ingestionWorker({
     root: "../ingest",
     projects: Redacted.make(
       JSON.stringify([
@@ -67,13 +38,18 @@ export const localResources = Effect.gen(function* () {
       ]),
     ),
     events: stream("events"),
+    identityFacts: stream("identity_facts"),
     identities: stream("identities"),
+    denials: stream("denials"),
     facts: stream("facts"),
+    warehouse,
+    sqlToken: Redacted.make(token),
+    sql,
   })
   const app = yield* application({
     admin,
     unit,
-    ingest,
+    ingest: { worker: ingest.workerName, profiles },
     sql,
     datasets: stream("datasets"),
     bridges: Redacted.make(JSON.stringify({ pilot: { origin: localCollector, key: bridgeKey, erasureKey } })),

@@ -244,9 +244,12 @@ export function createClient(options: ClientOptions) {
       if (setOnce !== undefined) properties.$set_once = setOnce
       return capture(context, { uuid, event: "$identify", properties }, signal)
     },
-    /** Fetch materialized targeting data once. Local evaluations remain synchronous. */
-    async context(context: Context, signal?: AbortSignal): Promise<Context> {
-      const response = await request("context", { context }, undefined, signal)
+    /**
+     * Fetch materialized targeting data once. Local evaluations remain synchronous.
+     * Pass `fresh` right after a capture that changes it. The nearest copy can be a moment behind.
+     */
+    async context(context: Context, signal?: AbortSignal, fresh = false): Promise<Context> {
+      const response = await request("context", { context, ...(fresh && { fresh }) }, undefined, signal)
       const result = (await response.json()) as { context: unknown }
       const enriched = validateContext(result.context)
       if (enriched.id !== context.id) throw new Error("Context response belongs to another subject")

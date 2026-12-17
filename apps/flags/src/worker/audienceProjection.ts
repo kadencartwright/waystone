@@ -1,12 +1,14 @@
 import * as Effect from "effect/Effect"
-import type { Context, Json } from "@waystone/core/types"
+import * as Fiber from "effect/Fiber"
+import type { Config, Context, Json } from "@waystone/core/types"
 import { validateContext } from "@waystone/core/engine"
-import { dbCall, fault, mac, validated, type Env, type Fault } from "./common.js"
+import { dbCall, fault, mac, validated, type Env, type Fault, type Reads } from "./common.js"
+import { needs, pickTraits, storedTraits, type Needs } from "./profiles.js"
+import type { Release } from "./releases.js"
 
 export const HOUR = 3_600_000
 export const DAY = 24 * HOUR
 export const SAMPLE_TTL = 7 * DAY
-const PROFILE_TTL = 30 * DAY
 export const audienceSubject = (env: Env, name: string, id: string) =>
   mac(env.UNIT_SECRET, ["audience-subject-v1", name, id])
 
@@ -81,21 +83,9 @@ function eventDetails(env: Env, name: string, subject: string, properties: Event
   return JSON.stringify(details)
 }
 
-function profileUpdates(context: Context, properties: Event["properties"]) {
-  const set = { ...allowed(context.attributes), ...allowed(properties.$set) }
-  const once = allowed(properties.$set_once)
-  const unset = Array.isArray(properties.$unset) ? properties.$unset : [properties.$unset]
-  return traits.flatMap((trait) => {
-    const erase = unset.includes(trait)
-    const setOnce = !erase && !Object.hasOwn(set, trait)
-    const value = erase ? null : JSON.stringify(setOnce ? once[trait] : set[trait])
-    return value === undefined ? [] : [{ trait, value, setOnce }]
-  })
-}
-
 function sampledContext(context: Context, identify: boolean) {
-  // Keep only the fields needed for a reproducible local comparison. Identity
-  // mutations are replayed from the current profile projection at preview time.
+  // Keep only the fields needed for a reproducible local comparison. Stored
+  // traits are read from the current profile at preview time.
   return {
     id: context.id,
     attributes: identify ? {} : allowed(context.attributes),
@@ -134,42 +124,6 @@ const seal = Effect.fn("Audience.seal")(function* (
   )
   return btoa(String.fromCharCode(...iv, ...new Uint8Array(data)))
 })
-
-export function prepareProfile(env: Env, name: string, context: Context, event: Event) {
-  const changes = profileUpdates(context, event.properties)
-  if (!changes.length) return null
-  return JSON.stringify({
-    subject: audienceSubject(env, name, context.id),
-    id: mac(env.UNIT_SECRET, ["audience-event-v1", name, event.uuid]),
-    at: event.timestamp,
-    expires: event.timestamp + PROFILE_TTL,
-    changes,
-  })
-}
-
-// One projection for standalone captures and acknowledged bridge exports. A
-// stopped or concurrently erased export has no row to promote. Respect expiry,
-// stale events and set-once semantics even if deliveries arrive out of order.
-function applyProfile(db: D1Database, source: string) {
-  return db.prepare(`INSERT INTO audience_traits(env,subject,trait,value,set_once,updated_at,event_id,expires_at)
-    SELECT p.env,json_extract(profile,'$.subject'),json_extract(c.value,'$.trait'),json_extract(c.value,'$.value'),
-      json_extract(c.value,'$.setOnce'),json_extract(profile,'$.at'),json_extract(profile,'$.id'),json_extract(profile,'$.expires')
-    FROM (${source}) p, json_each(p.profile, '$.changes') c
-    WHERE json_extract(profile,'$.expires')>unixepoch('subsec')*1000
-    AND NOT EXISTS (SELECT 1 FROM measurement_blocks b
-      WHERE b.env=p.env AND b.audience_subject=json_extract(p.profile,'$.subject'))
-    ORDER BY seq
-    ON CONFLICT(env,subject,trait) DO UPDATE SET value=excluded.value, set_once=excluded.set_once, updated_at=excluded.updated_at,
-      event_id=excluded.event_id, expires_at=excluded.expires_at
-    WHERE (excluded.updated_at,excluded.event_id)>(audience_traits.updated_at,audience_traits.event_id)
-      AND (NOT excluded.set_once OR audience_traits.value IS NULL OR audience_traits.expires_at<=unixepoch('subsec')*1000)`)
-}
-
-export const confirmedProfiles = (db: D1Database, ids: string) =>
-  applyProfile(
-    db,
-    "SELECT env,pending_profile AS profile,id AS seq FROM exports WHERE id IN (SELECT value FROM json_each(?)) AND pending_profile IS NOT NULL",
-  ).bind(ids)
 
 // Called only after the application authenticated a trusted server capture.
 // Each event and its projections commit together. Retries reuse the same UUID.
@@ -214,11 +168,6 @@ export const observeStatements = (
         .bind(name, subject, now, event.event),
     ]
     const identify = event.event === "$identify"
-    if (identify && at + PROFILE_TTL > now) {
-      const profile = prepareProfile(env, name, context, event)
-      if (profile)
-        statements.push(applyProfile(db, "SELECT ? AS env, ? AS profile, 1 AS seq").bind(name, profile))
-    }
     if (sample && at + SAMPLE_TTL > now) {
       const encrypted = yield* seal(env, name, subject, sampledContext(context, identify))
       if (encrypted)
@@ -257,28 +206,75 @@ export const observe = (env: Env, name: string, context: Context, event: Event, 
     if (statements.length) yield* dbCall(() => env.DB.batch(statements))
   })
 
-// Use the same projection for request enrichment and every sampled subject.
+// The same steps prepare a request and every sampled subject.
 const projection = `
   (SELECT json_group_array(m.ref) FROM audience_members m
-     WHERE m.env=s.env AND m.subject=s.subject AND m.expires_at>?1) AS refs,
-  (SELECT json_group_object(t.trait,json(t.value)) FROM audience_traits t
-     WHERE t.env=s.env AND t.subject=s.subject AND t.expires_at>?1 AND t.value IS NOT NULL) AS traits`
-type Projection = { refs: string; traits: string }
-function hydrate(context: Context, row: Projection): Context {
-  const attributes = { ...JSON.parse(row.traits), ...context.attributes, audiences: JSON.parse(row.refs) }
-  return validateContext({ ...context, attributes })
-}
+     WHERE m.env=s.env AND m.subject=s.subject AND m.expires_at>?1) AS refs`
+type Projection = { refs: string }
 
-export const enrich = (env: Env, name: string, context: Context) =>
-  Effect.gen(function* () {
-    const row = yield* dbCall(() =>
-      env.DB.prepare(`SELECT ${projection} FROM (SELECT ?2 AS env, ?3 AS subject) s`)
-        .bind(Date.now(), name, audienceSubject(env, name, context.id))
-        .first<Projection>(),
-    )
-    if (!row) return yield* fault(503, "Audience data unavailable")
-    return yield* validated(() => hydrate(context, row))
-  })
+type Stored = {
+  audiences: Effect.Effect<string[], Fault>
+  traits: Effect.Effect<Record<string, Json>, Fault>
+}
+const stored = (env: Env, name: string, id: string, reads: Reads): Stored => ({
+  audiences: dbCall(() =>
+    reads.DB.prepare(`SELECT ${projection} FROM (SELECT ?2 AS env, ?3 AS subject) s`)
+      .bind(Date.now(), name, audienceSubject(env, name, id))
+      .first<Projection>(),
+  ).pipe(
+    Effect.flatMap((row) =>
+      row ? Effect.succeed(JSON.parse(row.refs) as string[]) : fault(503, "Audience data unavailable"),
+    ),
+  ),
+  traits: storedTraits(env, name, id, reads),
+})
+
+// An attribute the application sends wins over the stored one. Memberships are
+// always ours: what nobody reads is empty, never what the application claims.
+const hydrate = Effect.fn("Audience.hydrate")(function* (
+  context: Context,
+  { traits: keys, audiences: asked }: Needs,
+  { audiences, traits }: Stored,
+) {
+  const missing = keys.filter((key) => !Object.hasOwn(context.attributes ?? {}, key))
+  const [refs, found] = yield* Effect.all(
+    [asked ? audiences : Effect.succeed([]), missing.length ? traits : Effect.succeed({})],
+    { concurrency: "unbounded" },
+  )
+  return yield* validated(() =>
+    validateContext({
+      ...context,
+      attributes: { ...pickTraits(found, missing), ...context.attributes, audiences: refs },
+    }),
+  )
+})
+
+// Reads the primary. Checking a claimed assignment needs the latest data.
+// Answering a flag check needs the closest, so it names its own `reads`.
+export const enrich = (env: Env, name: string, context: Context, config: Config, reads: Reads = env) =>
+  hydrate(context, needs(config), stored(env, name, context.id, reads))
+
+// For a caller that does not have the release yet. Every D1 round trip costs a
+// request about 45 ms or more, so this asks about the person at the same time.
+// It does not know what the release will need, and waits only for that.
+export const withRelease = Effect.fn("Audience.withRelease")(function* (
+  env: Env,
+  name: string,
+  context: Context,
+  release: Effect.Effect<Release, Fault>,
+  reads: Reads,
+) {
+  const { audiences, traits } = stored(env, name, context.id, reads)
+  const started = {
+    audiences: Fiber.join(yield* Effect.forkChild(audiences)),
+    traits: Fiber.join(yield* Effect.forkChild(traits)),
+  }
+  return {
+    ...(yield* release),
+    enrich: (config: Config, also?: Partial<Needs>) =>
+      hydrate(context, { ...needs(config), ...also }, started),
+  }
+})
 
 type Sample = Projection & { encrypted: string; subject: string }
 export const readSample = Effect.fn("Audience.readSample")(function* (
@@ -286,6 +282,7 @@ export const readSample = Effect.fn("Audience.readSample")(function* (
   name: string,
   now: number,
   limit: number,
+  traits: string[],
   ref?: string,
 ) {
   const rows = yield* dbCall(() =>
@@ -317,19 +314,29 @@ export const readSample = Effect.fn("Audience.readSample")(function* (
           ),
         )
         const context = yield* Effect.try({
-          try: () => hydrate(JSON.parse(new TextDecoder().decode(plain)), row),
+          try: () => JSON.parse(new TextDecoder().decode(plain)) as Context,
           catch: unavailable,
         })
-        return { subject: row.subject, context }
+        return {
+          subject: row.subject,
+          context: yield* hydrate(
+            context,
+            { traits, audiences: true },
+            {
+              audiences: Effect.succeed(JSON.parse(row.refs) as string[]),
+              traits: storedTraits(env, name, context.id, env),
+            },
+          ),
+        }
       }),
-    { concurrency: 8 },
+    { concurrency: 32 },
   )
 })
 
 export function purgeAudiences(env: Env) {
   const now = Date.now()
   return env.DB.batch(
-    ["members", "hits", "traits", "samples", "observations"].map((kind) =>
+    ["members", "hits", "samples", "observations"].map((kind) =>
       env.DB.prepare(
         `DELETE FROM audience_${kind} WHERE rowid IN
       (SELECT rowid FROM audience_${kind} WHERE expires_at<=? ORDER BY expires_at LIMIT 1000)`,

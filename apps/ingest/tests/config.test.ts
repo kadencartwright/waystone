@@ -19,6 +19,8 @@ test("project routing rejects ambiguous or insecure configuration without reflec
     [{ ...project, adminKey: undefined, requireSignedIdentity: true }],
     [{ ...project, origins: ["https://demo.test/private"] }],
     [{ ...project, requireSignIdentity: true }],
+    // The bridge and the fold accept only lowercase project IDs.
+    [{ ...project, id: "Prod_1" }],
   ])
     assert.throws(
       () => parseProjects(JSON.stringify(projects)),

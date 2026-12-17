@@ -299,15 +299,7 @@
         clearTimeout(deadline);
       }
       if (pending !== queue) return false;
-      if (
-        receipt?.status === 1 &&
-        receipt.accepted + receipt.duplicates === batch.length
-      ) {
-        if (receipt.conflicts) {
-          delivered = false;
-          console.warn("Waymark received an identity conflict");
-        }
-      } else {
+      if (receipt?.status !== 1 || receipt.accepted !== batch.length) {
         if ([400, 413, 422].includes(response?.status)) {
           // Isolate a rejected event without losing its valid neighbors.
           if (batch.length > 1) {

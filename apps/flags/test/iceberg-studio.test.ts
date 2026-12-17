@@ -90,7 +90,8 @@ it("queries the full configured project through Basin without a dataset, report 
   const sql = sent[0].query
   expect(sql).toContain("waymark.events")
   expect(sql).toContain("waymark.identities")
-  expect(sql.match(/project_id\s*=\s*'live'/g)).toHaveLength(2)
+  expect(sql).toContain("waymark.denials")
+  expect(sql.match(/project_id\s*=\s*'live'/g)).toHaveLength(4)
   expect(sql).not.toMatch(/waymark\.(?:facts|datasets)|occurred_at_ms\s*(?:<|>)/)
   expect(sql.match(/\bLIMIT\s+\d+/gi)).toEqual(["LIMIT 1001"])
   expect(sql).toMatch(/GROUP BY "event" ORDER BY "value" DESC/)

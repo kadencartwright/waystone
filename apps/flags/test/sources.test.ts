@@ -163,22 +163,31 @@ it("executes the scoped Basin readers with real SQLite window functions, joins a
   using db = new DatabaseSync(":memory:")
   db.exec(`
     ATTACH ':memory:' AS waymark;
-    CREATE TABLE waymark.events(project_id,uuid,source,distinct_id,person_id,event,properties_json,occurred_at_ms,session_id,ingest_version);
+    CREATE TABLE waymark.events(project_id,uuid,source,distinct_id,event,properties_json,occurred_at_ms,session_id,received_at_ms);
     INSERT INTO waymark.events VALUES
-      ('pilot','a','server','device','device','Visit','{}',100,'s',1),
-      ('pilot','a','server','device','device','Visit','{}',100,'s',1),
-      ('pilot','a','browser','device','account','Open','{}',101,NULL,6),
-      ('pilot','a','server','device','device','Duplicate','{}',180,'s',7),
-      ('pilot','b','server','device','device','Old','{}',99,'s',2),
-      ('pilot','b','server','device','device','Retry','{}',150,'s',7),
-      ('pilot','c','server','device','device','Later','{}',200,'s',8),
-      ('pilot','c','server','device','device','Retry earlier','{}',115,'s',9),
-      ('other','a','server','device','wrong','Other','{}',110,'s',0);
-    CREATE TABLE waymark.identities(project_id,distinct_id,person_id,kind,properties_json,ingest_version);
+      ('pilot','a','server','device','Visit','{}',100,'s',1),
+      ('pilot','a','server','device','Visit','{}',100,'s',1),
+      ('pilot','a','browser','tablet','Open','{}',101,NULL,6),
+      ('pilot','a','server','device','Duplicate','{}',180,'s',7),
+      ('pilot','b','server','device','Old','{}',99,'s',2),
+      ('pilot','b','server','device','Retry','{}',150,'s',7),
+      ('pilot','c','server','device','Later','{}',200,'s',8),
+      ('pilot','c','server','device','Retry earlier','{}',115,'s',9),
+      ('pilot','d','public','device','Opted out','{}',120,'s',40),
+      ('pilot','e','server','erased','Erased','{}',120,'s',5),
+      ('other','a','server','device','Other','{}',110,'s',0);
+    CREATE TABLE waymark.identities(project_id,distinct_id,person_id,kind,properties_json,version);
     INSERT INTO waymark.identities VALUES
       ('pilot','device','device','profile','{}',1),
       ('pilot','device','linked','link','{}',5),
+      ('pilot','device','thief','decision','{}',9),
+      ('pilot','erased','erased','profile','{}',3),
       ('other','device','foreign','link','{}',99);
+    CREATE TABLE waymark.denials(project_id,distinct_id,reason,denied,revision,at_ms);
+    INSERT INTO waymark.denials VALUES
+      ('pilot','linked','consent',1,1,30),
+      ('pilot','erased','erasure',1,2,50),
+      ('other','device','erasure',1,1,0);
     CREATE TABLE waymark.facts(project_id, fact_id, kind, subject, unit, flag, variant, experiment, metric,
       event_uuid, source, design, detail, version, occurred_at_ms, value);
     INSERT INTO waymark.facts(project_id,fact_id,kind,occurred_at_ms,value) VALUES
@@ -215,7 +224,7 @@ it("executes the scoped Basin readers with real SQLite window functions, joins a
     {
       uuid: "a",
       source: "browser",
-      user_id: "account",
+      user_id: "tablet",
       event: "Open",
       timestamp: 101,
       session_id: null,
@@ -232,7 +241,7 @@ it("executes the scoped Basin readers with real SQLite window functions, joins a
     },
   ])
   expect(await read("people")).toEqual([
-    { distinct_id: "device", user_id: "linked", kind: "link", properties: "{}", ingest_version: 5 },
+    { distinct_id: "device", user_id: "linked", kind: "link", properties: "{}", version: 5 },
   ])
   expect(await read("facts")).toMatchObject([{ fact_id: "x", value: 1 }])
   expect(await read("external")).toEqual([member])

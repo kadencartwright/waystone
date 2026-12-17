@@ -1,5 +1,8 @@
 import { strict as assert } from "node:assert"
 import { randomUUID } from "node:crypto"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { studioDemo, studioEvents } from "../apps/flags/examples/studio.ts"
 import { reduceShadow } from "./shadow.mjs"
@@ -18,14 +21,16 @@ const admin = randomUUID(),
     adminKey: randomUUID(),
     requireSignedIdentity: true,
   }
+const registry = await mkdtemp(join(tmpdir(), "waystone-registry-"))
 let ingest, flags
 try {
   process.chdir(directory("../apps/ingest"))
   const { local: collector, eventually } = await import("../apps/ingest/tests/local.ts")
-  ingest = await collector([project])
+  ingest = await collector([project], undefined, registry)
   process.chdir(directory("../apps/flags"))
   const { local } = await import("../apps/flags/scripts/local.ts")
   flags = await local({
+    registry,
     admin,
     secret: randomUUID(),
     bridges: { pilot: { origin: "https://ingest.invalid", key: project.bridgeKey } },
@@ -79,7 +84,7 @@ try {
     await api.identify(ctx, { anonymousId: "device-" + ctx.id, set: { plan: "member_plus" } })
     await api.capture(ctx, { event: "Listen", sample: true })
   }
-  // Targeting traits become eligible only after the identity journal acknowledges them.
+  // Targeting traits become eligible once ingestion has stored them.
   assert.deepEqual((await manage("exports", { op: "flush" })).lanes, [])
   const audience = await manage("audiences", {
     op: "create",
@@ -139,6 +144,8 @@ try {
   await eventually(
     () => ingest.sink.events.length === users.length * 6 && ingest.sink.facts.length === users.length * 2 + 1,
   )
+  // Devices join their accounts at the next hourly fold.
+  await ingest.fold(project)
   assert(
     ingest.sink.identities.some((i) => i.distinct_id === "device-member-0" && i.person_id === "member-0"),
   )
@@ -181,7 +188,7 @@ try {
     "facts",
   )
   console.log("D1, exported facts and the observed-variant replay agree on all arms, metrics and guardrails.")
-  // Exercise the reporting path with the same SDK and capture journal. Materialize
+  // Exercise the reporting path with the same SDK and capture outbox. Materialize
   // a second source set for the historical listener views, including overlap.
   const now = Date.now()
   for (const { user_id, ...event } of studioEvents(now)) await api.capture({ id: user_id }, event)
@@ -284,4 +291,5 @@ try {
 } finally {
   process.chdir(original)
   await Promise.all([flags?.dispose(), ingest?.dispose()])
+  await rm(registry, { recursive: true, force: true })
 }

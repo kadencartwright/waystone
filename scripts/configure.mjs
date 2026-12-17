@@ -21,10 +21,10 @@ export async function init(root, id) {
   ]
   const bridges = { [id]: { origin: placeholder, key: bridgeKey, erasureKey } }
   const files = [
-    ["ingest", `ALCHEMY_STAGE=${id}\nBASIN_CATALOG_TOKEN=\nPROJECTS='${JSON.stringify(projects)}'\n`],
+    ["ingest", `ALCHEMY_STAGE=${id}\nBASIN_CATALOG_TOKEN=\nBASIN_SQL_TOKEN=\nPROJECTS='${JSON.stringify(projects)}'\n`],
     [
       "flags",
-      `ALCHEMY_STAGE=${id}\nADMIN_TOKEN=${secret()}\nUNIT_SECRET=${secret()}\nWAYSTONE_BRIDGES='${JSON.stringify(bridges)}'\n`,
+      `ALCHEMY_STAGE=${id}\nADMIN_TOKEN=${secret()}\nUNIT_SECRET=${secret()}\nWAYSTONE_BRIDGES='${JSON.stringify(bridges)}'\nWAYSTONE_INGEST_WORKER=\nWAYSTONE_INGEST_DATABASE=\n`,
     ],
   ]
   const created = []
@@ -51,8 +51,18 @@ export function check(ingest, flags) {
   if (!ingest.ALCHEMY_STAGE || ingest.ALCHEMY_STAGE !== flags.ALCHEMY_STAGE)
     throw Error("Use matching Alchemy stages for this paired deployment")
   if (!ingest.BASIN_CATALOG_TOKEN?.trim()) throw Error("Set BASIN_CATALOG_TOKEN on ingestion")
+  if (!ingest.BASIN_SQL_TOKEN?.trim()) throw Error("Set BASIN_SQL_TOKEN on ingestion")
+  if (!flags.WAYSTONE_INGEST_WORKER?.trim())
+    throw Error("Set WAYSTONE_INGEST_WORKER on flags to the deployed ingestion Worker name")
+  if (!flags.WAYSTONE_INGEST_DATABASE?.trim())
+    throw Error("Set WAYSTONE_INGEST_DATABASE on flags to the deployed ingestion database name")
   const projects = parseProjects(ingest.PROJECTS)
-  const reserved = [flags.ADMIN_TOKEN, flags.UNIT_SECRET, ingest.BASIN_CATALOG_TOKEN]
+  const reserved = [
+    flags.ADMIN_TOKEN,
+    flags.UNIT_SECRET,
+    ingest.BASIN_CATALOG_TOKEN,
+    ingest.BASIN_SQL_TOKEN,
+  ]
   if (
     reserved.slice(0, 2).some((k) => !k || !/^[!-~]{32,512}$/.test(k)) ||
     new Set(reserved).size !== reserved.length
@@ -87,7 +97,7 @@ if (import.meta.main) {
     if (op === "init") {
       await init(root, id)
       console.log(
-        "Created both app .env files. Set the catalog token, deploy ingestion, then replace the origin placeholder. See docs/deploy.md.",
+        "Created both app .env files. Set both Basin tokens, deploy ingestion, then set its Worker and database names and replace the origin placeholder. See docs/deploy.md.",
       )
     } else if (op === "check") {
       const read = async (app) => parseEnv(await readFile(path(root, app), "utf8"))

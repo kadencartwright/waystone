@@ -41,7 +41,7 @@ import {
   type Plan,
 } from "@waystone/core/studioSql"
 
-type Entry = CaptureRow | Fact | { confirmedLink: string; distinct_id: string; subject: string }
+type Entry = CaptureRow | Fact
 type Source = StudioCatalog["sources"][number]
 type StoredQuery = { spec: QuerySpec; pins: Pins; lakePin?: string } & Versioned
 type Model = TableInfo & {
@@ -156,7 +156,7 @@ export class Warehouse {
     this.db.exec("CREATE INDEX IF NOT EXISTS ws_event_time ON ws_events(event,timestamp,user_id)")
     this.db.exec("CREATE INDEX IF NOT EXISTS ws_time ON ws_events(timestamp)")
     this.db.exec("CREATE INDEX IF NOT EXISTS ws_user ON ws_events(user_id)")
-    // Use the ingestion journal's accepted identity snapshot when available.
+    // Use the folded identity snapshot when available.
     // A late link changes current reporting without changing recorded experiment units.
     this.db.exec(
       "CREATE TABLE IF NOT EXISTS ws_identity_map(distinct_id TEXT PRIMARY KEY,user_id TEXT NOT NULL)",
@@ -338,17 +338,6 @@ export class Warehouse {
     const denied = this.privacy.denied()
     for (const row of entries) {
       if (denied("distinct_id" in row ? row.distinct_id : null, row.subject)) continue
-      if ("confirmedLink" in row) {
-        if (!denied(row.confirmedLink)) {
-          this.db.exec(
-            "INSERT OR REPLACE INTO ws_identity_map VALUES (?,?)",
-            row.confirmedLink,
-            row.distinct_id,
-          )
-          hasEvents = true
-        }
-        continue
-      }
       if ("fact_id" in row) {
         if (row.occurred_at_ms >= now - horizon) {
           addedFacts += changedRows(
@@ -369,8 +358,8 @@ export class Warehouse {
       if (row.timestamp < now - horizon) continue
       hasEvents = true
       const { $set, $set_once, $unset, ...properties } = row.properties
-      // A raw mutation is never relationship evidence. Only a journal
-      // acknowledgement or the trusted lake identity table can supply a link.
+      // A raw mutation is never relationship evidence. Only the folded
+      // identity table can supply a link.
       if (row.event === "$identify" || row.event === "$create_alias")
         for (const key of ["$anon_distinct_id", "anon_distinct_id", "$alias", "alias"]) delete properties[key]
       const session = properties.$session_id
@@ -452,7 +441,6 @@ export class Warehouse {
       ")"
     for (const row of rows) this.db.exec(insert, ...cols.map((c) => row[c]))
     if (name === "identities" && source?.kind === "lake-identities") {
-      // Journal-acknowledged links can be newer than the latest Iceberg snapshot.
       // A missing row never revokes a link. The erasure path explicitly removes it.
       this.db.exec(
         "INSERT OR REPLACE INTO ws_identity_map SELECT distinct_id,user_id FROM identities WHERE distinct_id<>user_id",

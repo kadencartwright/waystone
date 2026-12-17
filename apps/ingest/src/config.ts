@@ -1,3 +1,5 @@
+// One spelling of a project ID everywhere: routes, object names and SQL.
+import { environment } from "@waystone/protocol/bridges";
 export interface Project {
   id: string;
   key: string;
@@ -23,7 +25,7 @@ export function parseProjects(raw: string): Project[] {
     if (
       !p ||
       typeof p.id !== "string" ||
-      !/^[a-zA-Z0-9_-]{1,64}$/.test(p.id) ||
+      !environment.test(p.id) ||
       names.has(p.id) ||
       typeof p.key !== "string" ||
       p.key.length < 12 ||

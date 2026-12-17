@@ -109,12 +109,17 @@ it("updates existing lake rows and invalidates cached results on net-zero change
   expect((await call(read)).result.cached).toBe(true)
   await lake("new")
   expect((await call(read)).result).toMatchObject({ cached: false, rows: [{ user_id: "new" }] })
+  const links = { name: "identities", kind: "lake-identities", everyMinutes: 15 }
+  const { result } = await call({ op: "begin", source: links, manual: true })
   await call({
-    op: "project",
-    entries: [{ confirmedLink: "new", distinct_id: "account", subject: "account" }],
+    op: "replace",
+    source: links,
+    token: result.token,
+    columns: { distinct_id: "TEXT", user_id: "TEXT" },
+    rows: [{ distinct_id: "new", user_id: "account" }],
   })
   expect((await call(read)).result.rows).toEqual([{ user_id: "account" }])
-  expect(await counts()).toEqual({ events: 1, experiment_facts: 0 })
+  expect(await counts()).toEqual({ events: 1, experiment_facts: 0, identities: 1 })
 })
 
 it("finds retained lake aliases and updates mirrored source counts once on erasure", async () => {

@@ -16,7 +16,7 @@ import re
 import sqlite3
 import sys
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -25,7 +25,8 @@ import pyarrow.compute as pc
 from datafusion import SQLOptions, SessionConfig, SessionContext, udf
 from pyiceberg.catalog.sql import SqlCatalog
 
-TABLES = {"events", "identities", "facts", "datasets"}
+TABLES = {"events", "identity_facts", "identities", "denials", "facts", "datasets"}
+ARRIVED = "__ingest_ts"
 TYPES = {
     "bool": pa.bool_(),
     "int64": pa.int64(),
@@ -190,6 +191,9 @@ class Warehouse:
                 raise ValueError("Invalid stream field")
             self.schemas[table] = pa.schema(
                 [pa.field(name, TYPES[kind], nullable=False) for name, kind in fields.items()]
+                # Cloudflare adds the arrival time to every row it stores, so
+                # two deliveries of one row are never identical.
+                + [pa.field(ARRIVED, pa.timestamp("us", tz="UTC"))]
             )
         self.fields = schemas
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -200,6 +204,9 @@ class Warehouse:
         self.catalog.create_namespace_if_not_exists("waymark")
         for table, schema in self.schemas.items():
             current = self.catalog.create_table_if_not_exists(("waymark", table), schema=schema)
+            if ARRIVED not in current.schema().column_names:
+                with current.update_schema() as update:
+                    update.union_by_name(schema)
             if not schema.equals(current.schema().as_arrow()):
                 raise ValueError(f"Existing local Iceberg schema differs for {table}")
 
@@ -231,6 +238,8 @@ class Warehouse:
             if dropped := len(rows) - len(valid_rows):
                 print(f"Local Basin rejected {dropped} invalid {table} rows", file=sys.stderr)
             if valid_rows:
+                arrived = datetime.now(timezone.utc)
+                valid_rows = [{**row, ARRIVED: arrived} for row in valid_rows]
                 batch = pa.Table.from_pylist(valid_rows, schema=self.schemas[table])
                 self.catalog.load_table(("waymark", table)).append(batch)
             with self.queue:

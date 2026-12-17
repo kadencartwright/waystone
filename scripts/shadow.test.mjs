@@ -84,10 +84,10 @@ test("uses observed assignments without current-person merging, skips conflicted
   assert.throws(() => run({ cutoff: undefined }), /cutoff/)
 })
 
-test("deduplicates against journal order before filtering by event time", () => {
+test("keeps the first copy received before filtering by event time", () => {
   const events = [
-    { ...shown("overlap", "device", "test"), ingest_version: 3 },
-    { ...shown("overlap", "device", "control", day + 1800001), ingest_version: 1 },
+    { ...shown("overlap", "device", "test"), received_at_ms: 3 },
+    { ...shown("overlap", "device", "control", day + 1800001), received_at_ms: 1 },
   ]
   const result = run({ events })
   assert.equal(result.diagnostics.duplicates, 1)

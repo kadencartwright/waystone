@@ -1,5 +1,6 @@
 import { splitSqliteStatements } from "@alchemy.run/sql/SqlFile"
 import { readFile, readdir } from "node:fs/promises"
+import { join } from "node:path"
 import { build } from "esbuild"
 import { Miniflare, type DevConfig } from "miniflare"
 
@@ -12,6 +13,7 @@ export async function bundle() {
     target: "es2023",
     platform: "browser",
     minify: true,
+    external: ["cloudflare:*"],
   })
   return result.outputFiles[0].text
 }
@@ -26,12 +28,17 @@ export async function local(options: {
   lake?: string
   bridges?: Record<string, { origin: string; key: string; erasureKey?: string }>
   outboundService?: DevConfig["outboundService"]
+  // A directory shared with an ingestion Worker in another local instance, to
+  // find its profiles and read the same D1.
+  registry?: string
   seedLegacy?: (db: Awaited<ReturnType<Miniflare["getD1Database"]>>) => Promise<void>
 }) {
   const mf = new Miniflare({
     host: "127.0.0.1",
     port: 0,
-    enableDevRegistry: false,
+    enableDevRegistry: !!options.registry,
+    unsafeDevRegistryPath: options.registry,
+    resourcePersistencePath: options.registry && join(options.registry, "state"),
     cf: false,
     workers: [
       {
@@ -45,9 +52,21 @@ export async function local(options: {
           },
           exports: {
             Warehouse: { type: "durable-object", storage: "sqlite" },
+            Profile: { type: "durable-object", storage: "sqlite" },
           },
           env: {
             STUDIO: { type: "durable-object", worker: "flagstone", exportName: "Warehouse" },
+            PROFILES: { type: "durable-object", worker: "flagstone", exportName: "Profile" },
+            ...(options.registry
+              ? {
+                  INGEST_PROFILES: {
+                    type: "durable-object" as const,
+                    worker: "ingest",
+                    exportName: "Profile",
+                  },
+                  INGEST_DB: { type: "d1" as const, id: "profiles" },
+                }
+              : {}),
             WAYSTONE_DELIVERY: { type: "text", value: options.delivery ?? "" },
             WAYSTONE_LAKE: { type: "text", value: options.lake ?? "" },
             ...(options.lake

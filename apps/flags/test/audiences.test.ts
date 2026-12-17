@@ -2,7 +2,9 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest"
 import * as Effect from "effect/Effect"
 import { local } from "../scripts/local.ts"
 import type { Config, Context } from "@waystone/core/types"
+import type { Change } from "@waystone/protocol/profile"
 import type { Env } from "../src/worker/common.ts"
+import { capture } from "../src/worker/capture.ts"
 import { audiences, checkAudiences, enrich, observe, purgeAudiences } from "../src/worker/audiences.ts"
 
 const hour = 3_600_000
@@ -49,6 +51,25 @@ function hit(
   return run(observe(env, name, context, { uuid, event, timestamp, properties }, sample))
 }
 const gate = (ref: string) => ({ path: "attributes.audiences", op: "contains" as const, value: ref })
+const client =
+  (name: string) =>
+  async (path: string, token: string, payload?: unknown, method = payload === undefined ? "GET" : "POST") => {
+    const result = await runtime.dispatchFetch("https://flags.test/v1/" + name + "/" + path, {
+      method,
+      headers: {
+        Authorization: "Bearer " + token,
+        "Content-Type": "application/json",
+        Origin: "https://app.test",
+      },
+      body: JSON.stringify(payload),
+    })
+    return { status: result.status, body: (await result.json()) as Record<string, unknown> }
+  }
+const empty: Config = { segments: {}, flags: [] }
+const asking: Config = {
+  segments: { beta: { path: "attributes.audiences", op: "contains", value: "beta@1" } },
+  flags: [],
+}
 const draft = (ref: string): Config => ({
   segments: { active: gate(ref) },
   flags: [
@@ -84,10 +105,10 @@ it("atomically imports immutable, scoped versions without disclosing member iden
     ref: "beta@2",
     version: 2,
   })
-  expect((await run(enrich(env, "static", buyer))).attributes?.audiences).toEqual(["beta@1"])
-  expect((await run(enrich(env, "static", other))).attributes?.audiences).toEqual(["beta@2"])
+  expect((await run(enrich(env, "static", buyer, asking))).attributes?.audiences).toEqual(["beta@1"])
+  expect((await run(enrich(env, "static", other, asking))).attributes?.audiences).toEqual(["beta@2"])
   expect(
-    (await run(enrich(env, "second", { ...buyer, attributes: { audiences: ["beta@1"] } }))).attributes
+    (await run(enrich(env, "second", { ...buyer, attributes: { audiences: ["beta@1"] } }, asking))).attributes
       ?.audiences,
   ).toEqual([])
   const report = await (await call("static", undefined, "viewer")).text()
@@ -121,7 +142,7 @@ it("expires rolling membership on the Nth latest event, resists retries and pres
       ttlDays: 1,
     }
     expect((await call("rolling", create)).status).toBe(201)
-    const current = async () => (await run(enrich(env, "rolling", buyer))).attributes?.audiences
+    const current = async () => (await run(enrich(env, "rolling", buyer, asking))).attributes?.audiences
     await hit("rolling", buyer, "read", "before", t - 1)
     await hit("rolling", buyer, "read", "first", t)
     await hit("rolling", buyer, "read", "first", t)
@@ -189,36 +210,104 @@ it("validates transitive dependencies and prevents negative, mutable or unversio
   await expect(run(checkAudiences(env, name, config))).rejects.toThrow()
 })
 
-it("projects only allowed trusted identity fields, respects field clocks, and expires deletion markers", async () => {
+it("reads the traits a release asks about, respects field clocks and keeps the browser out", async () => {
+  const name = "traits"
+  const api = client(name)
+  const key = (await api("key", owner)).body.key as string
   const t = Date.now() - 1000
-  await hit("traits", buyer, "view", "plain", t, { $set: { plan: "pro" } })
-  expect((await run(enrich(env, "traits", buyer))).attributes).toEqual({ audiences: [] })
-  await hit("traits", buyer, "$identify", "new", t + 200, {
-    $set: { plan: "pro", country: "CA", staff: false, email: "sensitive@example.com" },
+  let sent = 0
+  const change = async (event: string, timestamp: number, properties: Record<string, unknown>) => {
+    const uuid = "trait-" + sent++
+    const response = await api("capture", key, { context: buyer, event, uuid, timestamp, properties })
+    expect(response.status).toBe(200)
+    return uuid
+  }
+  const context = async (input: Context = buyer) =>
+    ((await api("context", key, { context: input })).body.context as Context).attributes
+  const config: Config = {
+    segments: {
+      paying: { not: { any: [{ path: "attributes.plan", op: "eq", value: "free" }] } },
+      local: { all: [{ path: "attributes.country", op: "eq", value: "CA" }] },
+    },
+    flags: [
+      {
+        key: "seats",
+        enabled: true,
+        browser: true,
+        fallback: "a",
+        variants: [
+          { key: "a", weight: 5000, value: false },
+          { key: "b", weight: 5000, value: true },
+        ],
+        rules: [
+          {
+            name: "selected",
+            when: { path: "attributes.favorite_hymn", op: "exists", value: true },
+            bucketBy: "attributes.workspace",
+          },
+        ],
+      },
+    ],
+  }
+  await change("view", t, {
+    $set: { plan: "pro", country: "CA", favorite_hymn: "Abide", workspace: "w-1", email: "x@example.com" },
   })
-  await hit("traits", buyer, "$identify", "older", t, { $set: { plan: "trial" } })
-  expect((await run(enrich(env, "traits", buyer))).attributes).toEqual({
-    plan: "pro",
-    country: "CA",
-    staff: false,
+  // No release asks about any of them yet.
+  expect(await context()).toEqual({ audiences: [] })
+  expect((await api("config", owner, { version: 0, config, message: "Use traits" }, "PUT")).status).toBe(200)
+  const first = { plan: "pro", country: "CA", favorite_hymn: "Abide", workspace: "w-1", audiences: [] }
+  expect(await context()).toEqual(first)
+  expect((await context({ ...buyer, attributes: { country: "NZ" } }))?.country).toBe("NZ")
+  expect((await api("evaluate", key, { context: buyer, fresh: true })).body).toMatchObject({
+    decisions: { seats: { rule: "selected" } },
+  })
+  // Later events win per key, whatever order they arrive in.
+  await change("$identify", t + 300, { $unset: ["plan"] })
+  await change("$identify", t + 250, { $set: { plan: "trial", country: "US" } })
+  expect(await context()).toEqual({
+    country: "US",
+    favorite_hymn: "Abide",
+    workspace: "w-1",
     audiences: [],
   })
-  expect(
-    (await run(enrich(env, "traits", { ...buyer, attributes: { country: "NZ" } }))).attributes?.country,
-  ).toBe("NZ")
-  await hit("traits", buyer, "$identify", "unset", t + 300, { $unset: ["plan"] })
-  await hit("traits", buyer, "$identify", "stale", t + 250, { $set: { plan: "trial" } })
-  expect((await run(enrich(env, "traits", buyer))).attributes?.plan).toBeUndefined()
-  const clock = vi.spyOn(Date, "now").mockReturnValue(t + 31 * 24 * hour)
-  try {
-    expect((await run(enrich(env, "traits", buyer))).attributes).toEqual({ audiences: [] })
-    await purgeAudiences(env)
-    expect(
-      await env.DB.prepare("SELECT COUNT(*) AS n FROM audience_traits WHERE env='traits'").first("n"),
-    ).toBe(0)
-  } finally {
-    clock.mockRestore()
+  // A value too large for an evaluation is left out rather than failing it.
+  await change("$set", t + 400, { $set: { favorite_hymn: "a".repeat(5000) } })
+  expect(await context()).toEqual({ country: "US", workspace: "w-1", audiences: [] })
+  const session = await api("sessiontoken", key, {
+    context: buyer,
+    keys: ["seats"],
+    origin: "https://app.test",
+    allowEvents: true,
+  })
+  const spoof = { event: "view", uuid: "spoof", properties: { $set: { country: "NZ" } } }
+  const browser = (body: object) => api("browser/capture", session.body.token as string, body)
+  expect((await browser({ ...spoof, properties: {} })).status).toBe(200)
+  expect((await browser({ ...spoof, uuid: "spoof-2" })).status).toBe(400)
+  expect((await context())?.country).toBe("US")
+  const erase = { op: "erase", id: buyer.id, confirmed: true }
+  expect((await api("privacy", owner, erase)).status).toBe(200)
+  expect(await context()).toEqual({ audiences: [] })
+})
+
+it("finishes a profile change when the first attempt stopped after its commit", async () => {
+  const body = { event: "$identify", uuid: "interrupted", properties: { $set: { plan: "pro" } } }
+  const applied: unknown[] = []
+  let down = true
+  const profile = {
+    erase: async () => {},
+    confirm: async () => {},
+    apply: async (changes: Change[]) => {
+      if (down) throw Error("Object unavailable")
+      applied.push(...changes)
+      return { changes, refused: [] }
+    },
   }
+  const broken = { ...env, PROFILES: { idFromName: String, getByName: () => profile } }
+  const attempt = () => run(capture(broken, "interrupted", buyer, body))
+  await expect(attempt()).rejects.toMatchObject({ status: 503 })
+  down = false
+  expect(await attempt()).toMatchObject({ duplicate: true })
+  expect(applied).toMatchObject([{ event: "$identify", set: { plan: "pro" }, explicit: true }])
 })
 
 it("compares encrypted opt-in samples, reproduces bounded event metrics and returns only aggregate planning evidence", async () => {
@@ -306,25 +395,10 @@ it("compares encrypted opt-in samples, reproduces bounded event metrics and retu
 
 it("keeps browser and server provenance distinct across the release, SDK and capture routes", async () => {
   const name = "secure"
-  async function api(
-    path: string,
-    token: string,
-    payload?: unknown,
-    method = payload === undefined ? "GET" : "POST",
-  ) {
-    const result = await runtime.dispatchFetch("https://flags.test/v1/" + name + "/" + path, {
-      method,
-      headers: {
-        Authorization: "Bearer " + token,
-        "Content-Type": "application/json",
-        Origin: "https://app.test",
-      },
-      body: JSON.stringify(payload),
-    })
-    return { status: result.status, body: (await result.json()) as Record<string, unknown> }
-  }
+  const api = client(name)
   const key = (await api("key", owner)).body.key as string
   const config = draft("readers@1")
+  config.segments.basic = { path: "attributes.plan", op: "eq", value: "basic" }
   const publish = { version: 0, config, message: "Target existing readers" }
   expect((await api("config", owner, publish, "PUT")).status).toBe(409)
   const audience = {

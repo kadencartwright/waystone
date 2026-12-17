@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { randomUUID } from "node:crypto"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createClient } from "@waystone/server"
 import { createBrowserClient } from "@waystone/browser"
@@ -19,6 +22,8 @@ test("consent, identity authority and erasure across local Workers", async (t) =
   const name = project.id
   const change = (dir) => process.chdir(fileURLToPath(new URL("../apps/" + dir + "/", import.meta.url)))
   const cwd = process.cwd()
+  const registry = await mkdtemp(join(tmpdir(), "waystone-registry-"))
+  const warehouse = "0".repeat(32) + "_lake"
   let flags,
     ingest,
     failPrepare = false,
@@ -26,19 +31,27 @@ test("consent, identity authority and erasure across local Workers", async (t) =
   try {
     change("ingest")
     const { local: collector } = await import("../apps/ingest/tests/local.ts")
-    ingest = await collector([project])
+    ingest = await collector([project], undefined, registry)
     change("flags")
     const { local } = await import("../apps/flags/scripts/local.ts")
-    const bridgeOrigin = "https://journal.invalid"
+    const bridgeOrigin = "https://ingest.invalid"
     flags = await local({
+      registry,
+      sources: JSON.stringify({
+        [name]: { identities: { kind: "lake-identities", warehouse, token: "local-only-sql-token" } },
+      }),
       admin: owner,
       secret: randomUUID(),
       bridges: { [name]: { origin: bridgeOrigin, key: project.bridgeKey, erasureKey: project.erasureKey } },
       outboundService: {
         type: "fetcher",
         handler: async (req) => {
-          assert.equal(new URL(req.url).origin, bridgeOrigin)
           const body = await req.text()
+          if (new URL(req.url).origin === "https://api.sql.cloudflarestorage.com") {
+            const rows = await ingest.lake.query(JSON.parse(body).query)
+            return Response.json({ success: true, result: { rows } })
+          }
+          assert.equal(new URL(req.url).origin, bridgeOrigin)
           if (failPrepare && JSON.parse(body).op === "prepare") throw Error("simulated outage")
           if (failPurge && JSON.parse(body).op === "purge") throw Error("simulated outage")
           return ingest.mf.dispatchFetch(req.url, {
@@ -65,6 +78,7 @@ test("consent, identity authority and erasure across local Workers", async (t) =
     const key = (await call("key")).key
     const server = createClient({ origin, environment: name, key })
     const flagsConfig = structuredClone(sampleConfig)
+    flagsConfig.segments.professional = { path: "attributes.plan", op: "eq", value: "pro" }
     flagsConfig.analytics = { sampleRate: 10000, retentionDays: 2 }
     flagsConfig.flags[1].browser = true
     await call("config", { config: flagsConfig, version: 0, message: "Consent test" })
@@ -163,7 +177,7 @@ test("consent, identity authority and erasure across local Workers", async (t) =
       },
     )
     await t.test(
-      "traits await confirmation, a conflicting link cannot replace prior account-only traits",
+      "traits wait for ingestion, and a conflicting link moves nobody's device",
       async () => {
         await server.capture({ id: alias }, { event: "Before login", sample: true })
         await server.identify(ctx, { anonymousId: alias, set: { plan: "pro" } })
@@ -171,14 +185,17 @@ test("consent, identity authority and erasure across local Workers", async (t) =
         assert.equal((await server.context({ id: unit })).attributes.plan, undefined)
         assert.deepEqual((await flush()).lanes, [])
         assert.equal((await server.context({ id: unit })).attributes.plan, "pro")
-        await server.identify({ id: "bob" }, { anonymousId: alias, set: { plan: "pro" } })
-        await server.identify({ id: "alice" }, { anonymousId: alias, set: { plan: "pro" } })
-        await server.identify({ id: "independent" }, { set: { plan: "starter" } })
         assert.equal((await server.context({ id: "bob" })).attributes.plan, "free")
-        assert.equal((await flush()).lanes[0].stopped, 2)
+        await ingest.fold(project)
+        // Bob claims a device that already belongs to the first account. The
+        // claim loses. What Bob's own session said about Bob still applies.
+        await server.identify({ id: "bob" }, { anonymousId: alias, set: { plan: "starter" } })
         assert.equal((await server.context({ id: "bob" })).attributes.plan, "free")
-        assert.equal((await server.context({ id: "alice" })).attributes.plan, undefined)
-        assert.equal((await server.context({ id: "independent" })).attributes.plan, "starter")
+        assert.deepEqual((await flush()).lanes, [])
+        assert.equal((await server.context({ id: "bob" })).attributes.plan, "starter")
+        assert.equal((await server.context({ id: alias })).attributes.plan, undefined)
+        await ingest.fold(project)
+        assert.equal((await ingest.admin("resolve", project, "bob")).properties.plan, "starter")
         assert.equal((await ingest.admin("resolve", project, alias)).person_id, unit)
       },
     )
@@ -190,7 +207,7 @@ test("consent, identity authority and erasure across local Workers", async (t) =
       await call("privacy", { ...op, scope: "historical" }, 409)
       assert.equal((await call("privacy", status)).erasure, null)
       // An ambiguous failure keeps the safety block. A definitive rejection
-      // must release it, even if the first attempt could not reach the journal.
+      // must release it, even if the first attempt could not reach ingestion.
       failPrepare = true
       await call("privacy", { ...op, id: alias }, 503)
       assert.equal(await count("erasures"), 1)
@@ -198,7 +215,7 @@ test("consent, identity authority and erasure across local Workers", async (t) =
       await call("privacy", { ...op, id: alias }, 409)
       assert.equal(await count("erasures"), 0)
       const forbidden = await ingest.mf.dispatchFetch(
-        "https://journal.invalid/internal/" + name + "/erasure",
+        "https://ingest.invalid/internal/" + name + "/erasure",
         {
           method: "POST",
           headers: { Authorization: "Bearer " + project.bridgeKey, "Content-Type": "application/json" },
@@ -207,6 +224,7 @@ test("consent, identity authority and erasure across local Workers", async (t) =
       )
       assert.equal(forbidden.status, 403)
       await call("studio", { op: "refresh", name: "events" })
+      await call("studio", { op: "refresh", name: "identities" })
       await call("studio", {
         op: "model",
         name: "rollup",
@@ -261,7 +279,7 @@ test("consent, identity authority and erasure across local Workers", async (t) =
       assert.equal((await ingest.admin("resolve", project, alias)).person_id, alias)
       assert.deepEqual((await ingest.admin("resolve", project, unit)).properties, {})
       assert.equal((await server.context({ id: unit })).attributes.plan, undefined)
-      assert.equal((await server.context({ id: "bob" })).attributes.plan, "free")
+      assert.equal((await server.context({ id: "bob" })).attributes.plan, "starter")
       const remaining = await report()
       assert(!remaining.includes(unit))
       assert(!remaining.includes(alias))
@@ -281,5 +299,6 @@ test("consent, identity authority and erasure across local Workers", async (t) =
   } finally {
     process.chdir(cwd)
     await Promise.all([flags?.dispose(), ingest?.dispose()])
+    await rm(registry, { recursive: true, force: true })
   }
 })

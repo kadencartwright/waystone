@@ -11,9 +11,14 @@ export function table(
     ([key, type]) =>
       `${key} ${type === "string" ? "TEXT" : type === "float64" ? "REAL" : "INTEGER"} NOT NULL`,
   );
-  db.exec(`CREATE TABLE waymark.${name} (${cols.join(",")}) STRICT`);
+  // Cloudflare adds the arrival time to every row it stores, so two deliveries
+  // of one row are never identical.
+  db.exec(
+    `CREATE TABLE waymark.${name} (${cols.join(",")}, __ingest_ts INTEGER NOT NULL) STRICT`,
+  );
+  let arrived = 0;
   const insert = db.prepare(
-    `INSERT INTO waymark.${name} VALUES (${cols.map(() => "?").join(",")})`,
+    `INSERT INTO waymark.${name} VALUES (${cols.map(() => "?").join(",")}, ?)`,
   );
   return (row: Record<string, string | boolean | number>) => {
     insert.run(
@@ -21,6 +26,7 @@ export function table(
         const value = row[key];
         return typeof value === "boolean" ? Number(value) : value;
       }),
+      ++arrived,
     );
   };
 }

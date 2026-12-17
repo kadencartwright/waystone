@@ -76,9 +76,9 @@ Use a fresh event ID for each new action and keep it stable on retries. A view e
 | [Flags](apps/flags/README.md) | Effect Worker and D1. Owns releases, typed decisions, trusted targeting context, enrollments, outcomes, reports and approval evidence. |
 | [Console](apps/console/src/main.ts) | The flags Worker serves the Effect UI application and a [separate viewer](apps/console/src/shared.ts) for shared dashboards. |
 | [Shared protocol](packages/protocol/src/index.ts) | Both Workers validate the same product event shape and apply the same identity and property redaction rules. |
-| [Ingestion](apps/ingest/README.md) | Effect Worker and a SQLite Durable Object per project. Reconciles identity links, deduplicates events and delivers product events and identity history to Basin. A separate authenticated stream takes release and experiment facts. |
+| [Ingestion](apps/ingest/README.md) | Effect Worker. Sends product events and identity facts straight to Basin and keeps each person's traits in a SQLite Durable Object, with a copy in D1 for flag checks. An hourly fold links identities. A separate authenticated stream takes release and experiment facts. |
 | [Studio](docs/studio.md) | A Durable Object per environment manages recent SQLite data, versioned models, metric definitions and publication of larger Iceberg datasets. New SQL queries use Basin to read Iceberg. Saved queries serve dashboards and endpoints. |
-| [Warehouse readers](apps/ingest/docs/bridge.md) | Three Iceberg tables on R2. SQL resolves current and historical identities, joins events to exposures, checks for conflicting retries and reads accepted outcomes. |
+| [Warehouse readers](apps/ingest/docs/bridge.md) | Five Iceberg tables on R2. SQL resolves current identities, applies opt-outs and erasures, joins events to exposures, checks for conflicting retries and reads accepted outcomes. |
 
 Each Alchemy deployment pair represents a tenant. An environment maps to the same stable project ID on ingestion. The Workers scale and deploy separately. The sealed experiment design and the D1 transaction determine official credit. A later identity merge can change an analytical grouping without moving the original experiment unit.
 

@@ -4,15 +4,23 @@ export interface Workload {
   baselineUsd: number;
   eventsPerRequest: number;
   workerCpuMs: number;
-  // Total for both streams, including identity snapshots and replays.
+  // Total for every stream, including identity rows and replays.
   bytesPerEvent: number;
   storedFraction: number;
   monthsStored: number;
-  // Extra SQLite rows for profile changes, links and indexes per event.
-  identityWrites: number;
-  alarms: number;
-  activeProjects: number;
-  journalGB: number;
+  // The share of requests that carry traits. Each calls one user's object.
+  traitShare: number;
+  // Calls that found a value that differs, and so wrote and were confirmed.
+  profileChanges: number;
+  // Wall time of one object call.
+  objectMs: number;
+  // Calls that only read. Here, the opt-out list once a minute per isolate.
+  readCalls: number;
+  profileGB: number;
+  // Hourly, for every project together.
+  foldRuns: number;
+  // Compressed data that the queries of one fold run scan.
+  foldScanGB: number;
   catalogOps: number;
   objects: number;
   scansGB: number;
@@ -26,10 +34,13 @@ export const standard: Workload = {
   bytesPerEvent: 5_000,
   storedFraction: 0.35,
   monthsStored: 12,
-  identityWrites: 0.15,
-  alarms: 3_500_000,
-  activeProjects: 6,
-  journalGB: 10,
+  traitShare: 0.83,
+  profileChanges: 3_000_000,
+  objectMs: 10,
+  readCalls: 1_000_000,
+  profileGB: 5,
+  foldRuns: 720,
+  foldScanGB: 5,
   catalogOps: 1_500_000,
   objects: 1_200_000,
   scansGB: 0,
@@ -42,24 +53,30 @@ export function estimate(w: Workload) {
     if (!Number.isFinite(value) || value < 0)
       throw new Error("Invalid cost parameter");
   }
-  if (w.eventsPerRequest < 1 || !w.events || !w.baselineUsd)
+  if (w.eventsPerRequest < 1 || w.traitShare > 1 || !w.events || !w.baselineUsd)
     throw new Error("Expected positive events, spend and batch size");
   const requests = Math.ceil(w.events / w.eventsPerRequest);
   const gb = (w.bytesPerEvent * w.events) / 1e9;
   const storage = gb * w.storedFraction * w.monthsStored;
-  // One receipt, one expiry. One outbox insert and delete per request.
-  // Budget four more writes per flush (checkpoint and alarm operations).
-  const rows = (2 + w.identityWrites) * w.events + requests * 2 + w.alarms * 4;
+  const calls = Math.ceil(requests * w.traitShare);
+  const objects = calls + w.profileChanges + w.readCalls;
+  // A change writes the traits, the unsent report and an alarm, then clears
+  // the last two.
+  const rows = w.profileChanges * 5;
+  // The copy in D1. A new user also adds an index row, so count two for each.
+  const copies = w.profileChanges * 2;
   const parts = {
     plan: 5,
     workerRequests: excess(millions(requests), 10) * 0.3,
     workerCpu: excess(millions(requests * w.workerCpuMs), 30) * 0.02,
-    durableRequests: excess(millions(requests + w.alarms), 1) * 0.15,
+    durableRequests: excess(millions(objects), 1) * 0.15,
     durableTime:
-      (excess(0.128 * w.activeProjects * 30 * 86400, 400000) * 12.5) / 1e6,
+      (excess((0.128 * objects * w.objectMs) / 1000, 400000) * 12.5) / 1e6,
     writes: excess(millions(rows), 50),
-    reads: excess(millions(w.events * 100), 25000) * 0.001,
-    journal: excess(w.journalGB, 5) * 0.2,
+    reads: excess(millions(calls * 3), 25000) * 0.001,
+    profiles: excess(w.profileGB, 5) * 0.2,
+    copyWrites: excess(millions(copies), 50),
+    copies: excess(w.profileGB, 5) * 0.75,
     transform: excess(gb, 50) * 0.04,
     iceberg: excess(gb, 50) * 0.06,
     catalog: excess(millions(w.catalogOps), 1) * 9,
@@ -67,7 +84,7 @@ export function estimate(w: Workload) {
     r2: excess(Math.ceil(storage), 10) * 0.0185,
     r2Writes: excess(millions(w.objects), 1) * 4.5,
     r2Reads: excess(millions(w.objects * 4), 10) * 0.36,
-    sql: excess(w.scansGB, 10) * 0.0025,
+    sql: excess(w.scansGB + w.foldRuns * w.foldScanGB, 10) * 0.0025,
   };
   const total = Object.values(parts).reduce((sum, v) => sum + v, 0);
   return {
@@ -76,7 +93,9 @@ export function estimate(w: Workload) {
     requests,
     uncompressedGB: gb,
     storedGB: storage,
-    rowsWritten: Math.ceil(rows),
+    objectCalls: objects,
+    rowsWritten: rows,
+    copyRows: copies,
     ratio: w.baselineUsd / total,
     meetsTarget: total <= w.baselineUsd / 10,
   };

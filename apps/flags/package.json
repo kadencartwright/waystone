@@ -14,7 +14,7 @@
     "check": "pnpm typecheck && pnpm build && pnpm test",
     "test:console": "node scripts/test-console.ts && node scripts/test-governance-console.ts && node scripts/test-numeric-console.ts && node scripts/test-delivery-console.ts && node scripts/test-audiences.ts && node scripts/test-waystone.ts && node scripts/test-studio.ts && node scripts/test-charts.ts",
     "test:browser": "node scripts/test-browser.ts",
-    "test:alchemy": "ALCHEMY_TELEMETRY_DISABLED=1 ALCHEMY_DISABLE_VERSION_CHECK=1 node scripts/test-alchemy.ts && tsx scripts/test-local-basin.ts",
+    "test:alchemy": "ALCHEMY_TELEMETRY_DISABLED=1 ALCHEMY_DISABLE_VERSION_CHECK=1 node scripts/test-alchemy.ts && tsx scripts/test-local-basin.ts && tsx scripts/test-lake-engine.ts",
     "test:dotnet": "node scripts/test-dotnet.ts",
     "deploy": "pnpm --filter @waystone/console build && alchemy deploy",
     "plan": "alchemy plan",

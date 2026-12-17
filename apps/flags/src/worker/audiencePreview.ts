@@ -7,6 +7,7 @@ import type { Config, Experiment, Json } from "@waystone/core/types"
 import { dbCall, fault, json, mac, validated, type Env } from "./common.js"
 import { auditStatement, type Actor } from "./governance.js"
 import { latest, writeBatch } from "./releases.js"
+import { needs } from "./profiles.js"
 import { businessIds, DAY, dimensions, HOUR, measures, readSample, SAMPLE_TTL } from "./audienceProjection.js"
 
 type Observation = { subject: string; event: string; details: string; at: number; id: string }
@@ -130,7 +131,14 @@ export const preview = (
     const now = Date.now()
     const keys = new Set([...before.config.flags, ...config.flags].map((f) => f.key))
     const max = Math.min(limit, Math.floor(100_000 / Math.max(1, keys.size)))
-    const sample = yield* readSample(env, name, now, max, audience)
+    const sample = yield* readSample(
+      env,
+      name,
+      now,
+      max,
+      [...new Set([...needs(before.config).traits, ...needs(config).traits])],
+      audience,
+    )
     const result = sample.length
       ? yield* validated(() =>
           compareReleases(

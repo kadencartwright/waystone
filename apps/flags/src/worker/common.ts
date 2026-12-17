@@ -1,5 +1,6 @@
 import { readText } from "./body.js"
 import type { LakeEnv } from "./lake.js"
+import type { Profiles } from "./profiles.js"
 import type { SubtleCrypto as WorkerCrypto } from "@cloudflare/workers-types"
 import * as Data from "effect/Data"
 import * as Effect from "effect/Effect"
@@ -10,6 +11,10 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 export interface Env extends LakeEnv {
   DB: D1Database
   STUDIO?: DurableObjectNamespace
+  PROFILES?: Profiles
+  INGEST_PROFILES?: Profiles
+  // The ingestion Worker's D1, with the traits of every connected environment.
+  INGEST_DB?: D1Database
   WAYSTONE_SOURCES?: string
   ADMIN_TOKEN: string
   UNIT_SECRET: string
@@ -18,6 +23,20 @@ export interface Env extends LakeEnv {
   BRIDGES?: string
   INGEST?: Fetcher
 }
+
+// Where a read goes. `Env` itself reads the primary databases.
+export interface Reads {
+  DB: Pick<D1Database, "prepare">
+  INGEST_DB?: Pick<D1Database, "prepare">
+}
+
+// The closest replicas. They are usually a fraction of a second behind, with no
+// promise of it. Use one value for a whole request: later reads then never see
+// an older database than earlier ones.
+export const nearest = (env: Env): Reads => ({
+  DB: env.DB.withSession("first-unconstrained"),
+  INGEST_DB: env.INGEST_DB?.withSession("first-unconstrained"),
+})
 
 export class Fault extends Data.TaggedError("Fault")<{
   status: number

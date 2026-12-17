@@ -5,7 +5,13 @@ import { Stack, inMemoryState, type StackSpec } from "alchemy";
 import { evaluate, upstreamAny } from "alchemy/Output";
 import { Effect, Redacted } from "effect";
 import { resources } from "@waystone/infra/ingestion";
-import { eventFields, identityFields, factFields } from "@waystone/protocol/contract";
+import {
+  denialFields,
+  eventFields,
+  factFields,
+  identityFactFields,
+  identityFields,
+} from "@waystone/protocol/contract";
 
 test("Alchemy routes private streams to distinct Iceberg tables before exposing ingestion", async () => {
   // Register the actual declarations against an empty stack. No provider,
@@ -19,7 +25,11 @@ test("Alchemy routes private streams to distinct Iceberg tables before exposing 
     output: {},
   };
   await Effect.runPromise(
-    resources(Redacted.make("[]"), Redacted.make("fake-token")).pipe(
+    resources(
+      Redacted.make("[]"),
+      Redacted.make("fake-token"),
+      Redacted.make("fake-sql-token"),
+    ).pipe(
       Effect.provideService(Stack, stack),
       Effect.provideService(Providers, {
         kind: "ProviderCollection",
@@ -34,8 +44,21 @@ test("Alchemy routes private streams to distinct Iceberg tables before exposing 
     stack.bindings.Ingest.map(({ sid, data }) => [sid, data.bindings[0]]),
   );
   assert.equal(bindings.PROJECTS.type, "secret_text");
-  assert.equal(bindings.JOURNALS.className, "Journal");
-  assert.equal(bindings.JOURNALS.storage, "sqlite");
+  assert.equal(bindings.BASIN_SQL_TOKEN.type, "secret_text");
+  for (const [name, className] of [
+    ["PROFILES", "Profile"],
+    ["CONTROL", "Control"],
+  ]) {
+    assert.equal(bindings[name].className, className);
+    assert.equal(bindings[name].storage, "sqlite");
+  }
+  assert.equal(bindings.DB.type, "d1");
+  assert.deepEqual(Object.keys(upstreamAny(bindings.DB)), ["Profiles"]);
+  assert.deepEqual(graph.Profiles.Props, {
+    migrations: "./migrations",
+    readReplication: { mode: "auto" },
+  });
+  assert.deepEqual(graph.Ingest.Props.crons, ["17 * * * *"]);
   assert.equal(graph.Ingest.Props.assets.directory, "./public");
   assert.deepEqual(Object.keys(upstreamAny(graph.Catalog.Props)), ["Lake"]);
   for (const resource of Object.values(graph))
@@ -43,7 +66,9 @@ test("Alchemy routes private streams to distinct Iceberg tables before exposing 
 
   for (const [name, fields] of Object.entries({
     events: eventFields,
+    identity_facts: identityFactFields,
     identities: identityFields,
+    denials: denialFields,
     facts: factFields,
   })) {
     const stream = graph[`${name}Stream`];

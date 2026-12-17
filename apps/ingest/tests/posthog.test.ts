@@ -1,45 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PostHog } from "posthog-node";
-import type { Capture } from "@waystone/protocol/contract";
-import handler, { type Collector } from "../src/handler.ts";
+import handler from "../src/handler.ts";
+import { stubbed } from "./stubbed.ts";
 
 test("posthog-node sends a gzip v1 batch and accepts Waymark's per-UUID receipts", async () => {
   const key = "phc_offline_test_key";
   const session = "0192780a-ce8a-71d1-87ce-07414128d002";
   const uuid = "0192780a-ce8a-71d1-87ce-07414128d003";
-  const captured: Capture[] = [];
-  const projects: string[] = [];
-  const env: Collector = {
-    FACTS: {
-      async send() {
-        assert.fail("unexpected fact delivery");
-      },
-    },
-    PROJECTS: JSON.stringify([{ id: "reader", key }]),
-    JOURNALS: {
-      getByName(name) {
-        assert.equal(name, "reader");
-        return {
-          async status() {
-            assert.fail("unexpected status lookup");
-          },
-          async resolve() {
-            assert.fail("unexpected identity lookup");
-          },
-          async retry() {
-            assert.fail("unexpected manual retry");
-          },
-          async ingest(events, projectId, _now, trusted) {
-            assert(trusted);
-            projects.push(projectId);
-            captured.push(...events);
-            return { accepted: events.length, duplicates: 0, conflicts: 0 };
-          },
-        };
-      },
-    },
-  };
+  const { env, ctx, events, identityFacts } = stubbed([{ id: "reader", key }]);
 
   const responses: Response[] = [];
   const errors: unknown[] = [];
@@ -56,7 +25,7 @@ test("posthog-node sends a gzip v1 batch and accepts Waymark's per-UUID receipts
       );
       assert.equal(request.headers.get("authorization"), "Bearer " + key);
       assert.equal(request.headers.get("content-encoding"), "gzip");
-      const response = await handler.fetch(request, env);
+      const response = await handler.fetch(request, env, ctx);
       responses.push(response.clone());
       return response;
     },
@@ -85,7 +54,7 @@ test("posthog-node sends a gzip v1 batch and accepts Waymark's per-UUID receipts
   }
 
   assert.deepEqual(errors, []);
-  assert.deepEqual(projects, ["reader"]);
+  assert(events.every((e) => e.project_id === "reader"));
   assert.equal(responses.length, 1);
   assert.equal(responses[0].ok, true);
   const { results } = (await responses[0].json()) as {
@@ -93,22 +62,30 @@ test("posthog-node sends a gzip v1 batch and accepts Waymark's per-UUID receipts
   };
   assert.deepEqual(
     Object.keys(results).sort(),
-    captured.map((e) => e.uuid).sort(),
+    events.map((e) => e.uuid).sort(),
   );
   assert(Object.values(results).every((item) => item.result === "ok"));
   assert.deepEqual(
-    captured.map((e) => e.event),
+    events.map((e) => e.event),
     ["article_opened", "$identify", "$create_alias"],
   );
-  const [opened, identified, alias] = captured;
+  const opened = events[0];
   assert.equal(opened.uuid, uuid);
-  assert.equal(opened.processProfile, false);
-  assert.equal(opened.properties.article_id, "art-17");
-  assert.equal(opened.properties.$session_id, session);
-  assert.equal(identified.distinctId, "acct-20");
-  assert.equal(identified.anonymousId, "anon-1");
-  assert.deepEqual(identified.set, { plan: "pro" });
-  assert.deepEqual(identified.setOnce, { acquisition: "organic" });
-  assert.equal(alias.distinctId, "acct-20");
-  assert.equal(alias.alias, "legacy-20");
+  assert.equal(opened.session_id, session);
+  assert.equal(JSON.parse(opened.properties_json).article_id, "art-17");
+  // The event that opted out of person processing leaves no identity row.
+  assert.deepEqual(
+    identityFacts.map((f) => [
+      f.event,
+      f.distinct_id,
+      f.source_id,
+      f.set_json,
+      f.set_once_json,
+    ]),
+    [
+      ["$identify", "acct-20", "anon-1", "{}", "{}"],
+      ["$create_alias", "acct-20", "legacy-20", "{}", "{}"],
+      ["$set", "acct-20", "", '{"plan":"pro"}', '{"acquisition":"organic"}'],
+    ],
+  );
 });

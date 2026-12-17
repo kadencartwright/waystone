@@ -1,6 +1,5 @@
 import * as Effect from "effect/Effect"
 import { dbCall, fault, json, readBody, type Env } from "./common.js"
-import { confirmedProfiles } from "./audienceProjection.js"
 import { requireAdmin, type Actor } from "./governance.js"
 
 import { bridges, Ingestion } from "./ingestion.js"
@@ -8,24 +7,6 @@ import type { Bridge } from "@waystone/protocol/bridges"
 type Lane = "batch" | "facts"
 type Row = { id: number; payload: string; attempts: number }
 const lanes: Lane[] = ["batch", "facts"]
-
-// Acknowledged sign-ins advance analytical identity independently of flag
-// bucketing. The extra queue item is private to this worker and never captured
-// from SDK fields. A concurrent erasure removes the source row before this runs.
-const confirmedLinks = (db: D1Database, ids: string) =>
-  db
-    .prepare(
-      `
-  INSERT INTO studio_queue(env,payload)
-  SELECT env,json_object('confirmedLink',CAST(member AS TEXT),'distinct_id',person,'subject',subject)
-  FROM (
-    SELECT env,json_extract(payload,'$.distinct_id') person,json_extract(payload,'$.subject') subject,
-      coalesce(json_extract(payload,'$.properties.$anon_distinct_id'),json_extract(payload,'$.properties.anon_distinct_id')) member
-    FROM exports WHERE id IN (SELECT value FROM json_each(?))
-      AND json_extract(payload,'$.event')='$identify' AND json_extract(payload,'$.source')='server'
-  ) WHERE member IS NOT NULL AND CAST(member AS TEXT)<>person`,
-    )
-    .bind(ids)
 
 const deliver = Effect.fn("Exports.deliver")(function* (
   name: string,
@@ -43,19 +24,7 @@ const deliver = Effect.fn("Exports.deliver")(function* (
     name,
     lane === "batch" ? { batch: rows } : { facts: rows },
   )
-  const { accepted, duplicates = 0 } = body
-  if (
-    typeof accepted !== "number" ||
-    typeof duplicates !== "number" ||
-    accepted + duplicates !== batch.length
-  )
-    return 502
-  if (
-    ("conflicts" in body && body.conflicts !== 0) ||
-    ("warnings" in body && (!Array.isArray(body.warnings) || body.warnings.length))
-  )
-    return 409
-  return status
+  return body.accepted === batch.length ? status : 502
 })
 
 const drain = Effect.fn("Exports.drain")(function* (
@@ -92,14 +61,13 @@ const drain = Effect.fn("Exports.drain")(function* (
       Effect.catch((error) => Effect.succeed(error.status)),
     )
     if (status >= 200 && status < 300) {
-      const remove = db.prepare("DELETE FROM exports WHERE id IN (SELECT value FROM json_each(?))").bind(ids)
-      if (lane === "batch" && batch.some((r) => JSON.parse(r.payload).event === "$identify"))
-        yield* dbCall(() => db.batch([confirmedProfiles(db, ids), confirmedLinks(db, ids), remove]))
-      else yield* dbCall(() => remove.run())
+      yield* dbCall(() =>
+        db.prepare("DELETE FROM exports WHERE id IN (SELECT value FROM json_each(?))").bind(ids).run(),
+      )
       delivered += batch.length
       continue
     }
-    // A malformed payload or disputed identity must not strand its healthy
+    // A malformed payload or erased identity must not strand its healthy
     // neighbors. Retry the rejected batch as individual rows on the next lease.
     if (batch.length > 1 && [400, 409, 413, 422].includes(status)) {
       yield* dbCall(() =>

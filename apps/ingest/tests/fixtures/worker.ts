@@ -1,11 +1,9 @@
 // Workerd runs the production routes, SQLite storage, RPC and alarm handler.
-// The three private pipeline bindings alone are replaced by a controllable sink.
-import {
-  Journal as RealJournal,
-  openReceipts,
-  type Env,
-} from "../../src/journal.ts";
-import handler from "../../src/worker.ts";
+// Only the private pipeline bindings and Basin SQL are replaced.
+import { Control as RealControl } from "../../src/control.ts";
+import worker, { type Env } from "../../src/worker.ts";
+import { Profile as RealProfile } from "@waystone/protocol/profile";
+
 type LocalEnv = Env & { SINK: Fetcher };
 function stream(env: LocalEnv, name: string) {
   return {
@@ -18,36 +16,61 @@ function stream(env: LocalEnv, name: string) {
     },
   };
 }
+const bound = (env: LocalEnv) => ({
+  ...env,
+  EVENTS: stream(env, "events"),
+  IDENTITY_FACTS: stream(env, "identity_facts"),
+  IDENTITIES: stream(env, "identities"),
+  DENIALS: stream(env, "denials"),
+  FACTS: stream(env, "facts"),
+});
+
 export default {
-  fetch(request: Request, env: LocalEnv) {
-    return handler.fetch(request, { ...env, FACTS: stream(env, "facts") });
+  fetch(request: Request, env: LocalEnv, ctx: ExecutionContext) {
+    return worker.fetch(request, bound(env), ctx);
+  },
+  scheduled(event: ScheduledController, env: LocalEnv) {
+    return worker.scheduled(event, bound(env));
   },
 };
-export class Journal extends RealJournal {
-  // A test-only DO endpoint to stage prior UTC days without manipulating
-  // the host clock. The deployed class has no such endpoint.
-  override async fetch(request: Request) {
-    const today = Math.floor(Date.now() / 86400000);
-    const sql = this.ctx.storage.sql;
-    if (request.method === "POST") {
-      const old = openReceipts(sql, today - 4);
-      sql.exec(old.record, "expired", 0);
-      const recent = openReceipts(sql, today - 3);
-      sql.exec(recent.record, "protected", 0);
-    }
-    const old = sql
-      .exec(
-        "SELECT name FROM sqlite_master WHERE name=?",
-        "receipts_" + (today - 4),
-      )
-      .toArray();
-    return Response.json({ expired: old.length });
-  }
+// Test-only doors into an object, as JSON. The deployed classes have none.
+// `?slow=` holds back the next writes to D1 by that many milliseconds each.
+const slow: number[] = [];
+export class Profile extends RealProfile {
   constructor(ctx: DurableObjectState, env: LocalEnv) {
     super(ctx, {
-      ...env,
-      EVENTS: stream(env, "events"),
-      IDENTITIES: stream(env, "identities"),
+      DB: {
+        prepare: (sql: string) => ({
+          bind: (...values: unknown[]) => ({
+            async run() {
+              await scheduler.wait(slow.shift() ?? 0);
+              return env.DB.prepare(sql)
+                .bind(...values)
+                .run();
+            },
+          }),
+        }),
+      } as unknown as D1Database,
     });
+  }
+  override async fetch(request: Request) {
+    const wait = new URL(request.url).searchParams.get("slow");
+    if (wait) slow.push(...wait.split(",").map(Number));
+    if (request.method === "DELETE")
+      return this.erase().then(
+        () => new Response(),
+        () => new Response(null, { status: 503 }),
+      );
+    const changes = (await request.json()) as Parameters<
+      RealProfile["apply"]
+    >[0];
+    return Response.json(
+      changes.length ? await this.apply(changes) : this.read(),
+    );
+  }
+}
+export class Control extends RealControl {
+  constructor(ctx: DurableObjectState, env: LocalEnv) {
+    super(ctx, bound(env));
   }
 }

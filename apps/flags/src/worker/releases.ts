@@ -7,34 +7,58 @@ import { releaseFact } from "./facts.js"
 import { activationKey, bindings, metricsFor } from "@waystone/core/measurement"
 import { hookStatement } from "./hooks.js"
 import { exportBuffer } from "./ingestion.js"
-import { conflict, dbCall, fault, validated, type Env } from "./common.js"
+import { conflict, dbCall, fault, validated, type Env, type Reads } from "./common.js"
 
-type Release = { version: number; config: Config }
+export type Release = { version: number; config: Config }
 type Stored = { version: number; config: string }
 
-// Keep only completed reads. A cross-request promise can leak I/O between Worker requests.
-const cache = new Map<string, { release: Release; expires: number }>()
+export const latest = (db: Reads["DB"], name: string) =>
+  dbCall(() =>
+    db
+      .prepare("SELECT version, config FROM releases WHERE env = ? ORDER BY version DESC LIMIT 1")
+      .bind(name)
+      .first<Stored>(),
+  ).pipe(
+    Effect.map((row): Release =>
+      row
+        ? { version: row.version, config: JSON.parse(row.config) }
+        : { version: 0, config: { flags: [], segments: {} } },
+    ),
+  )
 
-export const latest = (db: D1Database, name: string, cached = false) =>
+// How long a flag check uses a release without asking again, and how old the
+// one it answers with may get while this Worker fetches the next.
+const CURRENT_MS = 5_000
+const STALE_MS = 30_000
+// Keep only completed reads. A cross-request promise can leak I/O between Worker requests.
+const cache = new Map<string, { release: Release; at: number; expires: number }>()
+
+export const refresh = (db: Reads["DB"], name: string) =>
   Effect.gen(function* () {
-    const now = Date.now()
-    const hit = cache.get(name)
-    if (cached && hit && now < hit.expires) return hit.release
-    const row = yield* dbCall(() =>
-      db
-        .prepare("SELECT version, config FROM releases WHERE env = ? ORDER BY version DESC LIMIT 1")
-        .bind(name)
-        .first<Stored>(),
-    )
-    const release: Release = row
-      ? { version: row.version, config: JSON.parse(row.config) }
-      : { version: 0, config: { flags: [], segments: {} } }
-    if (cached && release.version >= (cache.get(name)?.release.version ?? 0)) {
-      if (cache.size >= 16) cache.delete(cache.keys().next().value!)
-      cache.set(name, { release, expires: now + 5000 })
-    }
+    const at = Date.now()
+    const release = yield* latest(db, name)
+    const held = cache.get(name)
+    // Replicas differ. Having seen a release, never go back to an older one.
+    if (held && held.release.version > release.version) return held.release
+    if (!held && cache.size >= 16) cache.delete(cache.keys().next().value!)
+    cache.set(name, { release, at, expires: at + CURRENT_MS })
     return release
   })
+
+// The release to answer with right now, or nothing if it must be read first.
+// `later` keeps a request alive for work its answer does not wait for.
+export function remembered(db: Reads["DB"], name: string, later?: (work: Promise<unknown>) => void) {
+  const held = cache.get(name)
+  const now = Date.now()
+  if (!held) return
+  if (now >= held.expires) {
+    if (!later || now - held.at >= STALE_MS) return
+    // One request a second tries, however many arrive.
+    held.expires = now + 1_000
+    later(Effect.runPromise(refresh(db, name)).catch(() => {}))
+  }
+  return held.release
+}
 
 // A poll with an unchanged ETag reads only the version across the D1 binding.
 export const snapshot = (db: D1Database, name: string, previous: string | null) =>

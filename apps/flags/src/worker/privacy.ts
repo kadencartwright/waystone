@@ -6,6 +6,7 @@ import { dbCall, fault, json, readBody, unitHash, type Env } from "./common.js"
 import { subjectId } from "./facts.js"
 import { audienceSubject } from "./audienceProjection.js"
 import { auditStatement, requireAdmin, type Actor } from "./governance.js"
+import { eraseTraits } from "./profiles.js"
 import { listSources } from "./sources.js"
 import type { Erase } from "./warehousePrivacy.js"
 
@@ -116,13 +117,9 @@ const purge = Effect.fn("Privacy.purge")(function* (
         ON CONFLICT(env,subject) DO UPDATE SET erased=1`,
           )
           .bind(name, rows),
-        ...[
-          "audience_members",
-          "audience_hits",
-          "audience_samples",
-          "audience_observations",
-          "audience_traits",
-        ].map((t) => db.prepare("DELETE FROM " + t + " " + selector).bind(name, JSON.stringify(audiences))),
+        ...["audience_members", "audience_hits", "audience_samples", "audience_observations"].map((t) =>
+          db.prepare("DELETE FROM " + t + " " + selector).bind(name, JSON.stringify(audiences)),
+        ),
         ...["capture_receipts", "evaluations"].map((t) =>
           db.prepare("DELETE FROM " + t + " " + selector).bind(name, subjectList),
         ),
@@ -131,6 +128,7 @@ const purge = Effect.fn("Privacy.purge")(function* (
         ),
       ]),
     )
+    yield* eraseTraits(env, name, members)
     for (let i = 0; i < units.length; i += 500) {
       yield* dbCall(() =>
         db

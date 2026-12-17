@@ -3,30 +3,12 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Window } from "happy-dom";
-import type { Capture } from "@waystone/protocol/contract";
-import handler, { type Collector } from "../src/handler.ts";
+import handler from "../src/handler.ts";
+import { stubbed } from "./stubbed.ts";
 
 test("posthog-js sends an identify and a pagehide batch through the capture handler offline", async () => {
   const key = "phc_synthetic_write_key";
-  const events: Capture[] = [];
-  const journal = {
-    async ingest(rows: Capture[]) {
-      events.push(...rows);
-      return { accepted: rows.length, duplicates: 0, conflicts: 0 };
-    },
-    async resolve() {},
-    async status() {},
-    async retry() {},
-  };
-  const env: Collector = {
-    FACTS: {
-      async send() {
-        assert.fail("unexpected fact delivery");
-      },
-    },
-    PROJECTS: JSON.stringify([{ id: "demo", key }]),
-    JOURNALS: { getByName: () => journal },
-  };
+  const { env, ctx, events, identityFacts } = stubbed([{ id: "demo", key }]);
   const browser = new Window({
     url: "https://app.invalid/read?token=private&utm_source=campaign",
     settings: {
@@ -57,6 +39,7 @@ test("posthog-js sends an identify and a pagehide batch through the capture hand
       return handler.fetch(
         new Request(url, { ...init, method: "POST", body }),
         env,
+        ctx,
       );
     })();
     requests.push(pending);
@@ -126,16 +109,25 @@ test("posthog-js sends an identify and a pagehide batch through the capture hand
     for (const response of responses) assert.equal(response.status, 200);
     assert.equal(events.length, 4);
     const byName = Object.fromEntries(events.map((e) => [e.event, e]));
-    assert.equal(byName.article_opened.distinctId, anonymous);
-    assert.equal(byName.article_opened.processProfile, false);
-    assert.equal(byName.article_saved.distinctId, "account-42");
-    assert.equal(byName.article_saved.identified, true);
-    assert.equal(byName.$identify.anonymousId, anonymous);
-    assert.equal(byName.$identify.set.plan, "pro");
-    assert.equal(byName.$identify.setOnce.source, "organic");
-    assert.equal(byName.$create_alias.alias, "legacy-42");
+    assert.equal(byName.article_opened.distinct_id, anonymous);
+    assert.equal(byName.article_opened.is_identified, false);
+    assert.equal(byName.article_saved.distinct_id, "account-42");
+    assert.equal(byName.article_saved.is_identified, true);
+    const links = identityFacts.filter((f) => f.source_id);
+    assert.deepEqual(
+      // The page hides while the first request is still compressing.
+      links.map((f) => [f.event, f.distinct_id, f.source_id]).sort(),
+      [
+        ["$create_alias", "account-42", "legacy-42"],
+        ["$identify", "account-42", anonymous],
+      ],
+    );
+    const traits = identityFacts.filter((f) => f.event === "$set");
+    assert(traits.every((f) => f.distinct_id === "account-42"));
+    assert.equal(JSON.parse(traits[0].set_json).plan, "pro");
+    assert.equal(JSON.parse(traits[0].set_once_json).source, "organic");
     assert.doesNotMatch(
-      JSON.stringify(events),
+      JSON.stringify([events, identityFacts]),
       /private|phc_synthetic_write_key/,
     );
   } finally {

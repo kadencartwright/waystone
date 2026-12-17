@@ -1,0 +1,371 @@
+// Everything about a project that must be consistent and is rarely touched:
+// who has opted out or been erased, and where the identity fold has got to.
+// No event passes through here. Capture reads the opt-out list at most once a
+// minute per isolate.
+import { DurableObject } from "cloudflare:workers";
+import type { Pipeline } from "cloudflare:pipelines";
+import type { DenialRow, IdentityRow } from "@waystone/protocol/contract";
+import { basin, type Query, type SqlEnv } from "./basin.ts";
+import { foldRun, members, resolve, visible } from "./foldRun.ts";
+
+export interface ControlEnv extends SqlEnv {
+  IDENTITIES: Pipeline<IdentityRow>;
+  DENIALS: Pipeline<DenialRow>;
+}
+export interface Denials {
+  revision: number;
+  consent: string[];
+  erased: string[];
+}
+export type PrivacyResult =
+  { ids: string[] } | { status: number; message: string };
+type Run = {
+  from: number;
+  to: number;
+  rows: number;
+  sentAt: number;
+  // Facts were left over, so go on as soon as these rows are visible.
+  more: boolean;
+};
+type Stream = "IDENTITIES" | "DENIALS";
+
+const MINUTE = 60_000;
+const MAX_BYTES = 1_500_000; // A SQLite value holds 2 MB. A send holds 5 MB.
+// Past the sink's five-minute roll.
+const SETTLE = 6 * MINUTE;
+const encoder = new TextEncoder();
+
+export class Control extends DurableObject<ControlEnv> {
+  readonly #sql = this.ctx.storage.sql;
+  readonly #kv = this.ctx.storage.kv;
+  #folding?: Promise<Record<string, unknown>>;
+  #flushing?: Promise<void>;
+
+  constructor(ctx: DurableObjectState, env: ControlEnv) {
+    super(ctx, env);
+    this.#sql.exec(`CREATE TABLE IF NOT EXISTS consent(
+        id TEXT PRIMARY KEY, revision INTEGER NOT NULL, allowed INTEGER NOT NULL
+      ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS erased(
+        id TEXT PRIMARY KEY, account TEXT NOT NULL
+      ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS outbox(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, stream TEXT NOT NULL,
+        payload TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0
+      )`);
+  }
+
+  // Returns null when the caller's copy is current.
+  denials(project: string, known?: number): Denials | null {
+    const revision = this.#kv.get<number>("revision") ?? 0;
+    if (known === revision) return null;
+    const ids = (sql: string) =>
+      this.#sql
+        .exec<{ id: string }>(sql)
+        .toArray()
+        .map((row) => row.id);
+    return {
+      revision,
+      consent: ids("SELECT id FROM consent WHERE allowed=0"),
+      erased: ids("SELECT id FROM erased"),
+    };
+  }
+
+  #erased(id: string) {
+    return !!this.#sql.exec("SELECT 1 FROM erased WHERE id=?", id).toArray()
+      .length;
+  }
+
+  #deny(project: string, ids: string[], reason: string, denied: boolean) {
+    if (!ids.length) return;
+    const revision = (this.#kv.get<number>("revision") ?? 0) + 1;
+    this.#kv.put("revision", revision);
+    this.#enqueue(
+      "DENIALS",
+      ids.map((distinct_id) => ({
+        project_id: project,
+        distinct_id,
+        reason,
+        denied,
+        revision,
+        at_ms: Date.now(),
+      })),
+    );
+  }
+
+  // `revision` orders decisions made in D1. It can arrive late or twice.
+  async consent(
+    project: string,
+    id: string,
+    allowed: boolean,
+    revision: number,
+  ): Promise<PrivacyResult> {
+    const result = this.ctx.storage.transactionSync((): PrivacyResult => {
+      if (this.#erased(id))
+        return allowed
+          ? { status: 409, message: "Retired identity" }
+          : { ids: [id] };
+      const prior = this.#sql
+        .exec<{ revision: number; allowed: number }>(
+          "SELECT revision, allowed FROM consent WHERE id=?",
+          id,
+        )
+        .toArray()[0];
+      const same = !!prior && !!prior.allowed === allowed;
+      if (prior && prior.revision >= revision)
+        return same && prior.revision === revision
+          ? { ids: [id] }
+          : { status: 409, message: "Superseded consent" };
+      this.#sql.exec(
+        "INSERT OR REPLACE INTO consent(id, revision, allowed) VALUES (?,?,?)",
+        id,
+        revision,
+        Number(allowed),
+      );
+      // Allowing someone who never opted out changes nothing for queries.
+      if (prior ? !same : !allowed)
+        this.#deny(project, [id], "consent", !allowed);
+      return { ids: [id] };
+    });
+    if ("ids" in result) await this.#deliver();
+    return result;
+  }
+
+  async erase(
+    project: string,
+    id: string,
+    op: "prepare" | "purge",
+  ): Promise<PrivacyResult> {
+    const known = this.#sql
+      .exec<{ id: string }>(
+        "SELECT id FROM erased WHERE account=? ORDER BY id",
+        id,
+      )
+      .toArray()
+      .map((row) => row.id);
+    const all = (ids: string[]) => [
+      id,
+      ...[...new Set(ids)].filter((member) => member !== id).sort(),
+    ];
+    if (op === "purge")
+      return known.includes(id)
+        ? { ids: all(known) }
+        : { status: 409, message: "Prepare erasure first" };
+    const query = this.#query();
+    if (!query) return { status: 503, message: "Basin SQL is not configured" };
+    const { linkedTo, ids } = await members(query, project, id);
+    // A retired device ID is not sufficient authority to delete its owner.
+    if (linkedTo)
+      return { status: 409, message: "Use the canonical account ID" };
+    // A retry after a lost response covers at least the same devices.
+    const every = all([...known, ...ids]);
+    this.ctx.storage.transactionSync(() => {
+      const added = every.filter((member) => !this.#erased(member));
+      for (const member of added) {
+        this.#sql.exec("DELETE FROM consent WHERE id=?", member);
+        this.#sql.exec(
+          "INSERT INTO erased(id, account) VALUES (?,?)",
+          member,
+          id,
+        );
+      }
+      this.#deny(project, added, "erasure", true);
+    });
+    await this.#deliver();
+    return { ids: every };
+  }
+
+  async resolve(project: string, id: string) {
+    const query = this.#query();
+    if (!query) throw new Error("Basin SQL is not configured");
+    const person = await resolve(query, project, id);
+    // Iceberg still holds the rows of an erased account.
+    if (!this.#erased(person.person_id)) return person;
+    return {
+      distinct_id: id,
+      person_id: id,
+      is_identified: false,
+      properties: {},
+    };
+  }
+
+  status() {
+    const count = (sql: string) => this.#sql.exec<{ n: number }>(sql).one().n;
+    return {
+      opted_out: count("SELECT COUNT(*) AS n FROM consent WHERE allowed=0"),
+      erased: count("SELECT COUNT(*) AS n FROM erased"),
+      unsent: count("SELECT COUNT(*) AS n FROM outbox WHERE sent=0"),
+      // Rows sent to Iceberg that the next run has to see before it starts.
+      run: this.#kv.get<Run>("run") ?? null,
+      version: this.#kv.get<number>("version") ?? null,
+    };
+  }
+
+  // Hourly. Each run reads the whole mapping, so the alarm only continues a
+  // run that could not take every fact.
+  fold(project: string, scheduled = true) {
+    if (!this.#kv.get("project")) this.#kv.put("project", project);
+    return (this.#folding ??= this.#fold(project, scheduled).finally(() => {
+      this.#folding = undefined;
+    }));
+  }
+
+  async #fold(
+    project: string,
+    scheduled: boolean,
+  ): Promise<Record<string, unknown>> {
+    await this.#flush();
+    const query = this.#query();
+    if (!query) return { state: "unconfigured" };
+    const now = Date.now();
+    const run = this.#kv.get<Run>("run");
+    if (run) {
+      // Before its first row arrives a table may not exist to be queried.
+      const seen = await visible(query, project, run).catch(() => 0);
+      if (seen < run.rows) {
+        // Folding now would start from state that is missing this run. If the
+        // rows are very late assume they were lost. Copies are harmless.
+        const late = now - run.sentAt > 60 * MINUTE;
+        if (late) console.error({ event: "fold_rows_missing", ...run, seen });
+        this.ctx.storage.transactionSync(() => {
+          if (late)
+            this.#sql.exec(
+              "UPDATE outbox SET sent=0 WHERE stream='IDENTITIES'",
+            );
+          this.#kv.put("run", {
+            ...run,
+            sentAt: late ? now : run.sentAt,
+            more: true,
+          });
+        });
+        await this.#flush();
+        await this.ctx.storage.setAlarm(now + SETTLE);
+        return { state: "waiting", seen, expected: run.rows };
+      }
+      this.ctx.storage.transactionSync(() => {
+        this.#sql.exec("DELETE FROM outbox WHERE stream='IDENTITIES'");
+        this.#kv.delete("run");
+        this.#kv.put("started", true);
+      });
+      if (!scheduled && !run.more) return { state: "settled" };
+    }
+    if (!this.#kv.get("started")) return this.#start(project, now);
+    const { facts, rows, from, to, more } = await foldRun(query, {
+      project,
+      now,
+      version: this.#kv.get<number>("version"),
+      erased: new Set(this.denials(project)!.erased),
+    });
+    if (!facts.length) return { state: "idle" };
+    this.ctx.storage.transactionSync(() => {
+      this.#enqueue("IDENTITIES", rows);
+      this.#kv.put("version", to);
+      this.#kv.put("run", { from, to, rows: rows.length, sentAt: now, more });
+    });
+    if (more) await this.ctx.storage.setAlarm(now + SETTLE);
+    await this.#flush();
+    return { state: "folded", facts: facts.length, rows: rows.length, more };
+  }
+
+  // Queries join both tables, and a table nobody has written to may not exist.
+  // One inert row in each settles that before the first real run.
+  async #start(project: string, now: number) {
+    const inert = { project_id: project, distinct_id: "" };
+    this.ctx.storage.transactionSync(() => {
+      this.#enqueue("DENIALS", [
+        { ...inert, reason: "consent", denied: false, revision: 0, at_ms: now },
+      ]);
+      this.#enqueue("IDENTITIES", [
+        {
+          ...inert,
+          fact_id: "",
+          person_id: "",
+          is_identified: false,
+          occurred_at_ms: now,
+          received_at_ms: now,
+          version: 0,
+          kind: "decision",
+          properties_json: "{}",
+          traits_json: "[]",
+          status: "unchanged",
+        },
+      ]);
+      this.#kv.put("run", {
+        from: -1,
+        to: 0,
+        rows: 1,
+        sentAt: now,
+        more: true,
+      });
+    });
+    await this.ctx.storage.setAlarm(now + SETTLE);
+    await this.#flush();
+    return { state: "started" };
+  }
+
+  async alarm() {
+    const project = this.#kv.get<string>("project");
+    if (project && this.#kv.get("run")) await this.fold(project, false);
+    else await this.#flush();
+  }
+
+  #query(): Query | undefined {
+    return basin(this.env);
+  }
+
+  #enqueue(stream: Stream, rows: (DenialRow | IdentityRow)[]) {
+    let chunk: string[] = [];
+    let size = 0;
+    const flush = () => {
+      if (chunk.length)
+        this.#sql.exec(
+          "INSERT INTO outbox(stream, payload) VALUES (?,?)",
+          stream,
+          "[" + chunk.join(",") + "]",
+        );
+      chunk = [];
+      size = 0;
+    };
+    for (const row of rows) {
+      const json = JSON.stringify(row);
+      const bytes = encoder.encode(json).length + 1;
+      if (size + bytes > MAX_BYTES) flush();
+      chunk.push(json);
+      size += bytes;
+    }
+    flush();
+  }
+
+  // The decision stands even if the stream is down. The alarm retries.
+  async #deliver() {
+    await this.ctx.storage.setAlarm(Date.now() + MINUTE);
+    await this.#flush().catch(() =>
+      console.error({ event: "denials_delivery_failed" }),
+    );
+  }
+
+  #flush(): Promise<void> {
+    return (this.#flushing ??= this.#send().finally(() => {
+      this.#flushing = undefined;
+    }));
+  }
+
+  async #send() {
+    for (;;) {
+      const next = this.#sql
+        .exec<{ seq: number; stream: Stream; payload: string }>(
+          "SELECT seq, stream, payload FROM outbox WHERE sent=0 ORDER BY seq LIMIT 1",
+        )
+        .toArray()[0];
+      if (!next) return;
+      const rows = JSON.parse(next.payload);
+      await (next.stream === "IDENTITIES"
+        ? this.env.IDENTITIES.send(rows)
+        : this.env.DENIALS.send(rows));
+      // A run's rows stay until a query has seen them.
+      if (next.stream === "IDENTITIES")
+        this.#sql.exec("UPDATE outbox SET sent=1 WHERE seq=?", next.seq);
+      else this.#sql.exec("DELETE FROM outbox WHERE seq=?", next.seq);
+    }
+  }
+}

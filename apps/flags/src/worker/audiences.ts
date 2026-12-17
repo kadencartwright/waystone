@@ -7,7 +7,7 @@ import { writeBatch } from "./releases.js"
 import { audienceSubject, DAY, HOUR } from "./audienceProjection.js"
 import { preview } from "./audiencePreview.js"
 
-export { observe, observeStatements, enrich, purgeAudiences } from "./audienceProjection.js"
+export { observe, observeStatements, enrich, purgeAudiences, withRelease } from "./audienceProjection.js"
 
 const isRef = (value: unknown): value is string =>
   typeof value === "string" && /^[a-z][a-z0-9_-]{0,47}@[1-9][0-9]{0,8}$/.test(value)

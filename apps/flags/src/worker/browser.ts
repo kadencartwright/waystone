@@ -2,11 +2,11 @@ import * as Effect from "effect/Effect"
 import { developmentScope, type DevelopmentOverrides } from "@waystone/core/development"
 import { evaluate, validateContext } from "@waystone/core/engine"
 import type { Context } from "@waystone/core/types"
-import { fault, json, mac, readBody, validated, type Env } from "./common.js"
+import { fault, json, mac, nearest, readBody, validated, type Env } from "./common.js"
 import { convert, expose } from "./experiments.js"
 import { latest } from "./releases.js"
 import { capture } from "./capture.js"
-import { enrich } from "./audiences.js"
+import { withRelease } from "./audiences.js"
 import { record } from "./analytics.js"
 
 type Scope = {
@@ -147,7 +147,15 @@ export const browser = (request: Request, env: Env, name: string, action?: strin
       }
       return json(yield* capture(env, name, scope.context, body, scope.keys))
     }
-    const { config, version } = yield* latest(env.DB, name)
+    // Only a plain flag check may be answered by a replica.
+    const reads = action ? env : nearest(env)
+    const { config, version, enrich } = yield* withRelease(
+      env,
+      name,
+      scope.context,
+      latest(reads.DB, name),
+      reads,
+    )
     const keys = config.flags.filter((f) => f.browser && scope.keys.includes(f.key)).map((f) => f.key)
     // Check the current release on every read. Removing browser visibility or
     // a selected variant invalidates the credential and the SDK's local snapshot.
@@ -161,7 +169,8 @@ export const browser = (request: Request, env: Env, name: string, action?: strin
           catch: () => fault(401, "Development session is no longer valid"),
         })
       : undefined
-    const decisions = evaluate(preview?.config ?? config, yield* enrich(env, name, scope.context), { keys })
+    const active = preview?.config ?? config
+    const decisions = evaluate(active, yield* enrich(active), { keys })
     if (!action) {
       // A client can reduce a grant, never expand one. Read-only sessions are
       // also read-only for optional diagnostic evaluation history.

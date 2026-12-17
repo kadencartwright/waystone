@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { expect, it } from "vitest"
-import { eventFields, factFields, identityFields } from "@waystone/protocol/contract"
+import { denialFields, eventFields, factFields, identityFields } from "@waystone/protocol/contract"
 import { table } from "@waystone/protocol/testing/lake"
 import { datasetAliases, icebergTables, ingestionRelations } from "../src/worker/icebergRelations.ts"
 
@@ -56,8 +56,16 @@ it("scopes all physical inputs before ranking, omits unused sources and matches 
   table(db, "events", eventFields)
   table(db, "identities", identityFields)
   table(db, "facts", factFields)
+  table(db, "denials", denialFields)
   const all = prefix("events", "identities", "facts", "listeners")
-  expect(all.match(/WHERE project_id = 'live-us'/g)).toHaveLength(3)
+  const reads = (sql: string) => {
+    const tables = sql.match(/(?<=(FROM|JOIN) waymark\.)\w+/g)
+    expect(sql.match(/FROM waymark\.\w+( \w)?\s+WHERE (\w\.)?project_id = 'live-us'/g)).toHaveLength(
+      tables!.length,
+    )
+    return [...new Set(tables)].sort()
+  }
+  expect(reads(all)).toEqual(["denials", "events", "facts", "identities"])
   expect(all).not.toContain("waymark.datasets")
   expect(prefix("facts")).not.toContain("waymark.events")
   expect(prefix("identities")).not.toContain("waymark.events")
@@ -78,76 +86,86 @@ it("scopes all physical inputs before ranking, omits unused sources and matches 
   expect(tables[2].columns.value).toBe("REAL")
 })
 
-it("keeps the first event per source and resolves later identities without regressing newer events", () => {
-  using db = new DatabaseSync(":memory:")
+const visit = {
+  project_id: "live-us",
+  source: "server",
+  subject: "sub",
+  uuid: "a",
+  event: "Visit",
+  distinct_id: "device",
+  is_identified: false,
+  session_id: "s",
+  device_id: "d",
+  occurred_at_ms: 100,
+  received_at_ms: 102,
+  properties_json: '{"path":"home"}',
+}
+const mapping = {
+  project_id: "live-us",
+  fact_id: "server:link",
+  distinct_id: "device",
+  person_id: "account",
+  is_identified: true,
+  occurred_at_ms: 200,
+  received_at_ms: 202,
+  version: 5,
+  kind: "link",
+  properties_json: "{}",
+  traits_json: "[]",
+  status: "",
+}
+function tables(db: DatabaseSync) {
   db.exec("ATTACH ':memory:' AS waymark")
-  const event = table(db, "events", eventFields)
-  const identity = table(db, "identities", identityFields)
-  const visit = {
-    project_id: "live-us",
-    source: "server",
-    subject: "sub",
-    uuid: "a",
-    event: "Visit",
-    distinct_id: "device",
-    person_id: "device",
-    is_identified: false,
-    session_id: "s",
-    device_id: "d",
-    occurred_at_ms: 100,
-    received_at_ms: 102,
-    ingest_version: 2,
-    properties_json: '{"path":"home"}',
-    identity_status: "none",
+  return {
+    event: table(db, "events", eventFields),
+    identity: table(db, "identities", identityFields),
+    denial: table(db, "denials", denialFields),
   }
+}
+
+it("keeps the first event per source and resolves every event through the newest mapping", () => {
+  using db = new DatabaseSync(":memory:")
+  const { event, identity } = tables(db)
   event(visit)
   event(visit)
-  event({ ...visit, event: "Edited", occurred_at_ms: 150, ingest_version: 12 })
-  event({ ...visit, source: "browser", person_id: "newer", ingest_version: 8 })
-  event({ ...visit, project_id: "other", event: "Foreign", ingest_version: 1 })
-  event({ ...visit, uuid: "b", distinct_id: "anonymous", person_id: "anonymous" })
-  const first = {
-    project_id: "live-us",
-    source_uuid: "link",
-    distinct_id: "device",
-    person_id: "device",
-    is_identified: false,
-    occurred_at_ms: 200,
-    received_at_ms: 202,
-    ingest_version: 1,
-    kind: "profile",
-    properties_json: "{}",
-  }
-  identity(first)
-  const link = { ...first, kind: "link", ingest_version: 5, person_id: "account", is_identified: true }
-  identity(link)
-  identity(link)
-  identity({ ...link, project_id: "other", person_id: "foreign", ingest_version: 99 })
-  identity({ ...link, kind: "profile", distinct_id: "account", properties_json: '{"plan":"free"}' })
+  event({ ...visit, event: "Edited", occurred_at_ms: 150, received_at_ms: 112 })
+  event({ ...visit, source: "browser", received_at_ms: 900 })
+  event({ ...visit, project_id: "other", event: "Foreign", received_at_ms: 1 })
+  event({ ...visit, uuid: "b", distinct_id: "anonymous" })
+  identity({ ...mapping, kind: "profile", person_id: "device", is_identified: false, version: 1 })
+  identity(mapping)
+  identity(mapping)
+  identity({ ...mapping, project_id: "other", person_id: "foreign", version: 99 })
+  identity({ ...mapping, kind: "profile", distinct_id: "account", properties_json: '{"plan":"free"}' })
   identity({
-    ...link,
+    ...mapping,
     kind: "profile",
     distinct_id: "account",
     properties_json: '{"plan":"pro"}',
-    ingest_version: 10,
+    version: 10,
   })
+  // The fold's own record of a rejected claim is not a mapping.
+  identity({ ...mapping, kind: "decision", person_id: "thief", version: 50, status: "conflict" })
   const all = db.prepare(prefix("events") + "SELECT * FROM events").all()
   expect(all).toHaveLength(3)
   expect(all.map(({ user_id, timestamp, properties, ...r }) => r)).toEqual(
     expect.arrayContaining(expected(db, "events")),
   )
   expect(all.find((r) => r.source === "server" && r.uuid === "a")).toMatchObject({
+    event: "Visit",
     user_id: "account",
     timestamp: 100,
     properties: visit.properties_json,
-    person_id_at_ingest: "device",
-    is_identified_at_ingest: 0,
     is_identified: 1,
     person_properties_json: '{"plan":"pro"}',
     profile_version: 10,
   })
-  expect(all.find((r) => r.source === "browser")?.user_id).toBe("newer")
-  expect(all.find((r) => r.uuid === "b")?.person_properties_json).toBeNull()
+  expect(all.find((r) => r.source === "browser")?.user_id).toBe("account")
+  // Not folded yet, so it is its own person.
+  expect(all.find((r) => r.uuid === "b")).toMatchObject({
+    user_id: "anonymous",
+    person_properties_json: null,
+  })
   expect(db.prepare(prefix("events") + "SELECT * FROM events WHERE occurred_at_ms>=150").all()).toEqual([])
   const joined = db
     .prepare(
@@ -158,6 +176,45 @@ it("keeps the first event per source and resolves later identities without regre
     )
     .all()
   expect(joined).toEqual([{ kind: "link", person_id: "account", user_id: "account" }])
+})
+
+it("hides what arrived during an opt-out and everything about an erased person", () => {
+  using db = new DatabaseSync(":memory:")
+  const { event, identity, denial } = tables(db)
+  const decide = {
+    project_id: "live-us",
+    distinct_id: "account",
+    reason: "consent",
+    denied: true,
+    revision: 1,
+  }
+  // Out at 200, back in at 300, out again at 400. The second row was sent twice.
+  denial({ ...decide, at_ms: 200 })
+  denial({ ...decide, denied: false, revision: 2, at_ms: 300 })
+  denial({ ...decide, denied: false, revision: 2, at_ms: 300 })
+  denial({ ...decide, revision: 3, at_ms: 400 })
+  denial({ ...decide, project_id: "other", distinct_id: "gone", reason: "erasure", at_ms: 1 })
+  identity(mapping)
+  for (const at of [100, 250, 350, 450]) {
+    event({ ...visit, source: "public", uuid: "own-" + at, distinct_id: "account", received_at_ms: at })
+    // The opt-out names the account. Its device is hidden by the mapping.
+    event({ ...visit, source: "public", uuid: "device-" + at, received_at_ms: at })
+    event({ ...visit, uuid: "accepted-" + at, distinct_id: "account", received_at_ms: at })
+    event({ ...visit, source: "public", uuid: "gone-" + at, distinct_id: "gone", received_at_ms: at })
+  }
+  const seen = () => {
+    const rows = db.prepare(prefix("events") + "SELECT * FROM events ORDER BY uuid").all()
+    expect(rows.map(({ user_id, timestamp, properties, ...r }) => r)).toEqual(
+      expected(db, "events").sort((a, b) => (String(a.uuid) < String(b.uuid) ? -1 : 1)),
+    )
+    return rows.map((r) => r.uuid)
+  }
+  const always = ["accepted-100", "accepted-250", "accepted-350", "accepted-450"]
+  const others = ["gone-100", "gone-250", "gone-350", "gone-450"]
+  expect(seen()).toEqual([...always, "device-100", "device-350", ...others, "own-100", "own-350"])
+  denial({ ...decide, reason: "erasure", revision: 4, at_ms: 500 })
+  expect(seen()).toEqual(others)
+  expect(db.prepare(prefix("identities") + "SELECT * FROM identities").all()).toEqual([])
 })
 
 it("collapses identical facts and rejects conflicting payloads even outside the requested time range", () => {

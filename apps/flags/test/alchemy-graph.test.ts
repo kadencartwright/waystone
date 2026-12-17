@@ -1,6 +1,6 @@
 import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { Providers } from "@alchemy.run/cloudflare"
+import { D1, Providers } from "@alchemy.run/cloudflare"
 import { AlchemyContext, Stack, type StackSpec } from "alchemy"
 import { Exec } from "alchemy/Command"
 import { upstreamAny } from "alchemy/Output"
@@ -25,7 +25,7 @@ const graph = (): StackSpec => ({
 // Register both production stacks into one empty graph for comparison.
 const deployed = Effect.gen(function* () {
   const secret = Redacted.make("offline")
-  yield* resources(secret, secret)
+  yield* resources(secret, secret, secret)
   const lake = yield* lakeResources
   yield* application({
     admin: secret,
@@ -108,6 +108,7 @@ it("only declares offline resources and seeds the pilot after the application Wo
   expect(Object.fromEntries(Object.entries(resources).map(([name, r]) => [name, r.Type]))).toEqual({
     Iceberg: "Waystone.LocalBasin",
     LocalBasin: "Cloudflare.Worker",
+    Profiles: "Cloudflare.D1Database",
     Ingest: "Cloudflare.Worker",
     WaystoneDB: "Cloudflare.D1Database",
     WarehouseLanding: "Cloudflare.R2.Bucket",
@@ -145,10 +146,15 @@ it("keeps Worker sources, assets, schedules, storage and secret bindings identic
     expect(dev.observability).toEqual(cloud.observability)
     const common = bindings(production, worker)
     const actual = bindings(local, worker)
-    const extras = worker === "Ingest" ? [] : ["BASIN_SQL", "INGEST"]
+    const extras =
+      worker === "Ingest" ? ["BASIN_SQL"] : ["BASIN_SQL", "INGEST", "INGEST_DB", "INGEST_PROFILES"]
     expect(Object.keys(actual).sort()).toEqual([...Object.keys(common), ...extras].sort())
     for (const [name, binding] of Object.entries(common)) {
       if (binding.type === "pipelines") continue
+      if (name === "WAREHOUSE") {
+        expect(dependencies(binding)).toEqual(["Catalog"])
+        continue
+      }
       expect(actual[name].type).toBe(binding.type)
       expect(actual[name].className).toBe(binding.className)
       expect(actual[name].storage).toBe(binding.storage)
@@ -158,13 +164,23 @@ it("keeps Worker sources, assets, schedules, storage and secret bindings identic
   expect(local.resources.Waystone.Props.crons).toEqual(["* * * * *"])
   expect(local.resources.WaystoneDB.Props.migrations).toBe("./migrations")
   expect(local.resources.WaystoneDB.Props.migrations).toBe(production.resources.WaystoneDB.Props.migrations)
+  // Without this, sessions silently read the primary.
+  for (const stack of [local, production])
+    for (const name of ["WaystoneDB", "Profiles"])
+      expect(stack.resources[name].Props.readReplication).toEqual({ mode: "auto" })
   const app = bindings(local, "Waystone")
   expect(app.BASIN_SQL.type).toBe("service")
   expect(dependencies(app.BASIN_SQL)).toEqual(["LocalBasin"])
   expect(app.INGEST.type).toBe("service")
   expect(dependencies(app.INGEST)).toEqual(["Ingest"])
 
-  for (const table of ["events", "identities", "facts", "datasets"]) {
+  expect(app.INGEST_PROFILES).toMatchObject({ type: "durable_object_namespace", className: "Profile" })
+  expect(dependencies(app.INGEST_PROFILES.scriptName)).toEqual(["Ingest"])
+  expect(app.INGEST_DB.type).toBe("d1")
+  expect(dependencies(app.INGEST_DB)).toEqual(["Profiles"])
+  expect(dependencies(bindings(local, "Ingest").DB)).toEqual(["Profiles"])
+
+  for (const table of ["events", "identity_facts", "identities", "denials", "facts", "datasets"]) {
     const worker = table === "datasets" ? "Waystone" : "Ingest"
     const stream = table === "datasets" ? "DatasetStream" : table + "Stream"
     const key = table.toUpperCase()
@@ -179,6 +195,32 @@ it("keeps Worker sources, assets, schedules, storage and secret bindings identic
       Object.entries(schema).map(([name, type]) => ({ name, type, required: true })),
     )
   }
+})
+
+it("reaches the ingestion Worker of another stack through bindings", async () => {
+  const stack = graph()
+  const secret = Redacted.make("offline")
+  await register(
+    stack,
+    false,
+    Effect.gen(function* () {
+      const profiles = yield* D1.Database("Elsewhere")
+      return yield* application({
+        admin: secret,
+        unit: secret,
+        lake: secret,
+        sources: secret,
+        delivery: secret,
+        bridges: secret,
+        webhookHosts: "",
+        ingest: { worker: "deployed-ingest", profiles },
+      })
+    }),
+  )
+  const app = bindings(stack, "Waystone")
+  expect(app.INGEST).toEqual({ type: "service", name: "INGEST", service: "deployed-ingest" })
+  expect(app.INGEST_PROFILES).toMatchObject({ className: "Profile", scriptName: "deployed-ingest" })
+  expect(dependencies(app.INGEST_DB)).toEqual(["Elsewhere"])
 })
 
 it("refuses to initialize deployment state in dev mode", async () => {

@@ -76,7 +76,8 @@ function service(client: ReturnType<typeof createClient>) {
   return {
     setConsent: (id: string, allowEvents: boolean) =>
       request("setConsent", (signal) => client.setConsent(id, allowEvents, signal)),
-    context: (context: Subject) => request("context", (signal) => client.context(context, signal)),
+    context: (context: Subject, options?: { readonly fresh?: boolean }) =>
+      request("context", (signal) => client.context(context, signal, options?.fresh)),
     capture: (context: Subject, event: ServerEvent) =>
       request("capture", (signal) => client.capture(context, event, signal)),
     identify: (context: Subject, input?: IdentityInput) =>

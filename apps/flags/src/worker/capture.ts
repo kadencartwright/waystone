@@ -10,7 +10,7 @@ import { requireAdmin, type Actor } from "./governance.js"
 import { latest } from "./releases.js"
 import { dbCall, fault, mac, unitHash, validated, readBody, json, type Env } from "./common.js"
 import { exportBuffer } from "./ingestion.js"
-import { prepareProfile } from "./audienceProjection.js"
+import { applyTraits } from "./profiles.js"
 import { enrich, observeStatements } from "./audiences.js"
 
 type Input = Record<string, unknown>
@@ -76,12 +76,12 @@ function parse(body: Input, browser: boolean, now: number) {
 
 function clean(row: CaptureRow, now: number) {
   // Both Workers use the exact same normalization and redaction code. Restore
-  // the sanitized trait operations for the journal's identity transaction.
+  // the sanitized trait operations for whichever Worker keeps the profile.
   const normalized = validateCaptureRow(row, now)
   if (Object.keys(normalized.set).length) row.properties.$set = normalized.set
   if (Object.keys(normalized.setOnce).length) row.properties.$set_once = normalized.setOnce
   if (normalized.unset.length) row.properties.$unset = normalized.unset
-  return normalized.anonymousId ?? normalized.alias
+  return { ...normalized, linkedId: normalized.anonymousId ?? normalized.alias }
 }
 
 // Publication locks the design, including prerequisites and event rules, by
@@ -126,7 +126,7 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
     const { uuid, event, properties, rendered, timestamp } = yield* validated(() => parse(body, !!keys, now))
     const subject = subjectId(env, name, context.id)
     const row: CaptureRow = { uuid, event, properties, distinct_id: context.id, timestamp, source, subject }
-    const linkedId = yield* validated(() => clean(row, now))
+    const { linkedId, ...traits } = yield* validated(() => clean(row, now))
     const digest = mac(env.UNIT_SECRET, [
       "capture-v1",
       name,
@@ -141,6 +141,10 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
         context.groups,
       ]),
     ])
+    const remember = Effect.gen(function* () {
+      if (!(yield* applyTraits(env, name, row, traits))) receipt.warnings.push("Profile exceeds 128 KiB")
+      return receipt
+    })
     const receipt: CaptureResult = { uuid, duplicate: false, enrolled: [], credited: [], warnings: [] }
     const duplicate = () =>
       Effect.gen(function* () {
@@ -152,7 +156,11 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
         if (prior && prior !== digest) return yield* fault(409, "Event ID already used for different data")
         return !!prior
       })
-    if (yield* duplicate()) return { ...receipt, duplicate: true }
+    if (yield* duplicate()) {
+      // The first attempt may have stopped between its commit and the profile.
+      yield* remember
+      return { ...receipt, duplicate: true }
+    }
     const { version, config } = yield* latest(env.DB, name)
     const db = env.DB
     const verified: Record<string, string> = Object.create(null)
@@ -166,7 +174,7 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
     const flags = new Map(config.flags.map((flag) => [flag.key, flag]))
     if (keys && rendered.some(({ key }) => !keys.includes(key) || !flags.get(key)?.browser))
       return yield* fault(403, "Flag outside session scope")
-    const hydrated = rendered.length ? yield* enrich(env, name, context) : context
+    const hydrated = rendered.length ? yield* enrich(env, name, context, config) : context
     const decisions = evaluate(config, hydrated, { keys: rendered.map((d) => d.key), now })
     const earlier = yield* earlierAssignments(db, name, version, rendered, decisions)
     for (const shown of rendered) {
@@ -255,17 +263,7 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
       credits.set(writes.length, { list: receipt.credited, label: study.experiment.id + "/" + route.metric })
       writes.push(observation(env, name, study, unit, slot, evidence, value as number, id as string))
     }
-    // Never let a pending anonymous association change targeting. A standalone
-    // deployment can still apply a trusted account-only update immediately.
-    const pendingIdentity =
-      event === "$identify" &&
-      (properties.$anon_distinct_id !== undefined ||
-        properties.anon_distinct_id !== undefined ||
-        buffer === null)
-    const pendingProfile = pendingIdentity
-      ? prepareProfile(env, name, context, { event, uuid, timestamp, properties })
-      : null
-    if (!keys && !pendingIdentity)
+    if (!keys)
       writes.push(
         ...(yield* observeStatements(
           env,
@@ -288,7 +286,7 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
     if (Object.keys(groupUnits).length) row.properties = { ...row.properties, $waystone_units: groupUnits }
     // Insert the receipt first so any fact accepted by the projection can
     // record its attribution before the transaction becomes visible.
-    const journal = [
+    const accepted = [
       db
         .prepare(
           `INSERT INTO capture_receipts(env,source,uuid,subject,digest,version,occurred,event,decisions,warnings)
@@ -315,18 +313,12 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
         ),
       db
         .prepare(
-          "INSERT INTO exports(env,lane,payload,pending_profile,linked_subject,buffer_offset) VALUES (?,'batch',?,?,?,?)",
+          "INSERT INTO exports(env,lane,payload,linked_subject,buffer_offset) VALUES (?,'batch',?,?,?)",
         )
-        .bind(
-          name,
-          JSON.stringify(row),
-          pendingProfile,
-          linkedId ? subjectId(env, name, linkedId) : null,
-          buffer,
-        ),
+        .bind(name, JSON.stringify(row), linkedId ? subjectId(env, name, linkedId) : null, buffer),
     ]
     const result = yield* Effect.tryPromise({
-      try: () => db.batch([...journal, ...writes]),
+      try: () => db.batch([...accepted, ...writes]),
       catch: (err) =>
         String(err).includes("measurement disabled")
           ? fault(403, "Measurement disabled for this identity")
@@ -342,8 +334,9 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
       ),
     )
     if (!result) return { ...receipt, duplicate: true }
-    for (const [n, item] of credits) if (result[n + journal.length].results.length) item.list.push(item.label)
-    return receipt
+    for (const [n, item] of credits)
+      if (result[n + accepted.length].results.length) item.list.push(item.label)
+    return yield* remember
   })
 
 export const journey = (request: Request, env: Env, name: string, actor: Actor) =>

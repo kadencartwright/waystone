@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { URL } from "node:url";
 import type { CaptureRow, Fact } from "@waystone/protocol";
-import { eventFields, factFields, identityFields } from "@waystone/protocol/contract";
+import {
+  eventFields,
+  factFields,
+  identityFields,
+} from "@waystone/protocol/contract";
 import { table } from "@waystone/protocol/testing/lake";
-import { signed, local, eventually } from "./local.ts";
+import { signed, local } from "./local.ts";
 
 const project = { ...signed, bridgeKey: "test-only-bridge-secret-".repeat(2) };
 const other = {
@@ -73,7 +76,7 @@ async function fixture() {
 }
 
 test("private bridge scopes credentials, validates the whole request and rejects browser identity claims", async (t) => {
-  const { post, admin, sink, dispose } = await fixture();
+  const { post, sink, dispose } = await fixture();
   t.after(dispose);
   const invalidHeaders: Record<string, string>[] = [
     { Authorization: "Bearer " + project.key },
@@ -113,7 +116,7 @@ test("private bridge scopes credentials, validates the whole request and rejects
     const res = await post("batch", { batch: [server, { ...server, ...row }] });
     assert.equal(res.status, 400, JSON.stringify(row));
   }
-  assert.equal((await admin("status", project)).batches, 0);
+  assert.equal(sink.attempts, 0);
   for (const body of [
     { facts: [] },
     { facts: [exposure], api_key: project.key },
@@ -140,7 +143,7 @@ test("private bridge scopes credentials, validates the whole request and rejects
 });
 
 test("protected namespaces, identity conflicts and immutable participant attribution survive at-least-once delivery", async (t) => {
-  const { post, send, sink, dispose } = await fixture();
+  const { post, send, sink, fold, admin, lake, dispose } = await fixture();
   t.after(dispose);
   // A public row that arrives first must not claim the same receipt as a
   // browser session or a server. Properties cannot populate the trusted columns.
@@ -173,23 +176,30 @@ test("protected namespaces, identity conflicts and immutable participant attribu
       properties: { $anon_distinct_id: "device", $set: { plan: "pro" } },
     },
   ];
-  for (const attempt of [1, 2]) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     const r = await post("batch", { batch });
     assert.equal(r.status, 200);
-    const result = (await r.json()) as { accepted: number; duplicates: number };
-    assert.equal(result.accepted, attempt === 1 ? batch.length : 0);
-    assert.equal(result.duplicates, attempt === 2 ? batch.length : 0);
+    assert.deepEqual(await r.json(), { accepted: batch.length });
   }
+  // A disputed device is not the sender's problem. The fold settles it.
   const collision = { ...batch[5], uuid: "conflict", distinct_id: "other" };
-  for (let n = 0; n < 2; n++)
-    assert.equal((await post("batch", { batch: [collision] })).status, 409);
-  await eventually(() => sink.events.length === batch.length + 2);
+  assert.equal((await post("batch", { batch: [collision] })).status, 200);
+  await fold(project);
+  assert.equal(
+    (await admin("resolve", project, "device")).person_id,
+    "account",
+  );
+  assert.deepEqual((await admin("resolve", project, "other")).properties, {
+    plan: "pro",
+  });
   assert.deepEqual(
     sink.events
       .filter((r) => r.uuid === server.uuid)
       .map((r) => [r.source, r.subject]),
     [
       ["public", ""],
+      ["server", server.subject],
+      ["browser", server.subject],
       ["server", server.subject],
       ["browser", server.subject],
     ],
@@ -235,9 +245,7 @@ test("protected namespaces, identity conflicts and immutable participant attribu
   ];
   for (let n = 0; n < 2; n++)
     assert.equal((await post("facts", { facts })).status, 200);
-  const db = new DatabaseSync(":memory:");
-  t.after(() => db.close());
-  db.exec("ATTACH ':memory:' AS waymark");
+  const { db } = lake;
   // Local stand-in for the Basin SQL scalar function.
   db.function(
     "json_get_int",
@@ -246,9 +254,6 @@ test("protected namespaces, identity conflicts and immutable participant attribu
   db.function("json_get_bool", (doc, key) =>
     Number(JSON.parse(String(doc))[String(key)]),
   );
-  const event = table(db, "events", eventFields),
-    identity = table(db, "identities", identityFields),
-    fact = table(db, "facts", factFields);
   const run = (name: string) =>
     db
       .prepare(
@@ -258,16 +263,8 @@ test("protected namespaces, identity conflicts and immutable participant attribu
         ),
       )
       .all();
-  for (const e of sink.events) {
-    event(e);
-    event(e);
-    event({ ...e, project_id: "other" });
-  }
-  for (const i of sink.identities) {
-    identity(i);
-    identity(i);
-  }
-  for (const f of sink.facts) fact(f);
+  for (const e of sink.events) lake.add.events({ ...e, project_id: "other" });
+  const fact = lake.add.facts;
   fact({ ...outcome, project_id: "other" });
   assert.equal(
     run("resolved_events").filter(
@@ -286,8 +283,8 @@ test("protected namespaces, identity conflicts and immutable participant attribu
   assert.deepEqual(timeline.map((r) => r.source).sort(), ["browser", "server"]);
   for (const r of timeline) {
     assert.equal(r.uuid, server.uuid);
-    assert.equal(r.current_person_id, "account");
-    assert.equal(r.person_id_at_ingest, "device");
+    assert.equal(r.distinct_id, "device");
+    assert.equal(r.person_id, "account");
     assert.equal(r.unit, exposure.unit);
     assert.equal(r.variant, "red");
   }

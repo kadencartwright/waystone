@@ -25,6 +25,8 @@ const defaults = {
   queueMinutes: 5,
   readsPerCapture: 12,
   readsPerEval: 2,
+  // The share of flag requests whose release asks about a stored trait.
+  traitReads: 1,
   audienceWrites: 0.5,
   audienceGB: 0.25,
 };
@@ -104,7 +106,8 @@ export function estimate(overrides = {}) {
     !input.bytesPerEvent ||
     !input.receiptBytes ||
     !input.factBytes ||
-    input.storedFraction > 1
+    input.storedFraction > 1 ||
+    input.traitReads > 1
   )
     throw new Error(
       "Expected positive sizes, exportBatch <= 100 and storedFraction <= 1",
@@ -131,7 +134,7 @@ export function estimate(overrides = {}) {
   });
 
   // Product exports replace direct collector requests. Facts go straight to a
-  // third Basin stream without touching the project journal.
+  // Basin stream of their own.
   const extra = integrated * input.extraBytes + facts.rows * input.factBytes;
   const workload = Object.fromEntries(
     Object.keys(standard).map((key) => [key, input[key]]),
@@ -150,6 +153,8 @@ export function estimate(overrides = {}) {
     workerRequests: _requests,
     workerCpu: _cpu,
     sql,
+    copyWrites: _copyWrites,
+    copies: _copies,
     ...lake
   } = base.parts;
 
@@ -198,6 +203,13 @@ export function estimate(overrides = {}) {
     flag.usage.storageGB,
   );
   const captured = d1(beforeQueueReads, beforeQueueWrites, beforeQueueGB);
+  // Traits live in a second database, which shares the account's allowance.
+  const traitD1 =
+    d1(
+      rowsRead + requests * input.traitReads,
+      rowsWritten + base.copyRows,
+      storageGB + input.profileGB,
+    ) - d1(rowsRead, rowsWritten, storageGB);
   const charges = {
     plan,
     workerRequests: (excess(workerRequests, 10 * million) * 0.3) / million,
@@ -205,6 +217,7 @@ export function estimate(overrides = {}) {
     flagD1: initial,
     captureAndAudienceD1: captured - initial,
     exportQueueD1: d1(rowsRead, rowsWritten, storageGB) - captured,
+    traitD1,
     collectorAndLake: sum(lake),
     extraExportBytes: full.total - base.total,
     sqlScans: sql,

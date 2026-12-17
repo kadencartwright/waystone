@@ -2,7 +2,7 @@ import { Response } from "miniflare"
 import assert from "node:assert/strict"
 import { DatabaseSync } from "node:sqlite"
 import { table } from "@waystone/protocol/testing/lake"
-import { eventFields, identityFields } from "@waystone/protocol/contract"
+import { denialFields, eventFields, identityFields } from "@waystone/protocol/contract"
 import { chromium, type Locator } from "playwright"
 import { studioDemo, studioEvents } from "../examples/studio.ts"
 import { createClient } from "@waystone/server"
@@ -17,6 +17,7 @@ const warehouse = new DatabaseSync(":memory:")
 warehouse.exec("ATTACH ':memory:' AS waymark")
 const writeEvent = table(warehouse, "events", eventFields)
 table(warehouse, "identities", identityFields)
+table(warehouse, "denials", denialFields)
 for (const { event, timestamp, properties, user_id } of [
   ...studioEvents(now),
   {
@@ -33,15 +34,12 @@ for (const { event, timestamp, properties, user_id } of [
     uuid: crypto.randomUUID(),
     event,
     distinct_id: user_id,
-    person_id: user_id,
     is_identified: true,
     session_id: "s",
     device_id: "d",
     occurred_at_ms: timestamp,
     received_at_ms: timestamp,
-    ingest_version: timestamp,
     properties_json: JSON.stringify(properties),
-    identity_status: "identified",
   })
 const runtime = await local({
   admin,

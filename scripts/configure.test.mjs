@@ -23,6 +23,12 @@ test("generates paired credentials, rejects short or mismatched keys, insecure o
   if (process.platform !== "win32") assert.equal((await stat(files.ingest)).mode & 0o777, 0o600)
   assert.throws(() => check(ingest, flags), /CATALOG/)
   ingest.BASIN_CATALOG_TOKEN = "local-only"
+  assert.throws(() => check(ingest, flags), /BASIN_SQL_TOKEN/)
+  ingest.BASIN_SQL_TOKEN = "local-only-read"
+  assert.throws(() => check(ingest, flags), /WAYSTONE_INGEST_WORKER/)
+  flags.WAYSTONE_INGEST_WORKER = "waystone-ingest-staging"
+  assert.throws(() => check(ingest, flags), /WAYSTONE_INGEST_DATABASE/)
+  flags.WAYSTONE_INGEST_DATABASE = "waystone-ingest-staging-profiles"
   assert.throws(() => check(ingest, flags), /placeholder/)
   const { staging } = JSON.parse(flags.WAYSTONE_BRIDGES)
   staging.origin = "https://ingest.example.com"

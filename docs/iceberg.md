@@ -39,8 +39,8 @@ After deploying, open **Studio → Queries → Browse tables** as an owner or ad
 
 | Relation | Data available to SQL |
 | --- | --- |
-| `events` | The first delivery per source and UUID in this project, resolved against current identity links and profile traits. `user_id`, `timestamp` and `properties` alias the current person ID, occurrence time in milliseconds and event properties JSON. The original person remains in `person_id_at_ingest`. |
-| `identities` | The latest link or profile per distinct ID, ranked together. |
+| `events` | The first delivery per source and UUID in this project, resolved against current identity links and profile traits. `user_id`, `timestamp` and `properties` alias the current person ID, occurrence time in milliseconds and event properties JSON. Events of erased people, and direct events received while a person had opted out, are left out. |
+| `identities` | The latest link or profile per distinct ID, ranked together, without erased people. Updated hourly. |
 | `facts` | Exposure, release and outcome records with repeated deliveries collapsed and conflicting fact IDs excluded. Experiment units stay as assigned. Join event references on both `source` and UUID. |
 | Registered datasets | The latest verified generation of each source or model, including incremental corrections and removals. A colliding name gains a `dataset_` prefix. Use the name shown by Studio. |
 

@@ -70,11 +70,11 @@ Cloudflare now calls R2 SQL [Basin SQL](https://developers.cloudflare.com/basin/
 | Kind | Snapshot contents |
 | --- | --- |
 | `lake-events` | Logical product events with `uuid`, `source`, `user_id`, `event`, `timestamp` in milliseconds, JSON text `properties` and `session_id`. The first accepted source and UUID pair wins. A newer identity link resolves the current user. |
-| `lake-identities` | Latest profile or link per distinct ID. Columns are `distinct_id`, `user_id`, `kind`, `properties` and `ingest_version`. There is no date filter. |
+| `lake-identities` | Latest profile or link per distinct ID. Columns are `distinct_id`, `user_id`, `kind`, `properties` and `version`. Erased people are left out. There is no date filter. |
 | `lake-facts` | [Experiment facts](../apps/ingest/docs/bridge.md) with identical delivery retries collapsed and conflicting fact IDs excluded. The D1 report remains authoritative for release decisions. |
 | `iceberg` | A projection of an existing table. Provide `warehouse`, `token`, `table` such as `reporting.episode_totals` and `columns` as in the JSON example. The upstream table must have a `project_id` column. |
 
-For events and facts, `lookbackHours` defaults to 24 and supports whole hours between 1 and 8,760. To backfill a fixed interval, give the source a new name and replace `lookbackHours` with both `fromMs` (inclusive) and `toMs` (exclusive) in Unix milliseconds. The event reader narrows payloads and identity lookups to the requested interval's candidates and checks their first accepted versions against all project history. Fact conflicts are resolved before date filtering. The [canonical reader rules](../apps/ingest/docs/query.md) account for late identity updates and independent Iceberg commits. Refresh after late arrivals. Keep intervals disjoint when combining backfills with `UNION ALL`.
+For events and facts, `lookbackHours` defaults to 24 and supports whole hours between 1 and 8,760. To backfill a fixed interval, give the source a new name and replace `lookbackHours` with both `fromMs` (inclusive) and `toMs` (exclusive) in Unix milliseconds. The event reader narrows payloads and identity lookups to the requested interval's candidates and checks their first received copies against all project history. Fact conflicts are resolved before date filtering. The [canonical reader rules](../apps/ingest/docs/query.md) account for late identity updates and independent Iceberg commits. Refresh after late arrivals. Keep intervals disjoint when combining backfills with `UNION ALL`.
 
 ## Operating limits
 

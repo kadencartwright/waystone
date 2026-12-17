@@ -46,8 +46,8 @@ function scopedEvents(events, project, cutoff, diagnostics) {
     if (prior) {
       diagnostics.duplicates++
       // Resolved exports should already be unique. If files overlap, the
-      // lowest journal version wins. Otherwise retain the first physical row.
-      if (!(Number.isSafeInteger(row.ingest_version) && row.ingest_version < prior.ingest_version)) continue
+      // first copy received wins. Otherwise retain the first physical row.
+      if (!(Number.isSafeInteger(row.received_at_ms) && row.received_at_ms < prior.received_at_ms)) continue
     }
     unique.set(key, row)
   }
@@ -55,7 +55,7 @@ function scopedEvents(events, project, cutoff, diagnostics) {
   const included = [...unique.values()].filter((row) => row.occurred_at_ms <= cutoff)
   diagnostics.afterCutoff = unique.size - included.length
   return included.sort(
-    (a, b) => a.occurred_at_ms - b.occurred_at_ms || (a.ingest_version ?? 0) - (b.ingest_version ?? 0),
+    (a, b) => a.occurred_at_ms - b.occurred_at_ms || (a.received_at_ms ?? 0) - (b.received_at_ms ?? 0),
   )
 }
 

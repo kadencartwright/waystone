@@ -30,9 +30,7 @@ beforeAll(async () => {
           return Response.json({
             success: true,
             result: {
-              rows: [
-                { distinct_id: "anon", user_id: "linked", kind: "link", properties: "{}", ingest_version: 5 },
-              ],
+              rows: [{ distinct_id: "anon", user_id: "linked", kind: "link", properties: "{}", version: 5 }],
             },
           })
         pulls++

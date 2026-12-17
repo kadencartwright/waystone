@@ -52,8 +52,6 @@ function accepted(batch: BatchEvent[]) {
   return Response.json({
     status: 1,
     accepted: batch.length,
-    duplicates: 0,
-    conflicts: 0,
   });
 }
 
@@ -475,11 +473,11 @@ test("the Worker decoder accepts the browser wire format and sees one anonymous 
   assert(await client.flush());
 });
 
-test("retries incomplete receipts and clears duplicate acknowledgements", async () => {
+test("retries incomplete receipts under the same event ID", async () => {
   const replies = [
     new Response("<html>wrong route</html>"),
-    Response.json({ status: 1, accepted: 0, duplicates: 0, conflicts: 0 }),
-    Response.json({ status: 1, accepted: 0, duplicates: 1, conflicts: 0 }),
+    Response.json({ status: 1, accepted: 0 }),
+    Response.json({ status: 1, accepted: 1 }),
   ];
   const { client, calls } = browser({ reply: () => replies.shift()! });
   const uuid = client.capture("saved");
@@ -493,19 +491,8 @@ test("retries incomplete receipts and clears duplicate acknowledgements", async 
   );
 });
 
-test("reports a conflicting identity without resending accepted events", async () => {
-  const { client, calls } = browser({
-    reply: () =>
-      Response.json({ status: 1, accepted: 1, duplicates: 0, conflicts: 1 }),
-  });
-  client.identify("account");
-  assert.equal(await client.flush(), false);
-  assert.equal(await client.flush(), true);
-  assert.equal(calls.length, 1);
-});
-
-test("a lost browser acknowledgement replays safely through the local Worker and SQLite journal", async (t) => {
-  const { mf, admin, dispose } = await local([demo]);
+test("a lost browser acknowledgement replays safely through the local Worker", async (t) => {
+  const { mf, admin, fold, sink, dispose } = await local([demo]);
   t.after(dispose);
   const receipts: unknown[] = [];
   const { client } = browser({
@@ -532,9 +519,12 @@ test("a lost browser acknowledgement replays safely through the local Worker and
   assert.equal(await client.flush(), false);
   assert.equal(await client.flush(), true);
   assert.deepEqual(receipts, [
-    { status: 1, accepted: 3, duplicates: 0, conflicts: 0 },
-    { status: 1, accepted: 0, duplicates: 3, conflicts: 0 },
+    { status: 1, accepted: 3 },
+    { status: 1, accepted: 3 },
   ]);
+  // Both copies are stored. Readers keep the first by event ID.
+  assert.equal(new Set(sink.events.map((e) => e.uuid)).size, 3);
+  await fold();
   assert.deepEqual(await admin("resolve", demo, anon), {
     distinct_id: anon,
     person_id: "acct-20",

@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect"
 import { basinLayer, type BasinSql } from "../src/worker/basinSql.ts"
 import { table } from "@waystone/protocol/testing/lake"
-import { eventFields, identityFields } from "@waystone/protocol/contract"
+import { denialFields, eventFields, identityFields } from "@waystone/protocol/contract"
 import { DatabaseSync } from "node:sqlite"
 import { afterEach, expect, it, vi } from "vitest"
 import { Lake, lakes, type LakeRecord, type Page } from "../src/worker/lake.ts"
@@ -317,6 +317,7 @@ it("joins committed history to the verified dataset in the same project, includi
   await lake.step(env, config, "orders")
   const write = table(f.db, "events", eventFields)
   table(f.db, "identities", identityFields)
+  table(f.db, "denials", denialFields)
   const row = {
     project_id: env,
     source: "sdk",
@@ -324,19 +325,16 @@ it("joins committed history to the verified dataset in the same project, includi
     uuid: "a",
     event: "Viewed",
     distinct_id: "buyer",
-    person_id: "buyer",
     is_identified: true,
     session_id: "",
     device_id: "",
     occurred_at_ms: 1,
     received_at_ms: 2,
-    ingest_version: 1,
     properties_json: "{}",
-    identity_status: "identified",
   }
   write(row)
   write({ ...row, project_id: "foreign", uuid: "b" })
-  write({ ...row, ingest_version: 2 })
+  write({ ...row, received_at_ms: 3 })
   f.db.exec(
     "INSERT INTO waymark.datasets SELECT 'foreign',dataset,generation,ordinal+1,row_key,payload_json,1 FROM waymark.datasets",
   )

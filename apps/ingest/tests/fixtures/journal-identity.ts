@@ -1,4 +1,23 @@
-import type { Capture, Delivery, IdentityRow } from "@waystone/protocol/contract";
+// The identity rules as the per-project Journal applied them inside the capture
+// transaction. Nothing deploys this. The fold tests compare against it.
+import type { Capture } from "@waystone/protocol/contract";
+
+interface IdentityRow {
+  project_id: string;
+  source_uuid: string;
+  distinct_id: string;
+  person_id: string;
+  is_identified: boolean;
+  occurred_at_ms: number;
+  received_at_ms: number;
+  ingest_version: number;
+  kind: string;
+  properties_json: string;
+}
+export interface Delivery {
+  events: { identity_status: string }[];
+  identities: IdentityRow[];
+}
 
 // Per-key clocks prevent an offline device from overwriting a newer trait.
 // Null is a legitimate value. Unsets need an explicit tombstone.
@@ -100,7 +119,6 @@ export function explicitMutation(e: Capture): boolean {
   );
 }
 
-// Always called within the same synchronous transaction as receipt + delivery.
 // Keep links one hop deep. When a root moves every member gets a fresh row,
 // so consumers never need recursive queries or event rewrites.
 export function materialize(
@@ -210,34 +228,6 @@ export function materialize(
       }
     }
   }
-  const prop = (name: string) =>
-    typeof e.properties[name] === "string"
-      ? (e.properties[name] as string)
-      : "";
-  // Do not publish a rejected link as a usable identity property. Preserve
-  // the event and its explicit diagnostic status for conflict investigation.
-  if (status === "conflict" || status === "link_limit") {
-    for (const key of [
-      "$anon_distinct_id",
-      "anon_distinct_id",
-      "$alias",
-      "alias",
-    ])
-      delete e.properties[key];
-  }
-  out.events.push({
-    ...common,
-    source: e.provenance?.source ?? "public",
-    subject: e.provenance?.subject ?? "",
-    uuid: e.uuid,
-    event: e.event,
-    distinct_id: e.distinctId,
-    person_id: person.id,
-    is_identified: person.identified,
-    session_id: prop("$session_id"),
-    device_id: prop("$device_id"),
-    properties_json: JSON.stringify(e.properties),
-    identity_status: status,
-  });
+  out.events.push({ identity_status: status });
   return status === "conflict" || status === "link_limit";
 }
