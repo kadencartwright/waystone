@@ -17,6 +17,12 @@ export async function lakeQueries(project: string) {
       "relation " + name,
       `WITH ${ingestionRelations(project, new Set(tables)).join(",")} SELECT * FROM ${name}`,
     )
+  const since = String(Date.now() - 86_400_000)
+  const window = { where: `"occurred_at_ms" >= ${since}`, since: [since] }
+  queries.set(
+    "relation events in a window",
+    `WITH ${ingestionRelations(project, new Set(["events"]), window).join(",")} SELECT * FROM events`,
+  )
   const connection = { warehouse: "0".repeat(32) + "_lake", token: "unused" }
   for (const name of tables) {
     const kind = "lake-" + name

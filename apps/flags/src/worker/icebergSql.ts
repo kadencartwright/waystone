@@ -1,4 +1,14 @@
-import { locationOf, parse, type Expr, type OrderByStatement, type Statement } from "pgsql-ast-parser"
+import {
+  astMapper,
+  astVisitor,
+  locationOf,
+  parse,
+  type Expr,
+  type From,
+  type OrderByStatement,
+  type SelectFromStatement,
+  type Statement,
+} from "pgsql-ast-parser"
 import { check, StudioError, type Plan } from "@waystone/core/studioSql"
 
 // The catalog token can read multiple projects. Treat the parser only as a
@@ -62,8 +72,65 @@ function id(name: string) {
 }
 const unsupported = "Unsupported Iceberg SQL. Use SELECT, joins, aggregates or non-recursive WITH queries."
 
+// SQL whose placeholders are filled in order.
+export type Bound = Pick<Plan, "text" | "args">
+
+const conjuncts = (x: Expr): Expr[] =>
+  x.type === "binary" && x.op === "AND" ? [...conjuncts(x.left), ...conjuncts(x.right)] : [x]
+const nullable = (from: From[], i: number) =>
+  from.some(({ join }, j) => {
+    const type = join?.type ?? "INNER JOIN"
+    return type === "FULL JOIN" || (j === i && type === "LEFT JOIN") || (j > i && type === "RIGHT JOIN")
+  })
+
+// The conditions of one SELECT that depend on nothing but an event's own time.
+// Every row they reject is rejected by the SELECT itself, so events can be
+// filtered by them first. An outer join could turn a missing event into a row
+// of nulls, so its optional side does not qualify.
+function timeConditions(node: SelectFromStatement, i: number) {
+  const from = node.from!
+  const source = from[i]
+  if (!node.where || source.type !== "table" || nullable(from, i)) return []
+  const name = source.name.alias ?? source.name.name
+  return conjuncts(node.where).filter((condition) => {
+    let refs = 0
+    let only = true
+    astVisitor((visit) => ({
+      ref: (r) => {
+        refs++
+        only &&=
+          (r.name === "timestamp" || r.name === "occurred_at_ms") &&
+          (r.table ? r.table.name === name : from.length === 1)
+      },
+      select: () => void (only = false),
+      call: (c) => {
+        only &&= !c.over
+        visit.super().call(c)
+      },
+    })).expr(condition)
+    return refs > 0 && only
+  })
+}
+const onRawTime = astMapper(() => ({ ref: () => ({ type: "ref", name: "occurred_at_ms" }) }))
+// The earliest time a condition allows, if it says so plainly.
+function earliest(conditions: Expr[]) {
+  for (const x of conditions) {
+    const bound =
+      x.type === "binary" && [">=", ">", "="].includes(x.op) && x.left.type === "ref"
+        ? x.right
+        : x.type === "ternary" && x.op === "BETWEEN" && x.value.type === "ref"
+          ? x.lo
+          : undefined
+    let refs = 0
+    if (bound) astVisitor(() => ({ ref: () => void refs++ })).expr(bound)
+    if (bound && !refs) return bound
+  }
+}
+
 export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
   const tables = new Set<string>()
+  // One entry per use of the events table. Undefined means all of history.
+  const uses: ({ where: string; since?: string } | undefined)[] = []
   let index = 0
   // sqlPlan has already replaced both literals and :parameters with placeholders.
   // Keep their positions even if the parser normalizes a LIMIT or another clause.
@@ -220,6 +287,18 @@ export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
         if (!visible.has(name)) {
           check(catalog.has(name), "Unknown Iceberg table " + name + ". Choose a table from Browse tables.")
           tables.add(name)
+          if (name === "events") {
+            const conditions = timeConditions(node, i)
+            const since = earliest(conditions)
+            uses.push(
+              conditions.length
+                ? {
+                    where: conditions.map((x) => expr(onRawTime.expr(x)!)).join(" AND "),
+                    since: since && expr(since),
+                  }
+                : undefined,
+            )
+          }
         }
         sql += id(name) + (alias ? " AS " + id(alias) : "")
       }
@@ -234,11 +313,24 @@ export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
     if (node.limit?.offset) sql += " OFFSET " + expr(node.limit.offset)
     return sql
   }
-  const args: Plan["args"] = []
-  const text = query(statements[0], new Set()).replace(/\$(\d+)/g, (_, i) => {
-    args.push(plan.args[Number(i) - 1])
-    return "?"
-  })
+  const bind = (sql: string): Bound => {
+    const args: Plan["args"] = []
+    const text = sql.replace(/\$(\d+)/g, (_, i) => {
+      args.push(plan.args[Number(i) - 1])
+      return "?"
+    })
+    return { text, args }
+  }
+  const { text, args } = bind(query(statements[0], new Set()))
   check(args.length === plan.args.length && tables.size > 0, "Select from at least one Iceberg table")
-  return { text, args, tables }
+  // Keep what any use of the table needs.
+  const ranges = uses.every((use) => use !== undefined) ? uses : []
+  const since = ranges.flatMap((use) => use.since ?? [])
+  const window = ranges.length
+    ? {
+        where: bind([...new Set(ranges.map((use) => "(" + use.where + ")"))].join(" OR ")),
+        since: since.length === ranges.length ? [...new Set(since)].map(bind) : undefined,
+      }
+    : undefined
+  return { text, args, tables, window }
 }

@@ -56,7 +56,16 @@ export function icebergTables(datasets: Record<string, { columns: Columns }>): T
 
 // These implement the ingestion readers in apps/ingest/sql. Scope every
 // physical read before ranking. Report filters apply only to resolved rows.
-export function ingestionRelations(env: string, names: ReadonlySet<string>): string[] {
+export interface EventWindow {
+  // Conditions that use nothing but `occurred_at_ms`.
+  where: string
+  since?: string[]
+}
+// How much later than the first delivery a retry can arrive. It also covers
+// clocks that run ahead, which capture accepts by up to 23 hours.
+const RETRY_MS = 7 * 86_400_000
+
+export function ingestionRelations(env: string, names: ReadonlySet<string>, window?: EventWindow): string[] {
   if (typeof env !== "string" || !/^[a-z][a-z0-9-]{0,47}$/.test(env)) throw Error("Invalid Iceberg project")
   const scope = `project_id = '${env}'`
   const ctes: string[] = []
@@ -100,13 +109,27 @@ export function ingestionRelations(env: string, names: ReadonlySet<string>): str
             WHERE d.distinct_id = ${id} AND d.reason = 'consent' AND d.denied
               AND e.source NOT IN ('server', 'browser')
               AND e.received_at_ms >= d.at_ms AND (d.until_ms IS NULL OR e.received_at_ms < d.until_ms))`
-    ctes.push(
-      `ws_events AS (
-        SELECT ${rawEvent} FROM (
+    // The first delivery decides when an event happened. If that was outside
+    // the window, a later copy inside it must not stand in for it.
+    const recent = window?.since
+      ?.map((since) => `h.received_at_ms >= CAST((${since}) AS BIGINT) - ${RETRY_MS}`)
+      .join(" OR ")
+    const first = `SELECT ${rawEvent} FROM (
           SELECT e.*, ROW_NUMBER() OVER (
             PARTITION BY project_id, source, uuid ORDER BY received_at_ms, occurred_at_ms
-          ) AS event_rank FROM waymark.events e WHERE ${scope}
-        ) r WHERE event_rank = 1
+          ) AS event_rank FROM waymark.events e WHERE ${scope}${
+            window
+              ? ` AND (${window.where}) AND NOT EXISTS (
+            SELECT 1 FROM waymark.events h WHERE h.${scope}${recent ? ` AND (${recent})` : ""}
+              AND h.source = e.source AND h.uuid = e.uuid
+              AND (h.received_at_ms < e.received_at_ms
+                OR (h.received_at_ms = e.received_at_ms AND h.occurred_at_ms < e.occurred_at_ms)))`
+              : ""
+          }
+        ) r WHERE event_rank = 1`
+    ctes.push(
+      `ws_events AS (
+        ${first}
       )`,
       // An ID that was linked to a person stays linked to someone. Any other
       // ID is its own person, with or without a profile.

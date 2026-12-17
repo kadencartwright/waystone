@@ -1,4 +1,4 @@
-import { compileIceberg } from "./icebergSql.js"
+import { compileIceberg, type Bound } from "./icebergSql.js"
 import { datasetAliases, icebergTables, ingestionRelations } from "./icebergRelations.js"
 import { BasinSql } from "./basinSql.js"
 import { readWarehouseText } from "./warehouseRead.js"
@@ -376,9 +376,7 @@ export function stage(env: string, name: string, source: Reader, job: Job, data:
   for (const row of data.rows) push(row[source.key], row)
   for (const key of deleted) push(key)
   check(
-    !data.next ||
-      records.length > 0 ||
-      (source.kind === "model" && source.incremental === "keyed"),
+    !data.next || records.length > 0 || (source.kind === "model" && source.incremental === "keyed"),
     "Empty non-final page",
   )
   check(byteLength(JSON.stringify(records)) <= 768 * 1024, "Iceberg page exceeds 768 KiB", 413)
@@ -635,7 +633,7 @@ export class Lake {
         spec.params,
         datasets.map(([key, alias]) => [key, alias, signature(config, key)]),
       ])
-      return { pin, plan: compiled, datasets, tables: compiled.tables }
+      return { pin, plan: compiled, datasets, tables: compiled.tables, window: compiled.window }
     }
     const name = spec.membershipReport ?? spec.name
     identifier(name)
@@ -659,6 +657,7 @@ export class Lake {
       plan: definition(spec),
       datasets: report.inputs.map((i) => [i, i] as const),
       tables: new Set<string>(),
+      window: undefined,
     }
   }
   readonly query = Effect.fn("Lake.query")(
@@ -672,7 +671,7 @@ export class Lake {
       savedPin: string | undefined,
       refresh: boolean,
     ) {
-      const { pin, plan, datasets, tables } = yield* lakeOperation(() => this.prepare(config, spec))
+      const { pin, plan, datasets, tables, window } = yield* lakeOperation(() => this.prepare(config, spec))
       if (version && savedPin !== pin)
         return yield* Effect.fail(
           new StudioError("Basin query definition changed. Publish a new version.", 409),
@@ -686,13 +685,27 @@ export class Lake {
           datasets.map(([name]) => name),
         )
       })
-      const streams = ingestionRelations(env, tables)
+      const fill = ({ text, args }: Bound) => {
+        let index = 0
+        return text.replace(/\?/g, () => {
+          const part = args[index++]
+          const v = typeof part === "string" ? values[part] : part.literal
+          if (typeof v !== "string") return String(v)
+          check(!/[\\\0]/.test(v), "Backslashes and NUL are not supported in Basin parameters")
+          return quote(v)
+        })
+      }
+      const { sql, streams } = yield* lakeOperation(() => ({
+        sql: fill(plan),
+        streams: ingestionRelations(
+          env,
+          tables,
+          window && { where: fill(window.where), since: window.since?.map(fill) },
+        ),
+      }))
       const status = () =>
         Object.entries(heads).some(
-          ([n, h]) =>
-            !!this.job(n) ||
-            this.stale(config, n, h) ||
-            last(this.read(n)!) !== last(h),
+          ([n, h]) => !!this.job(n) || this.stale(config, n, h) || last(this.read(n)!) !== last(h),
         )
       // Verified datasets have watermarks. Independent ingestion sinks have no
       // shared cutoff, so never report a synthetic freshness date for them.
@@ -701,16 +714,6 @@ export class Lake {
       const cached = this.cache.get(key)
       if (!refresh && cached && Date.now() - cached.executedAt < spec.ttlSeconds * 1000)
         return { ...cached, dataAt, cached: true, stale: status() }
-      let index = 0
-      const sql = yield* lakeOperation(() =>
-        plan.text.replace(/\?/g, () => {
-          const part = plan.args[index++]
-          const v = typeof part === "string" ? values[part] : part.literal
-          if (typeof v !== "string") return String(v)
-          check(!/[\\\0]/.test(v), "Backslashes and NUL are not supported in Basin parameters")
-          return quote(v)
-        }),
-      )
       const relations = [
         ...streams,
         ...datasets.map(([key, alias]) =>
