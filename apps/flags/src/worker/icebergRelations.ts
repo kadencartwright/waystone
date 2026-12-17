@@ -56,17 +56,30 @@ export function icebergTables(datasets: Record<string, { columns: Columns }>): T
 
 // These implement the ingestion readers in apps/ingest/sql. Scope every
 // physical read before ranking. Report filters apply only to resolved rows.
-export interface EventWindow {
-  // Conditions that use nothing but `occurred_at_ms`.
-  where: string
-  since?: string[]
+export interface Reading {
+  // A report that only wants some days says so. Its conditions may use
+  // nothing but `occurred_at_ms`.
+  window?: { where: string; since?: string[] }
+  // Whether a report asks what is known about a person: `personColumns`.
+  people?: boolean
+  // Ingestion has listed every repeated event up to this time, in milliseconds.
+  // Without it every event is compared with every other.
+  settled?: number
 }
+export type EventWindow = NonNullable<Reading["window"]>
 // How much later than the first delivery a retry can arrive. It also covers
 // clocks that run ahead, which capture accepts by up to 23 hours.
 const RETRY_MS = 7 * 86_400_000
+const personColumns = ["is_identified", "person_properties_json", "profile_version"] as const
+export const asksAboutPeople = (column: string) => (personColumns as readonly string[]).includes(column)
 
-export function ingestionRelations(env: string, names: ReadonlySet<string>, window?: EventWindow): string[] {
+export function ingestionRelations(
+  env: string,
+  names: ReadonlySet<string>,
+  { window, people = true, settled }: Reading = {},
+): string[] {
   if (typeof env !== "string" || !/^[a-z][a-z0-9-]{0,47}$/.test(env)) throw Error("Invalid Iceberg project")
+  if (settled !== undefined && !Number.isSafeInteger(settled)) throw Error("Invalid Iceberg cutoff")
   const scope = `project_id = '${env}'`
   const ctes: string[] = []
   const newest = (name: string, kinds: string) =>
@@ -111,43 +124,74 @@ export function ingestionRelations(env: string, names: ReadonlySet<string>, wind
               AND e.received_at_ms >= d.at_ms AND (d.until_ms IS NULL OR e.received_at_ms < d.until_ms))`
     // The first delivery decides when an event happened. If that was outside
     // the window, a later copy inside it must not stand in for it.
-    const recent = window?.since
-      ?.map((since) => `h.received_at_ms >= CAST((${since}) AS BIGINT) - ${RETRY_MS}`)
-      .join(" OR ")
-    const first = `SELECT ${rawEvent} FROM (
-          SELECT e.*, ROW_NUMBER() OVER (
+    const ranked = (among: string) => `SELECT e.*, ROW_NUMBER() OVER (
             PARTITION BY project_id, source, uuid ORDER BY received_at_ms, occurred_at_ms
-          ) AS event_rank FROM waymark.events e WHERE ${scope}${
+          ) AS event_rank FROM waymark.events e WHERE ${among}`
+    const recent = (row: string) =>
+      window?.since
+        ? ` AND (${window.since.map((since) => `${row}.received_at_ms >= CAST((${since}) AS BIGINT) - ${RETRY_MS}`).join(" OR ")})`
+        : ""
+    const chosen = window ? ` AND (${window.where})` : ""
+    const events = () => {
+      if (settled === undefined)
+        return `SELECT ${rawEvent} FROM (
+          ${ranked(scope + chosen)}${
             window
-              ? ` AND (${window.where}) AND NOT EXISTS (
-            SELECT 1 FROM waymark.events h WHERE h.${scope}${recent ? ` AND (${recent})` : ""}
+              ? ` AND NOT EXISTS (
+            SELECT 1 FROM waymark.events h WHERE h.${scope}${recent("h")}
               AND h.source = e.source AND h.uuid = e.uuid
               AND (h.received_at_ms < e.received_at_ms
                 OR (h.received_at_ms = e.received_at_ms AND h.occurred_at_ms < e.occurred_at_ms)))`
               : ""
           }
         ) r WHERE event_rank = 1`
+      // Almost every event arrives once, and only those listed as repeated are
+      // compared with their copies. Those too new to have been checked lose to
+      // any copy that was. Each part joins a small table to a large one, and
+      // says so plainly: an engine that guesses wrong runs out of memory.
+      const listed = `EXISTS (SELECT 1 FROM waymark.repeats l
+            WHERE l.${scope} AND l.kind = 'event' AND l.source = e.source AND l.uuid = e.uuid)`
+      const cutoff = `to_timestamp_millis(${settled})`
+      return `SELECT ${rawEvent} FROM waymark.events e
+        WHERE ${scope}${chosen} AND __ingest_ts <= ${cutoff} AND NOT ${listed}
+        UNION ALL
+        SELECT ${rawEvent} FROM (
+          ${ranked(`${scope}${recent("e")} AND ${listed}`)}
+        ) r WHERE event_rank = 1${chosen}
+        UNION ALL
+        SELECT ${rawEvent} FROM (
+          ${ranked(`${scope} AND __ingest_ts > ${cutoff} AND NOT ${listed}`)}
+        ) r WHERE event_rank = 1${chosen} AND NOT EXISTS (
+          SELECT 1 FROM waymark.events h WHERE h.${scope} AND h.__ingest_ts <= ${cutoff}
+            AND h.__ingest_ts > to_timestamp_millis(${settled - RETRY_MS}) AND h.source = r.source AND h.uuid = r.uuid)`
+    }
+    const links = newest("ws_links", "kind = 'link'")
+    const profiles = newest("ws_profiles", "kind = 'profile'")
     ctes.push(
       `ws_events AS (
-        ${first}
+        ${events()}
       )`,
       // An ID that was linked to a person stays linked to someone. Any other
       // ID is its own person, with or without a profile.
-      newest("ws_links", "kind = 'link'"),
-      newest("ws_profiles", "kind = 'profile'"),
+      links,
+      ...(people ? [profiles] : []),
       `ws_resolved_events AS (
         SELECT e.*, COALESCE(m.person_id, e.distinct_id) AS person_id,
                m.is_identified AS member_identified
         FROM ws_events e LEFT JOIN ws_links m ON m.distinct_id = e.distinct_id
       )`,
       `"events" AS (
-        SELECT e.project_id, e.source, e.subject, e.uuid, e.event, e.distinct_id,
+        SELECT e.project_id, e.source, e.subject, e.uuid, e.event, e.distinct_id,${
+          people
+            ? `
                CASE WHEN e.is_identified OR e.member_identified OR p.is_identified
-                    THEN TRUE ELSE FALSE END AS is_identified,
+                    THEN TRUE ELSE FALSE END AS is_identified,`
+            : ""
+        }
                e.session_id, e.device_id, e.occurred_at_ms, e.received_at_ms, e.properties_json,
-               e.person_id, p.properties_json AS person_properties_json, p.version AS profile_version,
+               e.person_id,${people ? " p.properties_json AS person_properties_json, p.version AS profile_version," : ""}
                e.person_id AS user_id, e.occurred_at_ms AS "timestamp", e.properties_json AS properties
-        FROM ws_resolved_events e LEFT JOIN ws_profiles p ON p.distinct_id = e.person_id
+        FROM ws_resolved_events e${people ? " LEFT JOIN ws_profiles p ON p.distinct_id = e.person_id" : ""}
         WHERE ${measured("e.distinct_id")}
           AND ${measured("e.person_id")}
       )`,

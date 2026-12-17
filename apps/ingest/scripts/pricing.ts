@@ -21,6 +21,8 @@ export interface Workload {
   foldRuns: number;
   // Compressed data that the queries of one fold run scan.
   foldScanGB: number;
+  // The same for the hourly search for events stored twice.
+  repeatScanGB: number;
   catalogOps: number;
   objects: number;
   scansGB: number;
@@ -41,6 +43,7 @@ export const standard: Workload = {
   profileGB: 5,
   foldRuns: 720,
   foldScanGB: 5,
+  repeatScanGB: 0.5,
   catalogOps: 1_500_000,
   objects: 1_200_000,
   scansGB: 0,
@@ -84,7 +87,9 @@ export function estimate(w: Workload) {
     r2: excess(Math.ceil(storage), 10) * 0.0185,
     r2Writes: excess(millions(w.objects), 1) * 4.5,
     r2Reads: excess(millions(w.objects * 4), 10) * 0.36,
-    sql: excess(w.scansGB + w.foldRuns * w.foldScanGB, 10) * 0.0025,
+    sql:
+      excess(w.scansGB + w.foldRuns * (w.foldScanGB + w.repeatScanGB), 10) *
+      0.0025,
   };
   const total = Object.values(parts).reduce((sum, v) => sum + v, 0);
   return {

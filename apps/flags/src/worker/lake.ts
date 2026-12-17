@@ -633,7 +633,8 @@ export class Lake {
         spec.params,
         datasets.map(([key, alias]) => [key, alias, signature(config, key)]),
       ])
-      return { pin, plan: compiled, datasets, tables: compiled.tables, window: compiled.window }
+      const { tables, window, people } = compiled
+      return { pin, plan: compiled, datasets, tables, window, people }
     }
     const name = spec.membershipReport ?? spec.name
     identifier(name)
@@ -658,8 +659,29 @@ export class Lake {
       datasets: report.inputs.map((i) => [i, i] as const),
       tables: new Set<string>(),
       window: undefined,
+      people: false,
     }
   }
+  // Up to when ingestion has listed the events that were stored twice. An old
+  // answer stays true and only makes a report do a little more itself. Without
+  // an answer, reports compare every event with every other.
+  private readonly marks = new Map<string, { through?: number; until: number }>()
+  private readonly settled = Effect.fn("Lake.settled")(
+    { self: this },
+    function* (env: string, config: LakeConfig) {
+      const known = this.marks.get(env)
+      if (known && Date.now() < known.until) return known.through
+      const through = yield* basin(
+        config,
+        `SELECT MAX(through_ms) AS through FROM waymark.repeats WHERE project_id=${quote(env)} AND kind='mark'`,
+      ).pipe(
+        Effect.map(([row]) => Number(row?.through) || known?.through),
+        Effect.orElseSucceed(() => known?.through),
+      )
+      this.marks.set(env, { through, until: Date.now() + (through ? 10 : 1) * 60_000 })
+      return through
+    },
+  )
   readonly query = Effect.fn("Lake.query")(
     { self: this },
     function* (
@@ -671,7 +693,9 @@ export class Lake {
       savedPin: string | undefined,
       refresh: boolean,
     ) {
-      const { pin, plan, datasets, tables, window } = yield* lakeOperation(() => this.prepare(config, spec))
+      const { pin, plan, datasets, tables, window, people } = yield* lakeOperation(() =>
+        this.prepare(config, spec),
+      )
       if (version && savedPin !== pin)
         return yield* Effect.fail(
           new StudioError("Basin query definition changed. Publish a new version.", 409),
@@ -695,14 +719,7 @@ export class Lake {
           return quote(v)
         })
       }
-      const { sql, streams } = yield* lakeOperation(() => ({
-        sql: fill(plan),
-        streams: ingestionRelations(
-          env,
-          tables,
-          window && { where: fill(window.where), since: window.since?.map(fill) },
-        ),
-      }))
+      const sql = yield* lakeOperation(() => fill(plan))
       const status = () =>
         Object.entries(heads).some(
           ([n, h]) => !!this.job(n) || this.stale(config, n, h) || last(this.read(n)!) !== last(h),
@@ -710,10 +727,18 @@ export class Lake {
       // Verified datasets have watermarks. Independent ingestion sinks have no
       // shared cutoff, so never report a synthetic freshness date for them.
       const key = hash([env, version, pin, Object.entries(heads).map(([n, h]) => [n, last(h)]), values])
-      const dataAt = streams.length ? 0 : Math.min(...Object.values(heads).map((h) => h.at))
+      const dataAt = tables.size ? 0 : Math.min(...Object.values(heads).map((h) => h.at))
       const cached = this.cache.get(key)
       if (!refresh && cached && Date.now() - cached.executedAt < spec.ttlSeconds * 1000)
         return { ...cached, dataAt, cached: true, stale: status() }
+      const settled = tables.has("events") ? yield* this.settled(env, config) : undefined
+      const streams = yield* lakeOperation(() =>
+        ingestionRelations(env, tables, {
+          window: window && { where: fill(window.where), since: window.since?.map(fill) },
+          people,
+          settled,
+        }),
+      )
       const relations = [
         ...streams,
         ...datasets.map(([key, alias]) =>

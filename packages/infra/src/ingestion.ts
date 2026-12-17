@@ -8,6 +8,7 @@ import {
   factFields,
   identityFactFields,
   identityFields,
+  repeatFields,
 } from "@waystone/protocol/contract";
 
 type Secret = Input<Redacted.Redacted<string>>;
@@ -81,6 +82,7 @@ export const ingestion = Effect.fn("Ingestion")(function* ({
   const identityFacts = yield* table("identity_facts", identityFactFields);
   const identities = yield* table("identities", identityFields);
   const denials = yield* table("denials", denialFields);
+  const repeats = yield* table("repeats", repeatFields);
   const { worker, profiles } = yield* ingestionWorker({
     root,
     projects,
@@ -88,6 +90,7 @@ export const ingestion = Effect.fn("Ingestion")(function* ({
     identityFacts: identityFacts.stream,
     identities: identities.stream,
     denials: denials.stream,
+    repeats: repeats.stream,
     facts: facts.stream,
     warehouse: catalog.name,
     sqlToken,
@@ -97,6 +100,7 @@ export const ingestion = Effect.fn("Ingestion")(function* ({
       Output.interpolate`waymark:identity_facts:${identityFacts.pipeline.pipelineId}`,
       Output.interpolate`waymark:identities:${identities.pipeline.pipelineId}`,
       Output.interpolate`waymark:denials:${denials.pipeline.pipelineId}`,
+      Output.interpolate`waymark:repeats:${repeats.pipeline.pipelineId}`,
       Output.interpolate`waymark:facts:${facts.pipeline.pipelineId}`,
     ],
   });
@@ -105,7 +109,7 @@ export const ingestion = Effect.fn("Ingestion")(function* ({
     profiles,
     bucket,
     catalog,
-    tables: { events, identityFacts, identities, denials, facts },
+    tables: { events, identityFacts, identities, denials, repeats, facts },
   };
 });
 
@@ -133,6 +137,7 @@ export function resources(
       identityFactsPipeline: tables.identityFacts.pipeline.name,
       identitiesPipeline: tables.identities.pipeline.name,
       denialsPipeline: tables.denials.pipeline.name,
+      repeatsPipeline: tables.repeats.pipeline.name,
       factsPipeline: tables.facts.pipeline.name,
     };
   }).pipe(RemovalPolicy.protect());
@@ -147,6 +152,7 @@ export const ingestionWorker = Effect.fn("IngestionWorker")(function* ({
   identityFacts,
   identities,
   denials,
+  repeats,
   facts,
   warehouse,
   sqlToken,
@@ -159,6 +165,7 @@ export const ingestionWorker = Effect.fn("IngestionWorker")(function* ({
   identityFacts: StreamBinding;
   identities: StreamBinding;
   denials: StreamBinding;
+  repeats: StreamBinding;
   facts: StreamBinding;
   warehouse: string | Output.Output<string>;
   sqlToken: Secret;
@@ -178,7 +185,7 @@ export const ingestionWorker = Effect.fn("IngestionWorker")(function* ({
     dev: { host: "127.0.0.1", port: 1338 },
     assets: { directory: `${root}/public` },
     workersDev: { enabled: true, previewsEnabled: false },
-    // Folds new identity facts into the identities table.
+    // Folds new identity facts and lists events that were stored twice.
     crons: ["17 * * * *"],
     observability: {
       enabled: true,
@@ -194,6 +201,7 @@ export const ingestionWorker = Effect.fn("IngestionWorker")(function* ({
       IDENTITY_FACTS: identityFacts,
       IDENTITIES: identities,
       DENIALS: denials,
+      REPEATS: repeats,
       FACTS: facts,
       WAREHOUSE: warehouse,
       BASIN_SQL_TOKEN: sqlToken,

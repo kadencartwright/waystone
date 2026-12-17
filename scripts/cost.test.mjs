@@ -50,7 +50,7 @@ test("captures replace direct events and measurement calls, while two independen
   assert.equal(result.usage.receiptWrites, 25_200_000);
   assert.equal(result.usage.queueWrites, 6 * (3_000_000 + 1_200_100));
   assert.equal(result.usage.extraExportGB, 1.34408);
-  assert.equal(result.charges.sqlScans, (990 + 720 * 5) * 0.0025);
+  assert.equal(result.charges.sqlScans, (990 + 720 * 5.5) * 0.0025);
   assert.ok(result.meetsTarget);
   const all = estimate({ integrated: 60e6 });
   assert.equal(all.usage.direct, 0);

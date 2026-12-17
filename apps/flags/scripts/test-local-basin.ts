@@ -10,7 +10,7 @@ import { sqlPlan } from "@waystone/core/studioSql"
 const script = fileURLToPath(new URL("../../../scripts/local-basin.py", import.meta.url))
 const token = randomUUID()
 const schemas = Object.fromEntries(
-  ["events", "facts", "identity_facts", "identities", "denials", "datasets"].map((table) => [
+  ["events", "facts", "identity_facts", "identities", "denials", "repeats", "datasets"].map((table) => [
     table,
     { project_id: "string", n: "int64", doc: "string" },
   ]),

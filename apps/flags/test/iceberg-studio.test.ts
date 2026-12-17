@@ -8,6 +8,9 @@ const token = crypto.randomUUID()
 const account = "a".repeat(32)
 const warehouse = account + "_history"
 const config = { warehouse, token, datasets: {}, reports: {} }
+// Questions about which events repeat are kept apart from reports.
+const marks: string[] = []
+const mark = 1_700_000_000_000
 const sent: { url: string; authorized: boolean; warehouse: string; query: string }[] = []
 let origin: string
 let runtime: Awaited<ReturnType<typeof local>>
@@ -21,6 +24,12 @@ beforeAll(async () => {
       type: "fetcher",
       handler: async (request) => {
         const { query, warehouse } = (await request.json()) as { query: string; warehouse: string }
+        if (query.includes("MAX(through_ms)")) {
+          marks.push(query)
+          if (query.includes("'offline'")) return new Response("no such table", { status: 400 })
+          const through = query.includes("'live'") ? mark : null
+          return Response.json({ success: true, result: { rows: [{ through }] } })
+        }
         sent.push({
           url: request.url,
           authorized: request.headers.get("authorization") === "Bearer " + token,
@@ -37,6 +46,7 @@ beforeAll(async () => {
 })
 beforeEach(() => {
   sent.length = 0
+  marks.length = 0
 })
 afterAll(async () => runtime?.dispose())
 
@@ -91,7 +101,11 @@ it("queries the full configured project through Basin without a dataset, report 
   expect(sql).toContain("waymark.events")
   expect(sql).toContain("waymark.identities")
   expect(sql).toContain("waymark.denials")
-  expect(sql.match(/project_id\s*=\s*'live'/g)).toHaveLength(4)
+  expect(marks).toEqual([
+    "SELECT MAX(through_ms) AS through FROM waymark.repeats WHERE project_id='live' AND kind='mark'",
+  ])
+  expect(sql).toContain(`__ingest_ts <= to_timestamp_millis(${mark})`)
+  expect(sql).not.toContain("person_properties_json")
   expect(sql).not.toMatch(/waymark\.(?:facts|datasets)|occurred_at_ms\s*(?:<|>)/)
   expect(sql.match(/\bLIMIT\s+\d+/gi)).toEqual(["LIMIT 1001"])
   expect(sql).toMatch(/GROUP BY "event" ORDER BY "value" DESC/)
@@ -182,6 +196,20 @@ it("reports a failed upstream read without falling back to the local events proj
   const result = await call<{ error: string }>("offline", preview, 502)
   expect(result.error).not.toContain("private diagnostics")
   expect(sent).toHaveLength(1)
+  // The report itself was still tried, comparing everything.
+  expect(marks).toHaveLength(1)
+  expect(sent[0].query).not.toContain("waymark.repeats")
+})
+
+it("asks how far the list goes once, and only for reports on events", async () => {
+  const fresh = (sql: string) => ({ ...preview, query: { ...query, sql } })
+  await call("pending", fresh("SELECT count(*) AS n FROM identities"))
+  expect(marks).toHaveLength(0)
+  for (let i = 0; i < 2; i++) await call("pending", fresh("SELECT count(*) AS n FROM events"))
+  expect(marks).toHaveLength(1)
+  expect(sent).toHaveLength(3)
+  // Nothing is listed yet, so every event is compared.
+  expect(sent[2].query).not.toContain("waymark.repeats")
 })
 
 it("blocks both cached and fresh Iceberg reads during a pending historical erasure", async () => {

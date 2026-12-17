@@ -79,11 +79,13 @@ If a stream refuses a request, the client gets HTTP 503 and retries. There is no
 
 The fold reads facts and its own earlier output through Basin SQL. It never starts a run before the rows of the previous one are visible. If they are still missing after an hour it logs `fold_rows_missing` and sends them again. It takes up to 1,000 facts at a time and continues every six minutes while more are waiting. A fact that reaches Iceberg more than seven days after it was received is never folded. Without `BASIN_SQL_TOKEN` the fold does not run and account erasure returns 503.
 
+A second hourly job lists events that were stored more than once in `waymark.repeats`, so that [reports](query.md#repeated-events) need not compare every event with every other. It leaves the last 15 minutes alone, because those rows may not be visible yet. It waits for its rows to be visible before it marks a time as complete, and logs `repeats_missing` if that takes over an hour. If the job stops, reports stay right and get slower.
+
 Use these routes with `Authorization: Bearer <adminKey>` from a trusted system. Admin responses disable caching and cross-origin access.
 
-| Method and path       | Behavior                                                                                                        |
-| --------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `GET /admin/status`   | Counts of opted-out and erased IDs, rows waiting to be sent, the run in progress and the last identity version  |
-| `POST /admin/resolve` | Send `X-Waymark-Distinct-Id` with an opaque ASCII ID to read its current account and folded traits from Iceberg |
-| `POST /admin/fold`    | Run the fold now instead of waiting for the hour                                                                |
-| `POST /admin/repeats` | Look for repeated events now instead of waiting for the hour                                                    |
+| Method and path       | Behavior                                                                                                                                                        |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /admin/status`   | Counts of opted-out and erased IDs, rows waiting to be sent, the run in progress, the last identity version and the time up to which repeated events are listed |
+| `POST /admin/resolve` | Send `X-Waymark-Distinct-Id` with an opaque ASCII ID to read its current account and folded traits from Iceberg                                                 |
+| `POST /admin/fold`    | Run the fold now instead of waiting for the hour                                                                                                                |
+| `POST /admin/repeats` | Look for repeated events now instead of waiting for the hour                                                                                                    |

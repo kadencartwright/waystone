@@ -86,6 +86,19 @@ export const denialFields = {
   at_ms: "int64",
 } as const;
 
+// Events stored more than once. Reports compare only these with their copies.
+// A "mark" says the list is complete for everything that arrived by then. It
+// is written after queries can see the rows it vouches for.
+export const repeatFields = {
+  project_id: "string",
+  kind: "string",
+  source: "string",
+  uuid: "string",
+  through_ms: "int64",
+  // Numbers the job's appends, so it can tell when one is visible.
+  batch: "int64",
+} as const;
+
 type Row<T> = {
   -readonly [K in keyof T]: T[K] extends "int64" | "float64"
     ? number
@@ -99,6 +112,7 @@ export type FactRow = Row<typeof factFields>;
 export type IdentityFact = Row<typeof identityFactFields>;
 export type IdentityRow = Row<typeof identityFields>;
 export type DenialRow = Row<typeof denialFields>;
+export type RepeatRow = Row<typeof repeatFields>;
 
 export type { Capture } from "./validation.ts";
 

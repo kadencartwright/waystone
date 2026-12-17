@@ -42,6 +42,7 @@ export function stubbed(projects: unknown[]) {
         status: unexpected,
         resolve: unexpected,
         fold: unexpected,
+        list: unexpected,
       }),
     },
   };

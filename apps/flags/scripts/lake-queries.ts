@@ -9,8 +9,9 @@ const tables = ["events", "identities", "facts"]
 const directory = fileURLToPath(new URL("../../ingest/sql/", import.meta.url))
 
 // Every statement reports send to Iceberg for one project, by name. The fold's
-// own queries depend on its progress, so callers record those as it runs.
-export async function lakeQueries(project: string) {
+// own queries depend on its progress, so callers record those as it runs. The
+// cutoff says which rows to read with the help of the list of repeated events.
+export async function lakeQueries(project: string, settled: number) {
   const queries = new Map<string, string>()
   for (const name of tables)
     queries.set(
@@ -21,8 +22,16 @@ export async function lakeQueries(project: string) {
   const window = { where: `"occurred_at_ms" >= ${since}`, since: [since] }
   queries.set(
     "relation events in a window",
-    `WITH ${ingestionRelations(project, new Set(["events"]), window).join(",")} SELECT * FROM events`,
+    `WITH ${ingestionRelations(project, new Set(["events"]), { window }).join(",")} SELECT * FROM events`,
   )
+  for (const [name, reading] of Object.entries({
+    "events with a list": { settled },
+    "events in a window with a list": { settled, window, people: false },
+  }))
+    queries.set(
+      "relation " + name,
+      `WITH ${ingestionRelations(project, new Set(["events"]), reading).join(",")} SELECT * FROM events`,
+    )
   const connection = { warehouse: "0".repeat(32) + "_lake", token: "unused" }
   for (const name of tables) {
     const kind = "lake-" + name

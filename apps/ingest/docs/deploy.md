@@ -1,6 +1,6 @@
 # Deploy Waystone ingestion on Cloudflare
 
-Use a Workers Paid account with R2 enabled, a workers.dev subdomain, and room for five [Basin streams, sinks and pipelines](https://developers.cloudflare.com/basin-pipelines/platform/limits/) per stage. Use Node 24.11.1 or later in the Node 24 series. The Worker, SQLite Durable Objects, Basin and R2 all run in that account.
+Use a Workers Paid account with R2 enabled, a workers.dev subdomain, and room for six [Basin streams, sinks and pipelines](https://developers.cloudflare.com/basin-pipelines/platform/limits/) per stage. Use Node 24.11.1 or later in the Node 24 series. The Worker, SQLite Durable Objects, Basin and R2 all run in that account.
 
 ## Configure the deployment
 
@@ -31,7 +31,7 @@ pnpm --filter @waystone/ingest run deploy
 
 Both commands contact Cloudflare. Even a first plan can bootstrap the dedicated `waystone-ingest-alchemy-state` Worker, Durable Object and Secrets Store entries. For CI, provision the store first with `pnpm --filter @waystone/ingest exec alchemy state bootstrap`. Restrict access to state, logs and deployment credentials. The state store encrypts records at rest with a key held in Cloudflare Secrets Store. Keep the deployment state Worker and its secrets intact.
 
-Record the Worker name and URL, bucket, catalog URI, warehouse and pipeline names printed on deploy. The Worker serves `/waymark.js` and receives event traffic. Its Basin streams disable public HTTP ingestion. The five [catalog sinks](https://developers.cloudflare.com/basin-pipelines/sinks/available-sinks/r2-data-catalog/) create their own tables using Zstandard-compressed Parquet. Leave the table names unused in the target catalog before deployment.
+Record the Worker name and URL, bucket, catalog URI, warehouse and pipeline names printed on deploy. The Worker serves `/waymark.js` and receives event traffic. Its Basin streams disable public HTTP ingestion. The six [catalog sinks](https://developers.cloudflare.com/basin-pipelines/sinks/available-sinks/r2-data-catalog/) create their own tables using Zstandard-compressed Parquet. Leave the table names unused in the target catalog before deployment.
 
 ## Verify an isolated project
 
@@ -69,9 +69,9 @@ WHERE project_id = 'example' AND distinct_id IN ('probe-device', 'probe-account'
 ORDER BY version;
 ```
 
-A successful HTTP response alone cannot verify an Iceberg commit. Compare the tables against a known batch before directing production traffic here. Use the [bridge reconciliation queries](bridge.md) for the facts table. Watch application errors, the `identity_fold` log line of each hour, the data scanned by its queries, Basin input and output rates, dropped records and sink errors. The ingestion Worker disables invocation logs to avoid storing URLs with query parameters. Investigate any sustained gap between accepted events and sink output.
+A successful HTTP response alone cannot verify an Iceberg commit. Compare the tables against a known batch before directing production traffic here. Use the [bridge reconciliation queries](bridge.md) for the facts table. Watch application errors, the `identity_fold` and `repeats` log lines of each hour, the data scanned by its queries, Basin input and output rates, dropped records and sink errors. The ingestion Worker disables invocation logs to avoid storing URLs with query parameters. Investigate any sustained gap between accepted events and sink output.
 
-A new table can be missing at first. Right after one trial deployment Basin SQL answered 404 for all of them. Thirty seconds after another they were there, without a row. The fold therefore writes one inert row to `identities` and `denials` on its first run.
+A new table can be missing at first. Right after one trial deployment Basin SQL answered 404 for all of them. Thirty seconds after another they were there, without a row. The hourly jobs therefore write one inert row to `identities`, `denials` and `repeats` on their first run.
 
 ### Unknown until the first live deployment
 

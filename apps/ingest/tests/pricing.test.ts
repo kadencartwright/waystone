@@ -9,7 +9,7 @@ test("10x infrastructure budget includes object calls, folds and a year of store
   assert.equal(base.parts.writes, 0);
   assert.equal(base.copyRows, 6_000_000);
   assert.equal(base.parts.copyWrites, 0);
-  assert.equal(base.parts.sql, (720 * 5 - 10) * 0.0025);
+  assert.equal(base.parts.sql, (720 * 5.5 - 10) * 0.0025);
   assert.equal(base.uncompressedGB, 300);
   assert.equal(base.storedGB, 1260);
   assert.equal(base.parts.iceberg, 15);

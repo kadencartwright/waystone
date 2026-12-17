@@ -12,6 +12,7 @@ import type {
   FactRow,
   IdentityFact,
   IdentityRow,
+  RepeatRow,
 } from "@waystone/protocol/contract";
 import type { Project } from "../src/config.ts";
 import { lake } from "./lake.ts";
@@ -51,6 +52,9 @@ export async function local(
     identity_facts: [] as IdentityFact[],
     identities: [] as IdentityRow[],
     denials: [] as DenialRow[],
+    repeats: [] as RepeatRow[],
+    // When rows claim to have arrived.
+    clock: () => Date.now(),
     facts: [] as FactRow[],
     offline: false,
     attempts: 0,
@@ -89,7 +93,8 @@ export async function local(
           sink.attempts++;
           if (sink.offline) return new LocalResponse(null, { status: 503 });
           sink[name].push(...body);
-          const land = () => body.forEach(tables.add[name]);
+          const at = sink.clock();
+          const land = () => body.forEach((row) => tables.add[name](row, at));
           if (sink.held.has(name)) sink.waiting.push(land);
           else land();
           return new LocalResponse(null, { status: 204 });

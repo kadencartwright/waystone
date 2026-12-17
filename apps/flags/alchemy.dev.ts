@@ -41,6 +41,7 @@ export const localResources = Effect.gen(function* () {
     identityFacts: stream("identity_facts"),
     identities: stream("identities"),
     denials: stream("denials"),
+    repeats: stream("repeats"),
     facts: stream("facts"),
     warehouse,
     sqlToken: Redacted.make(token),

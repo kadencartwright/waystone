@@ -66,6 +66,12 @@ it("scopes all physical inputs before ranking, omits unused sources and matches 
     return [...new Set(tables)].sort()
   }
   expect(reads(all)).toEqual(["denials", "events", "facts", "identities"])
+  const settled = ingestionRelations("live-us", new Set(["events"]), {
+    settled: 5,
+    window: { where: "occurred_at_ms > 3", since: ["3"] },
+  })
+  expect(reads(settled.join(", "))).toEqual(["denials", "events", "identities", "repeats"])
+  expect(() => ingestionRelations("live-us", new Set(["events"]), { settled: NaN })).toThrow()
   expect(all).not.toContain("waymark.datasets")
   expect(prefix("facts")).not.toContain("waymark.events")
   expect(prefix("identities")).not.toContain("waymark.events")

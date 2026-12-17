@@ -6,6 +6,7 @@ import {
   factFields,
   identityFactFields,
   identityFields,
+  repeatFields,
 } from "@waystone/protocol/contract";
 import { table } from "@waystone/protocol/testing/lake";
 
@@ -14,6 +15,7 @@ export const schemas = {
   identity_facts: identityFactFields,
   identities: identityFields,
   denials: denialFields,
+  repeats: repeatFields,
   facts: factFields,
 };
 

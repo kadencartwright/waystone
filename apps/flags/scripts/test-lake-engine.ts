@@ -16,6 +16,7 @@ const path = (name: string) => fileURLToPath(new URL("../../../" + name, import.
 const start = process.cwd()
 process.chdir(path("apps/ingest"))
 const { local } = await import("../../ingest/tests/local.ts")
+const { findRepeats, listed } = await import("../../ingest/src/repeats.ts")
 const { schemas } = await import("../../ingest/tests/lake.ts")
 const project = {
   id: "engine",
@@ -98,6 +99,21 @@ try {
   for (const op of ["prepare", "purge"]) await privacy("erasure", { id: "o'neil", op })
   await ingest.admin("resolve", project, "phone-ann")
 
+  // The hourly job leaves the last minutes alone. This one is not so careful.
+  const settled = Date.now() + 60_000
+  const found = await findRepeats(ingest.lake.query, { project: "engine", now: settled + 15 * 60_000 })
+  assert(found && found.through >= settled && found.repeats.length >= 2)
+  const list = found.repeats.map((row) => ({
+    project_id: "engine",
+    kind: "event",
+    ...row,
+    through_ms: 0,
+    batch: 1,
+  }))
+  ingest.sink.repeats.push(...list)
+  for (const row of list) ingest.lake.add.repeats(row)
+  assert.equal(await listed(ingest.lake.query, "engine", 1), list.length)
+
   for (const table of Object.keys(schemas) as (keyof typeof schemas)[]) {
     const rows = ingest.sink[table]
     if (rows.length) assert.equal((await post("/append/" + table, rows)).status, 204)
@@ -109,7 +125,7 @@ try {
     }
   }
 
-  const queries = await lakeQueries("engine")
+  const queries = await lakeQueries("engine", settled)
   for (const sql of new Set(ingest.lake.queries)) queries.set("ingest " + queries.size, sql)
 
   let compared = 0
@@ -124,6 +140,7 @@ try {
   const visible = await query(queries.get("relation events")!)
   assert(visible.length > 0)
   assert(!JSON.stringify(visible).includes("o'neil"))
+  assert.deepEqual(plain(await query(queries.get("relation events with a list")!)), plain(visible))
   console.log(`Ran ${queries.size} lake queries on DataFusion. ${compared} returned the same rows as SQLite.`)
 } finally {
   engine.kill()

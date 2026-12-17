@@ -1,16 +1,22 @@
 // Everything about a project that must be consistent and is rarely touched:
-// who has opted out or been erased, and where the identity fold has got to.
+// who has opted out or been erased, and how far the hourly jobs have got.
 // No event passes through here. Capture reads the opt-out list at most once a
 // minute per isolate.
 import { DurableObject } from "cloudflare:workers";
 import type { Pipeline } from "cloudflare:pipelines";
-import type { DenialRow, IdentityRow } from "@waystone/protocol/contract";
+import type {
+  DenialRow,
+  IdentityRow,
+  RepeatRow,
+} from "@waystone/protocol/contract";
 import { basin, type Query, type SqlEnv } from "./basin.ts";
 import { foldRun, members, resolve, visible } from "./foldRun.ts";
+import { findRepeats, listed } from "./repeats.ts";
 
 export interface ControlEnv extends SqlEnv {
   IDENTITIES: Pipeline<IdentityRow>;
   DENIALS: Pipeline<DenialRow>;
+  REPEATS: Pipeline<RepeatRow>;
 }
 export interface Denials {
   revision: number;
@@ -27,7 +33,15 @@ type Run = {
   // Facts were left over, so go on as soon as these rows are visible.
   more: boolean;
 };
-type Stream = "IDENTITIES" | "DENIALS";
+// Repeated events sent to Iceberg, and what to mark once they are visible.
+type Listing = {
+  batch: number;
+  rows: number;
+  sentAt: number;
+  through?: number;
+  more: boolean;
+};
+type Stream = "IDENTITIES" | "DENIALS" | "REPEATS";
 
 const MINUTE = 60_000;
 const MAX_BYTES = 1_500_000; // A SQLite value holds 2 MB. A send holds 5 MB.
@@ -39,6 +53,7 @@ export class Control extends DurableObject<ControlEnv> {
   readonly #sql = this.ctx.storage.sql;
   readonly #kv = this.ctx.storage.kv;
   #folding?: Promise<Record<string, unknown>>;
+  #listing?: Promise<Record<string, unknown>>;
   #flushing?: Promise<void>;
 
   constructor(ctx: DurableObjectState, env: ControlEnv) {
@@ -198,6 +213,9 @@ export class Control extends DurableObject<ControlEnv> {
       // Rows sent to Iceberg that the next run has to see before it starts.
       run: this.#kv.get<Run>("run") ?? null,
       version: this.#kv.get<number>("version") ?? null,
+      listing: this.#kv.get<Listing>("listing") ?? null,
+      // Reports check only what arrived after this, in milliseconds.
+      settled: this.#kv.get<number>("settled") ?? null,
     };
   }
 
@@ -303,17 +321,139 @@ export class Control extends DurableObject<ControlEnv> {
     return { state: "started" };
   }
 
+  // Hourly, like the fold but independent of it. Lists the events that were
+  // stored twice. Until a mark says the list is complete up to some time,
+  // reports compare everything themselves, so a delay here costs only speed.
+  list(project: string, scheduled = true) {
+    if (!this.#kv.get("project")) this.#kv.put("project", project);
+    return (this.#listing ??= this.#list(project, scheduled).finally(() => {
+      this.#listing = undefined;
+    }));
+  }
+
+  async #list(
+    project: string,
+    scheduled: boolean,
+  ): Promise<Record<string, unknown>> {
+    await this.#flush();
+    const query = this.#query();
+    if (!query) return { state: "unconfigured" };
+    const now = Date.now();
+    const sent = this.#kv.get<Listing>("listing");
+    if (sent) {
+      const seen = await listed(query, project, sent.batch).catch(() => 0);
+      if (seen < sent.rows) {
+        const late = now - sent.sentAt > 60 * MINUTE;
+        if (late) console.error({ event: "repeats_missing", ...sent, seen });
+        this.ctx.storage.transactionSync(() => {
+          if (late)
+            this.#sql.exec("UPDATE outbox SET sent=0 WHERE stream='REPEATS'");
+          this.#kv.put("listing", {
+            ...sent,
+            sentAt: late ? now : sent.sentAt,
+            more: true,
+          });
+        });
+        await this.#flush();
+        await this.ctx.storage.setAlarm(now + SETTLE);
+        return { state: "waiting", seen, expected: sent.rows };
+      }
+      this.ctx.storage.transactionSync(() => {
+        this.#kv.delete("listing");
+        if (sent.through !== undefined) this.#settle(project, sent.through);
+        else this.#forget();
+      });
+      await this.#flush();
+      if (!scheduled && !sent.more) return { state: "settled" };
+    }
+    if (this.#kv.get("batch") === undefined) {
+      // The search reads the list, and a table nobody has written to may not
+      // exist. A mark at the beginning of time creates it.
+      this.ctx.storage.transactionSync(() => {
+        const batch = this.#append(project, "mark", [{ source: "", uuid: "" }]);
+        this.#kv.put("listing", { batch, rows: 1, sentAt: now, more: true });
+      });
+      await this.ctx.storage.setAlarm(now + SETTLE);
+      await this.#flush();
+      return { state: "started" };
+    }
+    const found = await findRepeats(query, {
+      project,
+      after: this.#kv.get<number>("settled"),
+      now,
+    });
+    if (!found) return { state: "idle" };
+    const { through, repeats, complete, more } = found;
+    const wait = !!repeats.length;
+    this.ctx.storage.transactionSync(() => {
+      if (wait) {
+        const batch = this.#append(project, "event", repeats);
+        this.#kv.put("listing", {
+          batch,
+          rows: repeats.length,
+          sentAt: now,
+          through: complete ? through : undefined,
+          more,
+        });
+      } else this.#settle(project, through);
+    });
+    if (wait || more)
+      await this.ctx.storage.setAlarm(now + (wait ? SETTLE : MINUTE));
+    if (!wait && more) this.#kv.put("behind", true);
+    else this.#kv.delete("behind");
+    await this.#flush();
+    return { state: "listed", repeats: repeats.length, through, more };
+  }
+
+  #append(
+    project: string,
+    kind: "event" | "mark",
+    rows: { source: string; uuid: string }[],
+    through_ms = 0,
+  ) {
+    const batch = (this.#kv.get<number>("batch") ?? -1) + 1;
+    this.#kv.put("batch", batch);
+    this.#enqueue(
+      "REPEATS",
+      rows.map((row) => ({
+        project_id: project,
+        kind,
+        ...row,
+        through_ms,
+        batch,
+      })),
+    );
+    return batch;
+  }
+
+  #forget() {
+    this.#sql.exec("DELETE FROM outbox WHERE stream='REPEATS'");
+  }
+
+  // Replaces any earlier mark that has not been sent yet.
+  #settle(project: string, through: number) {
+    this.#forget();
+    this.#kv.put("settled", through);
+    this.#append(project, "mark", [{ source: "", uuid: "" }], through);
+  }
+
   async alarm() {
     const project = this.#kv.get<string>("project");
-    if (project && this.#kv.get("run")) await this.fold(project, false);
-    else await this.#flush();
+    const work: Promise<unknown>[] = [];
+    if (project && this.#kv.get("run")) work.push(this.fold(project, false));
+    if (project && (this.#kv.get("listing") || this.#kv.get("behind")))
+      work.push(this.list(project, false));
+    if (!work.length) work.push(this.#flush());
+    // Neither job may stop the other. A failure still makes the alarm retry.
+    for (const result of await Promise.allSettled(work))
+      if (result.status === "rejected") throw result.reason;
   }
 
   #query(): Query | undefined {
     return basin(this.env);
   }
 
-  #enqueue(stream: Stream, rows: (DenialRow | IdentityRow)[]) {
+  #enqueue(stream: Stream, rows: (DenialRow | IdentityRow | RepeatRow)[]) {
     let chunk: string[] = [];
     let size = 0;
     const flush = () => {
@@ -359,13 +499,11 @@ export class Control extends DurableObject<ControlEnv> {
         .toArray()[0];
       if (!next) return;
       const rows = JSON.parse(next.payload);
-      await (next.stream === "IDENTITIES"
-        ? this.env.IDENTITIES.send(rows)
-        : this.env.DENIALS.send(rows));
+      await this.env[next.stream].send(rows);
       // A run's rows stay until a query has seen them.
-      if (next.stream === "IDENTITIES")
-        this.#sql.exec("UPDATE outbox SET sent=1 WHERE seq=?", next.seq);
-      else this.#sql.exec("DELETE FROM outbox WHERE seq=?", next.seq);
+      if (next.stream === "DENIALS")
+        this.#sql.exec("DELETE FROM outbox WHERE seq=?", next.seq);
+      else this.#sql.exec("UPDATE outbox SET sent=1 WHERE seq=?", next.seq);
     }
   }
 }

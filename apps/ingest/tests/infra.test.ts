@@ -11,6 +11,7 @@ import {
   factFields,
   identityFactFields,
   identityFields,
+  repeatFields,
 } from "@waystone/protocol/contract";
 
 test("Alchemy routes private streams to distinct Iceberg tables before exposing ingestion", async () => {
@@ -69,6 +70,7 @@ test("Alchemy routes private streams to distinct Iceberg tables before exposing 
     identity_facts: identityFactFields,
     identities: identityFields,
     denials: denialFields,
+    repeats: repeatFields,
     facts: factFields,
   })) {
     const stream = graph[`${name}Stream`];

@@ -34,6 +34,7 @@ export interface Collector extends Streams {
       status(): Promise<unknown>;
       resolve(project: string, id: string): Promise<unknown>;
       fold(project: string): Promise<unknown>;
+      list(project: string): Promise<unknown>;
     };
   };
 }
@@ -145,6 +146,12 @@ function admin(
     if (path === "/admin/fold" && request.method === "POST") {
       return yield* Effect.tryPromise({
         try: () => control.fold(project.id),
+        catch: unavailable,
+      });
+    }
+    if (path === "/admin/repeats" && request.method === "POST") {
+      return yield* Effect.tryPromise({
+        try: () => control.list(project.id),
         catch: unavailable,
       });
     }
@@ -396,15 +403,19 @@ export default {
       signal: request.signal,
     });
   },
-  // One project's failure must not stop the others.
+  // One project's or job's failure must not stop the others.
   async scheduled(_: unknown, env: Collector) {
     for (const { id } of parseProjects(env.PROJECTS)) {
-      try {
-        const result = await env.CONTROL.getByName(id).fold(id);
-        console.info({ event: "identity_fold", project: id, result });
-      } catch {
-        console.error({ event: "identity_fold_failed", project: id });
-      }
+      const control = env.CONTROL.getByName(id);
+      for (const [event, run] of [
+        ["identity_fold", () => control.fold(id)],
+        ["repeats", () => control.list(id)],
+      ] as const)
+        try {
+          console.info({ event, project: id, result: await run() });
+        } catch {
+          console.error({ event: event + "_failed", project: id });
+        }
     }
   },
 };

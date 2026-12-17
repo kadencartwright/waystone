@@ -10,6 +10,7 @@ import {
   type Statement,
 } from "pgsql-ast-parser"
 import { check, StudioError, type Plan } from "@waystone/core/studioSql"
+import { asksAboutPeople } from "./icebergRelations.js"
 
 // The catalog token can read multiple projects. Treat the parser only as a
 // front end. Emit SQL from a closed set of nodes, never the submitted text.
@@ -131,6 +132,8 @@ export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
   const tables = new Set<string>()
   // One entry per use of the events table. Undefined means all of history.
   const uses: ({ where: string; since?: string } | undefined)[] = []
+  // Whether any column it names, or a *, could be one that describes a person.
+  let people = false
   let index = 0
   // sqlPlan has already replaced both literals and :parameters with placeholders.
   // Keep their positions even if the parser normalizes a LIMIT or another clause.
@@ -193,6 +196,7 @@ export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
       switch (x.type) {
         case "ref":
           check(!x.table?.schema, unsupported)
+          people ||= x.name === "*" || asksAboutPeople(x.name)
           return (x.table ? id(x.table.name) + "." : "") + (x.name === "*" ? "*" : id(x.name))
         case "parameter":
           check(/^\$[1-9][0-9]*$/.test(x.name) && Number(x.name.slice(1)) <= index, unsupported)
@@ -253,13 +257,16 @@ export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
             check(x.args.length === 2 && !x.distinct && !x.orderBy && !x.filter && !x.over, unsupported)
             return "(" + expr(x.args[0]) + " % " + expr(x.args[1]) + ")"
           }
+          // This counts rows, whatever their columns.
+          const counts =
+            name === "count" && x.args.length === 1 && x.args[0].type === "ref" && x.args[0].name === "*"
           const canonical =
             name === "variance" ? "var_samp" : name === "sign" ? "signum" : name === "ceiling" ? "ceil" : name
           const call =
             canonical +
             "(" +
             (x.distinct === "distinct" ? "DISTINCT " : "") +
-            expressions(x.args) +
+            (counts ? "*" : expressions(x.args)) +
             order(x.orderBy) +
             ")"
           const filter = x.filter ? " FILTER (WHERE " + expr(x.filter) + ")" : ""
@@ -303,6 +310,7 @@ export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
         sql += id(name) + (alias ? " AS " + id(alias) : "")
       }
       if (join?.on) sql += " ON " + expr(join.on)
+      people ||= !!join?.using?.some((k) => asksAboutPeople(k.name))
       if (join?.using) sql += " USING (" + join.using.map((k) => id(k.name)).join(", ") + ")"
     }
     if (node.where) sql += " WHERE " + expr(node.where)
@@ -332,5 +340,5 @@ export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
         since: since.length === ranges.length ? [...new Set(since)].map(bind) : undefined,
       }
     : undefined
-  return { text, args, tables, window }
+  return { text, args, tables, window, people }
 }

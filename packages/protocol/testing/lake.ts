@@ -16,17 +16,19 @@ export function table(
   db.exec(
     `CREATE TABLE waymark.${name} (${cols.join(",")}, __ingest_ts INTEGER NOT NULL) STRICT`,
   );
+  // Basin compares arrival times as timestamps. Here they are numbers.
+  db.function("to_timestamp_millis", (ms) => ms);
   let arrived = 0;
   const insert = db.prepare(
     `INSERT INTO waymark.${name} VALUES (${cols.map(() => "?").join(",")}, ?)`,
   );
-  return (row: Record<string, string | boolean | number>) => {
+  return (row: Record<string, string | boolean | number>, at = ++arrived) => {
     insert.run(
       ...Object.keys(fields).map((key) => {
         const value = row[key];
         return typeof value === "boolean" ? Number(value) : value;
       }),
-      ++arrived,
+      at,
     );
   };
 }

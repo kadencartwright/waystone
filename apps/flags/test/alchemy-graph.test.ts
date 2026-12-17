@@ -180,7 +180,7 @@ it("keeps Worker sources, assets, schedules, storage and secret bindings identic
   expect(dependencies(app.INGEST_DB)).toEqual(["Profiles"])
   expect(dependencies(bindings(local, "Ingest").DB)).toEqual(["Profiles"])
 
-  for (const table of ["events", "identity_facts", "identities", "denials", "facts", "datasets"]) {
+  for (const table of ["events", "identity_facts", "identities", "denials", "repeats", "facts", "datasets"]) {
     const worker = table === "datasets" ? "Waystone" : "Ingest"
     const stream = table === "datasets" ? "DatasetStream" : table + "Stream"
     const key = table.toUpperCase()

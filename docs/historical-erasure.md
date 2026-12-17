@@ -23,6 +23,7 @@ Every predicate must first restrict `project_id` to the authorized environment. 
 | `waymark.events` | Match the canonical ID and verified aliases against `distinct_id`, plus matching nonempty subject digests. Public events can have an empty subject. |
 | `waymark.identity_facts` | Match `distinct_id` and `source_id`. These rows hold trait values. |
 | `waymark.denials` | Keep. The erasure row is what hides a late or restored copy. It holds the ID itself. |
+| `waymark.repeats` | Keep. It holds only event UUIDs. Entries for removed events match nothing. |
 | `waymark.identities` | Remove matching links, decisions and profile versions by either ID. Never infer a link from a disputed event or a free-form property. |
 | `waymark.facts` | Match nonempty subject digests or person-level experiment units. Preserve release markers and independent group results. |
 | `waymark.datasets` | Require an explicit identity mapping for personal imports. Check every generation and staged page, avoid exposing older rows when removing a newer value, filter subsequent imports and rebuild dependent models. The listener profiles already normalize `user_id`. |

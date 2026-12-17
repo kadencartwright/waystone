@@ -10,6 +10,20 @@ Use [resolved_events.sql](../sql/resolved_events.sql) when counting events or gr
 - `waymark.denials` holds opt-outs and erasures. An erasure hides every event of the ID and of everyone linked to it. An opt-out hides public and signed events received between it and the next decision on the same ID. Events from the flags Worker were checked when they were accepted. **A query that skips this table can return people who opted out.** Resolve people against the full mapping first and filter afterwards. Dropping erased rows from the mapping instead would show their devices as strangers.
 - `properties_json` contains the original event properties. `person_properties_json` contains current person properties, or SQL `NULL` when there is no profile. `profile_version` records the selected profile version. Use `occurred_at_ms` for behavioral analysis.
 
+## Repeated events
+
+Finding the first copy of every event means comparing all of them, which is most of the work of a report. `waymark.repeats` lists the few that have copies. The largest `through_ms` among rows with `kind = 'mark'` says how far the list is complete, by the arrival time `__ingest_ts` that Cloudflare adds to each row. [Studio's reader](../../flags/src/worker/icebergRelations.ts) treats events in three groups:
+
+- Stored by then and not listed: there is one copy. Use it as it is.
+- Listed with `kind = 'event'`: keep the first copy, as above.
+- Stored later and not listed: keep the first copy, and drop it if an earlier group has one.
+
+Take the mark first and the events second. The list only grows, so an old mark stays true. Without a mark, compare everything as `resolved_events.sql` does.
+
+A copy that arrives more than seven days after the first is not looked for, and counts as another event. A row that takes more than 15 minutes to become visible can count twice until a later run finds it, as long as that is within a day.
+
+## Delays
+
 The pipelines roll and commit independently, about every five minutes. An earlier daily extract cannot learn about tomorrow's login on its own. Refresh affected rows by joining on the distinct ID, or keep that join in your reader.
 
 ## Flag timelines and outcomes

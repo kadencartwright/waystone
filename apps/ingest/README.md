@@ -2,7 +2,7 @@
 
 Waymark collects product events and resolves people across devices. An Effect Worker accepts browser and server batches and sends them straight to private Cloudflare Basin pipelines, which write Zstandard-compressed Parquet into Apache Iceberg tables on R2. An hourly job folds identity claims into people. Alchemy provisions the stack, including its Cloudflare-hosted state.
 
-The output is **five Iceberg tables**. No PostHog account, separate database, message broker or external service is required at runtime. The PostHog SDK packages are development dependencies for compatibility tests.
+The output is **six Iceberg tables**. No PostHog account, separate database, message broker or external service is required at runtime. The PostHog SDK packages are development dependencies for compatibility tests.
 
 | Table                    | Contents                                                                                                            |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------- |
@@ -10,9 +10,10 @@ The output is **five Iceberg tables**. No PostHog account, separate database, me
 | `waymark.identity_facts` | One row per claimed link and per real trait change                                                                  |
 | `waymark.identities`     | The folded result: versioned profiles, direct links to the current person, and the decision on every fact           |
 | `waymark.denials`        | Opt-outs and erasures that every reader must apply                                                                  |
+| `waymark.repeats`        | Which events were stored more than once, and up to when that list is complete                                       |
 | `waymark.facts`          | Immutable release, exposure and accepted outcome records from the flags Worker                                      |
 
-Two kinds of Durable Object sit beside the event path. Each user who sends traits has a small object with their current values, which ingestion compares against. It copies every change to D1, where [flags read it](../flags/docs/audiences.md#replicas). Each project has one object for its opt-out list and the fold. See [where identity lives](docs/identity.md#where-identity-lives).
+Two kinds of Durable Object sit beside the event path. Each user who sends traits has a small object with their current values, which ingestion compares against. It copies every change to D1, where [flags read it](../flags/docs/audiences.md#replicas). Each project has one object for its opt-out list and the two hourly jobs. See [where identity lives](docs/identity.md#where-identity-lives).
 
 [Connect the flags Worker](docs/bridge.md) to follow events after a flag exposure, reconcile observed outcomes and preserve attribution across login. Public PostHog-compatible captures only feed analytics. For events that contribute to experiments, use the [product Worker](../flags/README.md) and let its D1 outbox deliver them to ingestion with retry-safe IDs.
 
