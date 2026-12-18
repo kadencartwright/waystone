@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect"
 import { basinLayer, type BasinSql } from "../src/worker/basinSql.ts"
 import { table } from "@waystone/protocol/testing/lake"
-import { denialFields, eventFields, identityFields } from "@waystone/protocol/contract"
+import { denialFields, eventFields, identityFields, linkFields } from "@waystone/protocol/contract"
 import { DatabaseSync } from "node:sqlite"
 import { afterEach, expect, it, vi } from "vitest"
 import { Lake, lakes, type LakeRecord, type Page } from "../src/worker/lake.ts"
@@ -317,6 +317,7 @@ it("joins committed history to the verified dataset in the same project, includi
   await lake.step(env, config, "orders")
   const write = table(f.db, "events", eventFields)
   table(f.db, "identities", identityFields)
+  table(f.db, "links", linkFields)
   table(f.db, "denials", denialFields)
   const row = {
     project_id: env,

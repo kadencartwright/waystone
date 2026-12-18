@@ -73,6 +73,8 @@ export type Task = (
   | Erase
   | StudioAction
   | { op: "lakeTick"; name: string }
+  | { op: "warmLake" }
+  | { op: "clearLakeCache" }
   | { op: "verifyMetrics"; pins: Pin[] }
   | { op: "catalog"; admin: boolean; sources: Source[] }
   | { op: "project"; entries: Entry[]; through?: number }
@@ -144,7 +146,7 @@ export class Warehouse {
     state: DurableObjectState,
     private bindings: LakeEnv,
   ) {
-    this.lake = new Lake(state.storage.kv, bindings)
+    this.lake = new Lake(state.storage.kv, bindings, state.storage.sql)
     this.store = state.storage
     this.db = this.store.sql
     this.kv = this.store.kv
@@ -564,15 +566,99 @@ export class Warehouse {
     values: Values,
     refresh = false,
     cacheVariant?: unknown,
+    allowStale = false,
   ): Effect.Effect<Result, StudioError, BasinSql> {
     const spec = q.spec
     if (spec.engine === "basin" || spec.engine === "iceberg") {
       const config = this.lakeConfig
       check(config, "Iceberg is not configured", 503)
-      return this.lake.query(this.environment, config, spec, q.version, values, q.lakePin, refresh)
+      const onStale = allowStale ? () => this.enqueueWarm(q.spec.name, q.version, values) : undefined
+      return this.lake
+        .query(this.environment, config, spec, q.version, values, q.lakePin, refresh, {
+          allowStale,
+          onStale,
+        })
+        .pipe(
+          Effect.tap(() => {
+            if (!this.pendingWarm) return Effect.void
+            this.pendingWarm = false
+            return this.wake()
+          }),
+        )
     }
     return operation(() => this.runLocal(q, values, refresh, cacheVariant))
   }
+  private pendingWarm = false
+  private enqueueWarm(name: string, version: number, values: Values) {
+    const key = "lake/warm/" + JSON.stringify([name, version, values])
+    if (this.kv.get(key)) return
+    const existing = Array.from(this.kv.list({ prefix: "lake/warm/" }))
+    if (existing.length >= 32) return
+    this.kv.put(key, { name, version, values })
+    this.pendingWarm = true
+  }
+  private readonly drainWarm = Effect.fn("Warehouse.drainWarm")(
+    { self: this },
+    function* (env: string, config: LakeConfig) {
+      this.pendingWarm = false
+      const items = Array.from(
+        this.kv.list<{ name: string; version: number; values: Values }>({ prefix: "lake/warm/" }),
+      )
+      for (const [key, item] of items.slice(0, 4)) {
+        this.kv.delete(key)
+        const q = yield* operation(() => this.query(item.name, item.version)).pipe(
+          Effect.orElseSucceed(() => undefined),
+        )
+        if (!q || (q.spec.engine !== "iceberg" && q.spec.engine !== "basin")) continue
+        yield* this.lake
+          .query(env, config, q.spec, q.version, item.values, q.lakePin, true)
+          .pipe(Effect.ignore)
+      }
+      if (items.length > 4) yield* alarmCall(() => this.store.setAlarm(Date.now() + 1000))
+    },
+  )
+  private readonly warmPinned = Effect.fn("Warehouse.warmPinned")({ self: this }, function* () {
+    const config = this.lakeConfig
+    if (!config) return { warmed: 0 }
+    const candidates: { q: StoredQuery; values: Values }[] = []
+    const seen = new Set<string>()
+    for (const board of this.boards.list()) {
+      if (board.archived || !board.pinned) continue
+      for (const tile of board.tiles) {
+        if (tile.kind !== "query" || tile.environment) continue
+        let q: StoredQuery
+        try {
+          q = this.query(tile.name, tile.version)
+        } catch {
+          continue
+        }
+        if ((q.spec.engine !== "iceberg" && q.spec.engine !== "basin") || q.spec.insight || !q.spec.ttlSeconds)
+          continue
+        let values: Values
+        try {
+          values = controls(board, tile, {}).values
+        } catch {
+          continue
+        }
+        const id = JSON.stringify([q.spec.name, q.version, values])
+        if (seen.has(id)) continue
+        seen.add(id)
+        if (this.lake.needsWarm(this.environment, config, q.spec, q.version, values, q.lakePin))
+          candidates.push({ q, values })
+      }
+    }
+    let warmed = 0
+    for (const { q, values } of candidates.slice(0, 4)) {
+      const ok = yield* this.lake
+        .query(this.environment, config, q.spec, q.version, values, q.lakePin, true)
+        .pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        )
+      if (ok) warmed++
+    }
+    return { warmed }
+  })
   private runLocal(q: StoredQuery, values: Values, refresh: boolean, cacheVariant?: unknown): Result {
     const spec = q.spec
     validateValues(spec.params, values)
@@ -692,13 +778,15 @@ export class Warehouse {
     this.kv.put(queryKey(query.name, version), { spec: query, pins, lakePin, version, createdAt: now })
     return { ok: true, version }
   }
-  private report({ name, version, values, effective, refresh, point }: Report) {
+  private report({ name, version, values, effective, refresh, point }: Report, allowStale = false) {
     const q = this.query(name, version)
     const insight = q.spec.insight
     if (!insight) {
       check(!point, "Point inspection requires a visual report")
       const ignored = Object.keys(effective)
-      return this.run(q, values, refresh).pipe(Effect.map((result) => ({ ...result, ignored })))
+      return this.run(q, values, refresh, undefined, allowStale).pipe(
+        Effect.map((result) => ({ ...result, ignored })),
+      )
     }
     const { cohort, filters, ...overrides } = effective
     const visual = {
@@ -781,9 +869,10 @@ export class Warehouse {
       point,
     }
     if (tile.environment) return Effect.succeed({ remoteEnvironment: tile.environment, report })
-    return this.report(report)
+    return this.report(report, true)
   }
   private erase(t: Erase, now: number) {
+    this.lake.clearCache("ingestion")
     if (this.lakeConfig && t.scope !== "operational") this.lake.invalidate(this.lakeConfig)
     const affected = this.privacy.purge(t)
     this.cache.clear()
@@ -845,6 +934,10 @@ export class Warehouse {
     switch (t.op) {
       case "erase":
         return this.erase(t, now)
+      case "clearLakeCache":
+        this.lake.clearCache("ingestion")
+        this.cache.clear()
+        return { ok: true }
       case "catalog":
         return this.catalog(t.admin, t.sources, t.actor)
       case "project":
@@ -990,6 +1083,8 @@ export class Warehouse {
             Effect.map((status) => ({ status })),
           )
       }
+      case "warmLake":
+        return this.warmPinned()
       case "tick":
       case "refresh":
         return operation(() => {
@@ -1021,6 +1116,7 @@ export class Warehouse {
         if (!env) return
         const config = yield* operation(() => lakes(this.bindings.WAYSTONE_LAKE).get(env))
         if (!config) return
+        yield* this.drainWarm(env, config)
         for (const info of this.lake.info(config)) {
           if (info.status !== "staging") continue
           yield* this.lake.step(env, config, info.name).pipe(

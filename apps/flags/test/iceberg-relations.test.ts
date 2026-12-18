@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { expect, it } from "vitest"
-import { denialFields, eventFields, factFields, identityFields } from "@waystone/protocol/contract"
+import { denialFields, eventFields, factFields, identityFields, linkFields } from "@waystone/protocol/contract"
 import { table } from "@waystone/protocol/testing/lake"
 import { datasetAliases, icebergTables, ingestionRelations } from "../src/worker/icebergRelations.ts"
 
@@ -55,6 +55,7 @@ it("scopes all physical inputs before ranking, omits unused sources and matches 
   db.exec("ATTACH ':memory:' AS waymark")
   table(db, "events", eventFields)
   table(db, "identities", identityFields)
+  table(db, "links", linkFields)
   table(db, "facts", factFields)
   table(db, "denials", denialFields)
   const all = prefix("events", "identities", "facts", "listeners")
@@ -65,12 +66,20 @@ it("scopes all physical inputs before ranking, omits unused sources and matches 
     )
     return [...new Set(tables)].sort()
   }
-  expect(reads(all)).toEqual(["denials", "events", "facts", "identities"])
+  expect(reads(all)).toEqual(["denials", "events", "facts", "identities", "links"])
   const settled = ingestionRelations("live-us", new Set(["events"]), {
     settled: 5,
     window: { where: "occurred_at_ms > 3", since: ["3"] },
   })
-  expect(reads(settled.join(", "))).toEqual(["denials", "events", "identities", "repeats"])
+  expect(reads(settled.join(", "))).toEqual(["denials", "events", "identities", "links", "repeats"])
+  // A count-only report with no denials skips links, identities and denials altogether.
+  const pruned = ingestionRelations("live-us", new Set(["events"]), {
+    settled: 5,
+    people: false,
+    links: false,
+    denials: { erased: [], consent: [] },
+  })
+  expect(reads(pruned.join(", "))).toEqual(["events", "repeats"])
   expect(() => ingestionRelations("live-us", new Set(["events"]), { settled: NaN })).toThrow()
   expect(all).not.toContain("waymark.datasets")
   expect(prefix("facts")).not.toContain("waymark.events")
@@ -122,9 +131,21 @@ const mapping = {
 }
 function tables(db: DatabaseSync) {
   db.exec("ATTACH ':memory:' AS waymark")
+  const identityRow = table(db, "identities", identityFields)
+  const linkRow = table(db, "links", linkFields)
   return {
     event: table(db, "events", eventFields),
-    identity: table(db, "identities", identityFields),
+    identity(row: Record<string, string | number | boolean>) {
+      identityRow(row)
+      if (row.kind === "link")
+        linkRow({
+          project_id: row.project_id,
+          distinct_id: row.distinct_id,
+          person_id: row.person_id,
+          is_identified: row.is_identified,
+          version: row.version,
+        })
+    },
     denial: table(db, "denials", denialFields),
   }
 }
@@ -218,9 +239,56 @@ it("hides what arrived during an opt-out and everything about an erased person",
   const always = ["accepted-100", "accepted-250", "accepted-350", "accepted-450"]
   const others = ["gone-100", "gone-250", "gone-350", "gone-450"]
   expect(seen()).toEqual([...always, "device-100", "device-350", ...others, "own-100", "own-350"])
+  // Inline denials and links:false pruning must match the full query exactly.
+  const inlineConsent = {
+    erased: [] as string[],
+    consent: [
+      { id: "account", at: 200, until: 300 },
+      { id: "account", at: 400, until: null },
+    ],
+  }
+  for (const reading of [
+    { people: false, links: false },
+    { people: false, links: true, denials: inlineConsent },
+    { people: false, links: false, denials: inlineConsent },
+  ]) {
+    const sql =
+      "WITH " +
+      ingestionRelations("live-us", new Set(["events"]), reading).join(", ") +
+      " SELECT uuid FROM events ORDER BY uuid"
+    expect(db.prepare(sql).all().map((r) => r.uuid)).toEqual([
+      ...always,
+      "device-100",
+      "device-350",
+      ...others,
+      "own-100",
+      "own-350",
+    ])
+  }
   denial({ ...decide, reason: "erasure", revision: 4, at_ms: 500 })
   expect(seen()).toEqual(others)
+  const inlineBoth = { erased: ["account"], consent: inlineConsent.consent }
+  for (const reading of [
+    { people: false, links: false },
+    { people: false, links: true, denials: inlineBoth },
+    { people: false, links: false, denials: inlineBoth },
+  ]) {
+    const sql =
+      "WITH " +
+      ingestionRelations("live-us", new Set(["events"]), reading).join(", ") +
+      " SELECT uuid FROM events ORDER BY uuid"
+    expect(db.prepare(sql).all().map((r) => r.uuid)).toEqual(others)
+  }
   expect(db.prepare(prefix("identities") + "SELECT * FROM identities").all()).toEqual([])
+  expect(
+    db
+      .prepare(
+        "WITH " +
+          ingestionRelations("live-us", new Set(["identities"]), { denials: inlineBoth }).join(", ") +
+          " SELECT * FROM identities",
+      )
+      .all(),
+  ).toEqual([])
 })
 
 it("collapses identical facts and rejects conflicting payloads even outside the requested time range", () => {

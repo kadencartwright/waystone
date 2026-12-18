@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite"
 import { expect, it } from "vitest"
-import { denialFields, eventFields, identityFields, repeatFields } from "@waystone/protocol/contract"
+import { denialFields, eventFields, identityFields, linkFields, repeatFields } from "@waystone/protocol/contract"
 import { table } from "@waystone/protocol/testing/lake"
 import { sqlPlan } from "@waystone/core/studioSql"
 import { ingestionRelations } from "../src/worker/icebergRelations.ts"
@@ -25,10 +25,11 @@ function run(
   early: boolean,
   { settled, everyone }: { settled?: number; everyone?: boolean } = {},
 ) {
-  const { window, tables, people, ...plan } = compile(sql)
+  const { window, tables, people, links, ...plan } = compile(sql)
   const relations = ingestionRelations("live-us", tables, {
     window: early && window ? { where: fill(window.where), since: window.since?.map(fill) } : undefined,
     people: people || everyone,
+    links: links || everyone,
     settled,
   })
   return db.prepare(`WITH ${relations.join(", ")} SELECT * FROM (${fill(plan)}) AS report`).all()
@@ -44,6 +45,7 @@ function lake(settled?: number) {
   db.exec("ATTACH ':memory:' AS waymark")
   const event = table(db, "events", eventFields)
   const identity = table(db, "identities", identityFields)
+  const link = table(db, "links", linkFields)
   const denial = table(db, "denials", denialFields)
   const repeat = table(db, "repeats", repeatFields)
   for (const name of ["events", "repeats"])
@@ -89,13 +91,15 @@ function lake(settled?: number) {
     const [project_id, source, uuid] = JSON.parse(key)
     if (n > 1 || Number(uuid.slice(1)) % 20 === 0) repeat({ ...listing, project_id, source, uuid })
   }
-  for (let i = 0; i < 13; i++)
+  for (let i = 0; i < 13; i++) {
+    const distinct_id = i < 12 ? "d" + i : "quiet"
+    const person_id = "p" + (i % 5)
     identity({
       project_id: "live-us",
       fact_id: "f" + i,
       // The last one never sent an event.
-      distinct_id: i < 12 ? "d" + i : "quiet",
-      person_id: "p" + (i % 5),
+      distinct_id,
+      person_id,
       is_identified: true,
       occurred_at_ms: 1,
       received_at_ms: 1,
@@ -105,6 +109,14 @@ function lake(settled?: number) {
       traits_json: "[]",
       status: "",
     })
+    link({
+      project_id: "live-us",
+      distinct_id,
+      person_id,
+      is_identified: true,
+      version: i + 1,
+    })
+  }
   const decide = { project_id: "live-us", denied: true, revision: 1 }
   denial({ ...decide, distinct_id: "p1", reason: "erasure", at_ms: now })
   denial({ ...decide, distinct_id: "p2", reason: "consent", at_ms: now - 2 * DAY })
@@ -208,12 +220,18 @@ it("reads profiles only for reports that ask about people", () => {
     using db = lake()
     expect(sorted(run(db, sql, true))).toEqual(sorted(run(db, sql, true, { everyone: true })))
   }
+  expect(compile("SELECT COUNT(*) AS n FROM events").links).toBe(false)
+  expect(compile("SELECT event, COUNT(*) AS n FROM events GROUP BY event").links).toBe(false)
+  expect(compile("SELECT COUNT(DISTINCT user_id) AS n FROM events").links).toBe(true)
+  expect(compile("SELECT person_id FROM events").links).toBe(true)
+  expect(compile("SELECT * FROM events").links).toBe(true)
 })
 it("drops a new copy of an event that arrived days after it was received", () => {
   const db = new DatabaseSync(":memory:")
   db.exec("ATTACH ':memory:' AS waymark")
   const event = table(db, "events", eventFields)
   table(db, "identities", identityFields)
+  table(db, "links", linkFields)
   table(db, "denials", denialFields)
   table(db, "repeats", repeatFields)
   const row = {

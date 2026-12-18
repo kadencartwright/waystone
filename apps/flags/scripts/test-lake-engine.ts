@@ -141,6 +141,8 @@ try {
   assert(visible.length > 0)
   assert(!JSON.stringify(visible).includes("o'neil"))
   assert.deepEqual(plain(await query(queries.get("relation events with a list")!)), plain(visible))
+  const uuids = (rows: Row[]) => rows.map((row) => String(row.uuid)).sort()
+  assert.deepEqual(uuids(await query(queries.get("relation events without links")!)), uuids(visible))
   console.log(`Ran ${queries.size} lake queries on DataFusion. ${compared} returned the same rows as SQLite.`)
 } finally {
   engine.kill()

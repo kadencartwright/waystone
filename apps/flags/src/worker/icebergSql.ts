@@ -10,7 +10,7 @@ import {
   type Statement,
 } from "pgsql-ast-parser"
 import { check, StudioError, type Plan } from "@waystone/core/studioSql"
-import { asksAboutPeople } from "./icebergRelations.js"
+import { asksAboutIdentity, asksAboutPeople } from "./icebergRelations.js"
 
 // The catalog token can read multiple projects. Treat the parser only as a
 // front end. Emit SQL from a closed set of nodes, never the submitted text.
@@ -134,6 +134,8 @@ export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
   const uses: ({ where: string; since?: string } | undefined)[] = []
   // Whether any column it names, or a *, could be one that describes a person.
   let people = false
+  // Whether any column it names, or a *, needs resolved person identity.
+  let links = false
   let index = 0
   // sqlPlan has already replaced both literals and :parameters with placeholders.
   // Keep their positions even if the parser normalizes a LIMIT or another clause.
@@ -197,6 +199,7 @@ export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
         case "ref":
           check(!x.table?.schema, unsupported)
           people ||= x.name === "*" || asksAboutPeople(x.name)
+          links ||= x.name === "*" || asksAboutIdentity(x.name)
           return (x.table ? id(x.table.name) + "." : "") + (x.name === "*" ? "*" : id(x.name))
         case "parameter":
           check(/^\$[1-9][0-9]*$/.test(x.name) && Number(x.name.slice(1)) <= index, unsupported)
@@ -311,6 +314,7 @@ export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
       }
       if (join?.on) sql += " ON " + expr(join.on)
       people ||= !!join?.using?.some((k) => asksAboutPeople(k.name))
+      links ||= !!join?.using?.some((k) => asksAboutIdentity(k.name))
       if (join?.using) sql += " USING (" + join.using.map((k) => id(k.name)).join(", ") + ")"
     }
     if (node.where) sql += " WHERE " + expr(node.where)
@@ -340,5 +344,5 @@ export function compileIceberg(plan: Plan, catalog: ReadonlySet<string>) {
         since: since.length === ranges.length ? [...new Set(since)].map(bind) : undefined,
       }
     : undefined
-  return { text, args, tables, window, people }
+  return { text, args, tables, window, people, links }
 }

@@ -8,8 +8,10 @@ const token = crypto.randomUUID()
 const account = "a".repeat(32)
 const warehouse = account + "_history"
 const config = { warehouse, token, datasets: {}, reports: {} }
-// Questions about which events repeat are kept apart from reports.
+// Questions about which events repeat and active denials are kept apart from reports.
 const marks: string[] = []
+const denialProbes: string[] = []
+let mockDenials: Record<string, Record<string, unknown>[]> = {}
 const mark = 1_700_000_000_000
 const sent: { url: string; authorized: boolean; warehouse: string; query: string }[] = []
 let origin: string
@@ -19,7 +21,7 @@ beforeAll(async () => {
   runtime = await local({
     admin: owner,
     secret: crypto.randomUUID(),
-    lake: JSON.stringify({ live: config, team: config, offline: config, pending: config }),
+    lake: JSON.stringify({ live: config, team: config, offline: config, pending: config, warm: config }),
     outboundService: {
       type: "fetcher",
       handler: async (request) => {
@@ -29,6 +31,13 @@ beforeAll(async () => {
           if (query.includes("'offline'")) return new Response("no such table", { status: 400 })
           const through = query.includes("'live'") ? mark : null
           return Response.json({ success: true, result: { rows: [{ through }] } })
+        }
+        if (query.includes("FROM waymark.denials") && query.includes("LIMIT 65")) {
+          denialProbes.push(query)
+          if (query.includes("'offline'")) return new Response("no such table", { status: 400 })
+          const match = /project_id='([^']+)'/.exec(query)
+          const rows = (match && mockDenials[match[1]]) || []
+          return Response.json({ success: true, result: { rows } })
         }
         sent.push({
           url: request.url,
@@ -47,6 +56,8 @@ beforeAll(async () => {
 beforeEach(() => {
   sent.length = 0
   marks.length = 0
+  denialProbes.length = 0
+  mockDenials = {}
 })
 afterAll(async () => runtime?.dispose())
 
@@ -99,11 +110,14 @@ it("queries the full configured project through Basin without a dataset, report 
   })
   const sql = sent[0].query
   expect(sql).toContain("waymark.events")
-  expect(sql).toContain("waymark.identities")
-  expect(sql).toContain("waymark.denials")
+  // Count-only query with no denials skips links, identities and denials.
+  expect(sql).not.toContain("waymark.links")
+  expect(sql).not.toContain("waymark.identities")
+  expect(sql).not.toContain("waymark.denials")
   expect(marks).toEqual([
     "SELECT MAX(through_ms) AS through FROM waymark.repeats WHERE project_id='live' AND kind='mark'",
   ])
+  expect(denialProbes).toHaveLength(1)
   expect(sql).toContain(`__ingest_ts <= to_timestamp_millis(${mark})`)
   expect(sql).not.toContain("person_properties_json")
   expect(sql).not.toMatch(/waymark\.(?:facts|datasets)|occurred_at_ms\s*(?:<|>)/)
@@ -196,9 +210,11 @@ it("reports a failed upstream read without falling back to the local events proj
   const result = await call<{ error: string }>("offline", preview, 502)
   expect(result.error).not.toContain("private diagnostics")
   expect(sent).toHaveLength(1)
-  // The report itself was still tried, comparing everything.
+  // The report itself was still tried, failing closed to full dedupe and denials.
   expect(marks).toHaveLength(1)
+  expect(denialProbes).toHaveLength(1)
   expect(sent[0].query).not.toContain("waymark.repeats")
+  expect(sent[0].query).toContain("waymark.denials")
 })
 
 it("asks how far the list goes once, and only for reports on events", async () => {
@@ -246,6 +262,64 @@ it("keeps the members and count for a SQL metric on Iceberg", async () => {
   expect(sent).toHaveLength(2)
   for (const { query } of sent) {
     expect(query).toContain("waymark.events")
+    expect(query).toContain("waymark.links")
     expect(query).toContain("'Purchase'")
   }
+})
+
+it("inlines small denial snapshots, clears cache on opt-out, and pre-warms pinned dashboards", async () => {
+  // Small denial snapshot is inlined into SQL without scanning waymark.denials.
+  mockDenials.warm = [{ distinct_id: "erased-1", reason: "erasure", at_ms: 100, until_ms: null }]
+  const shortQuery: QuerySpec = { ...query, name: "pinned_counts", ttlSeconds: 1 }
+  await call("warm", { op: "save", expected: 0, query: shortQuery })
+  await call("warm", {
+    op: "dashboard",
+    expected: 0,
+    dashboard: {
+      name: "exec",
+      title: "Executive",
+      pinned: true,
+      tiles: [{ name: shortQuery.name, version: 1, values: {}, chart: "table" }],
+    },
+  })
+  // Scheduled warm fills the persistent SQLite cache before any viewer opens the board.
+  const stub = await runtime.getDurableObjectNamespace("STUDIO")
+  const response = await stub
+    .get(stub.idFromName("warm"))
+    .fetch("https://studio.invalid/", {
+      method: "POST",
+      headers: { "x-waystone-project": "warm", "Content-Type": "application/json" },
+      body: JSON.stringify({ op: "warmLake" }),
+    })
+  expect(await response.json()).toEqual({ warmed: 1 })
+  expect(sent).toHaveLength(1)
+  expect(sent[0].query).toContain("'erased-1'")
+  expect(sent[0].query).not.toContain("waymark.denials")
+  expect(sent[0].query).toContain("waymark.links")
+
+  // Opening the tile hits the warmed persistent cache with zero Basin SQL calls.
+  const tileRead = { op: "tile", dashboard: "exec", version: 1, index: 0 }
+  expect(await call("warm", tileRead)).toMatchObject({
+    rows: [{ label: "Play", value: 12031 }],
+    cached: true,
+    stale: false,
+  })
+  expect(sent).toHaveLength(1)
+
+  // After TTL expires (within SWR window), the tile returns stale immediately.
+  await new Promise((resolve) => setTimeout(resolve, 1100))
+  expect(await call("warm", tileRead)).toMatchObject({
+    rows: [{ label: "Play", value: 12031 }],
+    cached: true,
+    stale: true,
+  })
+  expect(sent).toHaveLength(1)
+
+  // Consent opt-out clears cached ingestion results immediately.
+  const { key: sdkKey } = await call<{ key: string }>("warm", undefined, 200, owner, "key")
+  await call("warm", { id: "user-opt-out", allowEvents: false }, 200, sdkKey, "consent")
+  expect(await call("warm", { op: "run", name: shortQuery.name, version: 1, values: {} })).toMatchObject({
+    cached: false,
+  })
+  expect(sent).toHaveLength(2)
 })

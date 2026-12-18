@@ -1,5 +1,11 @@
 import { compileIceberg, type Bound } from "./icebergSql.js"
-import { datasetAliases, icebergTables, ingestionRelations } from "./icebergRelations.js"
+import {
+  datasetAliases,
+  icebergTables,
+  ingestionRelations,
+  type ConsentInterval,
+  type Denials,
+} from "./icebergRelations.js"
 import { BasinSql } from "./basinSql.js"
 import { readWarehouseText } from "./warehouseRead.js"
 import { canIncrement, keyedPage, validateKeyedModel } from "./keyedModels.js"
@@ -398,9 +404,21 @@ export function stage(env: string, name: string, source: Reader, job: Job, data:
 
 export class Lake {
   private epoch = 0
+  clearCache(scope: "all" | "ingestion" = "all") {
+    this.denialsCache.clear()
+    if (scope === "all") {
+      this.cache.clear()
+      this.sql?.exec("DELETE FROM ws_lake_cache")
+      return
+    }
+    for (const [key, entry] of this.cache) {
+      if (entry.ingestion) this.cache.delete(key)
+    }
+    this.sql?.exec("DELETE FROM ws_lake_cache WHERE uses_ingestion=1")
+  }
   invalidate(config: LakeConfig) {
     this.epoch++
-    this.cache.clear()
+    this.clearCache("all")
     for (const name of Object.keys(config.datasets)) {
       this.state.delete(headKey(name))
       this.state.delete(jobKey(name))
@@ -432,11 +450,71 @@ export class Lake {
     },
   )
   private running = new Set<string>()
-  private cache = new Map<string, Result>()
+  private cache = new Map<string, { result: Result; ingestion: boolean }>()
   constructor(
     private state: State,
     private bindings: LakeEnv,
-  ) {}
+    private sql?: SqlStorage,
+  ) {
+    this.sql?.exec(`CREATE TABLE IF NOT EXISTS ws_lake_cache(
+      key TEXT PRIMARY KEY,
+      result TEXT NOT NULL,
+      executed_at INTEGER NOT NULL,
+      last_used INTEGER NOT NULL,
+      bytes INTEGER NOT NULL,
+      uses_ingestion INTEGER NOT NULL DEFAULT 0
+    )`)
+  }
+  private cacheGet(key: string): Result | undefined {
+    if (!this.sql) return this.cache.get(key)?.result
+    const row = this.sql
+      .exec<{ result: string }>("SELECT result FROM ws_lake_cache WHERE key=?", key)
+      .toArray()[0]
+    if (!row) return undefined
+    try {
+      const parsed = JSON.parse(row.result) as Result
+      this.sql.exec("UPDATE ws_lake_cache SET last_used=? WHERE key=?", Date.now(), key)
+      return parsed
+    } catch {
+      this.sql.exec("DELETE FROM ws_lake_cache WHERE key=?", key)
+      return undefined
+    }
+  }
+  private cacheSet(key: string, result: Result, ingestion: boolean) {
+    if (!this.sql) {
+      if (this.cache.size >= 24) this.cache.delete(this.cache.keys().next().value!)
+      this.cache.set(key, { result, ingestion })
+      return
+    }
+    const body = JSON.stringify(result)
+    const bytes = byteLength(body)
+    const now = Date.now()
+    this.sql.exec(
+      "INSERT OR REPLACE INTO ws_lake_cache(key, result, executed_at, last_used, bytes, uses_ingestion) VALUES(?,?,?,?,?,?)",
+      key,
+      body,
+      result.executedAt,
+      now,
+      bytes,
+      ingestion ? 1 : 0,
+    )
+    // Keep persistent DO SQLite cache bounded by both entry count and bytes.
+    const MAX_ENTRIES = 128
+    const MAX_BYTES = 16 * 1024 * 1024
+    for (;;) {
+      const stats = this.sql
+        .exec<{ n: number; total: number }>(
+          "SELECT COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS total FROM ws_lake_cache",
+        )
+        .one()
+      if (stats.n <= MAX_ENTRIES && stats.total <= MAX_BYTES) break
+      const oldest = this.sql
+        .exec<{ key: string }>("SELECT key FROM ws_lake_cache ORDER BY last_used ASC LIMIT 1")
+        .toArray()[0]
+      if (!oldest || oldest.key === key) break
+      this.sql.exec("DELETE FROM ws_lake_cache WHERE key=?", oldest.key)
+    }
+  }
   private read(name: string) {
     return this.state.get<Head>(headKey(name))
   }
@@ -633,8 +711,8 @@ export class Lake {
         spec.params,
         datasets.map(([key, alias]) => [key, alias, signature(config, key)]),
       ])
-      const { tables, window, people } = compiled
-      return { pin, plan: compiled, datasets, tables, window, people }
+      const { tables, window, people, links } = compiled
+      return { pin, plan: compiled, datasets, tables, window, people, links }
     }
     const name = spec.membershipReport ?? spec.name
     identifier(name)
@@ -660,12 +738,14 @@ export class Lake {
       tables: new Set<string>(),
       window: undefined,
       people: false,
+      links: false,
     }
   }
   // Up to when ingestion has listed the events that were stored twice. An old
   // answer stays true and only makes a report do a little more itself. Without
   // an answer, reports compare every event with every other.
   private readonly marks = new Map<string, { through?: number; until: number }>()
+  private readonly denialsCache = new Map<string, { value?: Denials; until: number }>()
   private readonly settled = Effect.fn("Lake.settled")(
     { self: this },
     function* (env: string, config: LakeConfig) {
@@ -682,6 +762,72 @@ export class Lake {
       return through
     },
   )
+  // Small (or empty) denial snapshots avoid running a LEAD() window and four
+  // anti-joins over every event. Any error or large set fails closed to scanning
+  // waymark.denials directly in the report query.
+  private readonly readDenials = Effect.fn("Lake.denials")(
+    { self: this },
+    function* (env: string, config: LakeConfig, refresh: boolean) {
+      const known = this.denialsCache.get(env)
+      if (!refresh && known && Date.now() < known.until) return known.value
+      const limit = 64
+      const value = yield* basin(
+        config,
+        `SELECT distinct_id, reason, at_ms, until_ms FROM (SELECT distinct_id, reason, denied, at_ms, LEAD(at_ms) OVER (PARTITION BY distinct_id, reason ORDER BY revision) AS until_ms FROM (SELECT DISTINCT distinct_id, reason, denied, revision, at_ms FROM waymark.denials WHERE project_id=${quote(env)}) dedup) d WHERE denied LIMIT ${limit + 1}`,
+      ).pipe(
+        Effect.map((rows): Denials | undefined => {
+          if (rows.length > limit) return undefined
+          const erased = new Set<string>()
+          const consent: ConsentInterval[] = []
+          for (const row of rows) {
+            const id = row.distinct_id
+            const reason = row.reason
+            if (typeof id !== "string" || /[\\\0]/.test(id)) return undefined
+            if (reason === "erasure") {
+              erased.add(id)
+            } else if (reason === "consent") {
+              const at = Number(row.at_ms)
+              const until = row.until_ms === null || row.until_ms === undefined ? null : Number(row.until_ms)
+              if (!Number.isSafeInteger(at) || (until !== null && !Number.isSafeInteger(until)))
+                return undefined
+              if (until === null || until > at) consent.push({ id, at, until })
+            } else {
+              return undefined
+            }
+          }
+          return { erased: [...erased], consent }
+        }),
+        Effect.orElseSucceed(() => undefined),
+      )
+      this.denialsCache.set(env, { value, until: Date.now() + 60_000 })
+      return value
+    },
+  )
+  needsWarm(
+    env: string,
+    config: LakeConfig,
+    spec: QuerySpec,
+    version: number,
+    values: Values,
+    savedPin: string | undefined,
+  ): boolean {
+    if (!version || !spec.ttlSeconds) return false
+    try {
+      const { pin, datasets } = this.prepare(config, spec)
+      if (savedPin !== pin) return false
+      validateValues(spec.params, values)
+      const heads = this.inputs(
+        config,
+        datasets.map(([name]) => name),
+      )
+      const key = hash([env, version, pin, Object.entries(heads).map(([n, h]) => [n, last(h)]), values])
+      const cached = this.cacheGet(key)
+      if (!cached) return true
+      return Date.now() - cached.executedAt >= spec.ttlSeconds * 750
+    } catch {
+      return false
+    }
+  }
   readonly query = Effect.fn("Lake.query")(
     { self: this },
     function* (
@@ -692,8 +838,9 @@ export class Lake {
       values: Values,
       savedPin: string | undefined,
       refresh: boolean,
+      options?: { allowStale?: boolean; onStale?: () => void },
     ) {
-      const { pin, plan, datasets, tables, window, people } = yield* lakeOperation(() =>
+      const { pin, plan, datasets, tables, window, people, links } = yield* lakeOperation(() =>
         this.prepare(config, spec),
       )
       if (version && savedPin !== pin)
@@ -728,15 +875,33 @@ export class Lake {
       // shared cutoff, so never report a synthetic freshness date for them.
       const key = hash([env, version, pin, Object.entries(heads).map(([n, h]) => [n, last(h)]), values])
       const dataAt = tables.size ? 0 : Math.min(...Object.values(heads).map((h) => h.at))
-      const cached = this.cache.get(key)
-      if (!refresh && cached && Date.now() - cached.executedAt < spec.ttlSeconds * 1000)
-        return { ...cached, dataAt, cached: true, stale: status() }
-      const settled = tables.has("events") ? yield* this.settled(env, config) : undefined
+      const cached = version && spec.ttlSeconds ? this.cacheGet(key) : undefined
+      if (!refresh && cached) {
+        const age = Date.now() - cached.executedAt
+        const ttlMs = spec.ttlSeconds * 1000
+        if (age < ttlMs) return { ...cached, dataAt, cached: true, stale: status() }
+        const maxStaleMs = Math.min(ttlMs * 4, 86_400_000)
+        if (options?.allowStale && age < maxStaleMs) {
+          options.onStale?.()
+          return { ...cached, dataAt, cached: true, stale: true }
+        }
+      }
+      const [settled, denials] = yield* Effect.all(
+        [
+          tables.has("events") ? this.settled(env, config) : Effect.succeed(undefined),
+          tables.has("events") || tables.has("identities")
+            ? this.readDenials(env, config, refresh)
+            : Effect.succeed(undefined),
+        ],
+        { concurrency: "unbounded" },
+      )
       const streams = yield* lakeOperation(() =>
         ingestionRelations(env, tables, {
           window: window && { where: fill(window.where), since: window.since?.map(fill) },
           people,
+          links,
           settled,
+          denials,
         }),
       )
       const relations = [
@@ -777,10 +942,7 @@ export class Lake {
           stale: status(),
           dataAt,
         }
-        if (version && spec.ttlSeconds) {
-          if (this.cache.size >= 24) this.cache.delete(this.cache.keys().next().value!)
-          this.cache.set(key, result)
-        }
+        if (version && spec.ttlSeconds) this.cacheSet(key, result, tables.size > 0)
         return result
       })
     },

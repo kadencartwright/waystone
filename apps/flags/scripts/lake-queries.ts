@@ -27,11 +27,40 @@ export async function lakeQueries(project: string, settled: number) {
   for (const [name, reading] of Object.entries({
     "events with a list": { settled },
     "events in a window with a list": { settled, window, people: false },
+    "events without links": { settled, people: false, links: false },
+    "events without links and inline denials": {
+      settled,
+      people: false,
+      links: false,
+      denials: {
+        erased: ["o'neil"],
+        consent: [{ id: "ben", at: 0, until: null }],
+      },
+    },
+    "events with links and inline denials": {
+      settled,
+      people: false,
+      links: true,
+      denials: {
+        erased: ["o'neil"],
+        consent: [{ id: "ben", at: 0, until: null }],
+      },
+    },
+    "events with no denials": {
+      settled,
+      people: false,
+      links: false,
+      denials: { erased: [], consent: [] },
+    },
   }))
     queries.set(
       "relation " + name,
       `WITH ${ingestionRelations(project, new Set(["events"]), reading).join(",")} SELECT * FROM events`,
     )
+  queries.set(
+    "denials probe",
+    `SELECT distinct_id, reason, at_ms, until_ms FROM (SELECT distinct_id, reason, denied, at_ms, LEAD(at_ms) OVER (PARTITION BY distinct_id, reason ORDER BY revision) AS until_ms FROM (SELECT DISTINCT distinct_id, reason, denied, revision, at_ms FROM waymark.denials WHERE project_id='${project}') dedup) d WHERE denied LIMIT 65`,
+  )
   const connection = { warehouse: "0".repeat(32) + "_lake", token: "unused" }
   for (const name of tables) {
     const kind = "lake-" + name

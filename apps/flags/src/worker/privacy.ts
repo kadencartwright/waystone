@@ -51,6 +51,7 @@ export const consent = (env: Env, name: string, body: Record<string, unknown>) =
     )
     if (allowEvents && blocked.results.length) return yield* fault(409, "This identity has been erased")
     if (bridge) yield* journal(bridge, name, id, { allowEvents, revision: clock.results[0].revision })
+    if (env.STUDIO) yield* send(env, name, { op: "clearLakeCache" }).pipe(Effect.ignore)
     return json({ allowEvents })
   })
 

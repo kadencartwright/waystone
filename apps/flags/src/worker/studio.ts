@@ -169,6 +169,7 @@ export const scheduledStudio = Effect.fn("Studio.scheduled")(function* (env: Env
       const result = yield* Effect.result(send(env, name, { op: "lakeTick", name: dataset }))
       if (Outcome.isFailure(result) && result.failure.status !== 409) failed = true
     }
+    yield* send(env, name, { op: "warmLake" }).pipe(Effect.ignore)
   }
   if (failed) return yield* fault(503, "One or more Studio refreshes failed")
 })

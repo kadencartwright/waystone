@@ -48,8 +48,8 @@ it("sends interactive queries and bounded source pulls through the same bound Ba
   expect(result.rows).toEqual([{ n: 3 }])
   expect((await pull(binding)).rows).toEqual(result.rows)
   expect(network).not.toHaveBeenCalled()
-  // A report on events first asks how far the repeated ones are listed.
-  expect(fetch).toHaveBeenCalledTimes(3)
+  // A report on events first checks the repeats cutoff and denial snapshot.
+  expect(fetch).toHaveBeenCalledTimes(4)
   for (const [url, init] of fetch.mock.calls) {
     expect(url.href).toBe(
       `https://api.sql.cloudflarestorage.com/api/v1/accounts/${account}/basin-sql/query/eu_my-bucket`,
