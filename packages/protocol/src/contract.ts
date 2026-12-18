@@ -75,6 +75,16 @@ export const identityFields = {
   status: "string",
 } as const;
 
+// Device-to-person links separated from profiles so trait updates never bloat
+// the table reports join against events. The highest version per ID wins.
+export const linkFields = {
+  project_id: "string",
+  distinct_id: "string",
+  person_id: "string",
+  is_identified: "bool",
+  version: "int64",
+} as const;
+
 // Opted-out and erased IDs, in the clear so queries can join them. Each change
 // is a row. The highest revision for an ID and reason is the current answer.
 export const denialFields = {
@@ -111,6 +121,7 @@ export type EventRow = Row<typeof eventFields>;
 export type FactRow = Row<typeof factFields>;
 export type IdentityFact = Row<typeof identityFactFields>;
 export type IdentityRow = Row<typeof identityFields>;
+export type LinkRow = Row<typeof linkFields>;
 export type DenialRow = Row<typeof denialFields>;
 export type RepeatRow = Row<typeof repeatFields>;
 

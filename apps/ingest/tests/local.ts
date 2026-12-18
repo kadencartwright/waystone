@@ -12,6 +12,7 @@ import type {
   FactRow,
   IdentityFact,
   IdentityRow,
+  LinkRow,
   RepeatRow,
 } from "@waystone/protocol/contract";
 import type { Project } from "../src/config.ts";
@@ -51,6 +52,7 @@ export async function local(
     events: [] as EventRow[],
     identity_facts: [] as IdentityFact[],
     identities: [] as IdentityRow[],
+    links: [] as LinkRow[],
     denials: [] as DenialRow[],
     repeats: [] as RepeatRow[],
     // When rows claim to have arrived.

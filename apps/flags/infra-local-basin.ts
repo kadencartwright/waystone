@@ -9,6 +9,7 @@ import {
   factFields,
   identityFactFields,
   identityFields,
+  linkFields,
   repeatFields,
 } from "@waystone/protocol/contract"
 import { datasetFields } from "./infra-lake.ts"
@@ -70,6 +71,7 @@ const schemas = {
   events: eventFields,
   identity_facts: identityFactFields,
   identities: identityFields,
+  links: linkFields,
   denials: denialFields,
   repeats: repeatFields,
   facts: factFields,

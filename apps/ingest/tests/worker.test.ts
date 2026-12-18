@@ -364,6 +364,38 @@ test("a run waits until the previous run's rows can be read", async (t) => {
   assert.equal((await admin("status")).run, null);
 });
 
+test("links stream carries only device links and waits for visibility before settling", async (t) => {
+  const { send, admin, fold, sink, dispose } = await local();
+  t.after(dispose);
+  await fold();
+  // Pure trait updates write to identities, never to links.
+  const beforeLinks = sink.links.length;
+  await send({
+    event: "$set",
+    distinct_id: "u",
+    properties: { $set: { plan: "pro" } },
+  });
+  await fold();
+  assert.equal(sink.links.length, beforeLinks);
+
+  // A link writes to both identities and links, and waits until links can be read.
+  sink.held.add("links");
+  await send({
+    event: "$identify",
+    distinct_id: "u",
+    properties: { $anon_distinct_id: "dev-1" },
+  });
+  assert.equal((await admin("fold")).state, "folded");
+  assert.equal((await admin("fold")).state, "waiting");
+  sink.release();
+  await fold();
+  assert.equal((await admin("status")).run, null);
+  const links = sink.links.filter((row) => row.distinct_id !== "");
+  assert.equal(links.length, 1);
+  assert.equal(links[0].distinct_id, "dev-1");
+  assert.equal(links[0].person_id, "u");
+});
+
 test("a fold that cannot send keeps its rows and sends them next time", async (t) => {
   const { send, admin, fold, sink, dispose } = await local();
   t.after(dispose);

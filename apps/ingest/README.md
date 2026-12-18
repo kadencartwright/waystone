@@ -2,13 +2,14 @@
 
 Waymark collects product events and resolves people across devices. An Effect Worker accepts browser and server batches and sends them straight to private Cloudflare Basin pipelines, which write Zstandard-compressed Parquet into Apache Iceberg tables on R2. An hourly job folds identity claims into people. Alchemy provisions the stack, including its Cloudflare-hosted state.
 
-The output is **six Iceberg tables**. No PostHog account, separate database, message broker or external service is required at runtime. The PostHog SDK packages are development dependencies for compatibility tests.
+The output is **seven Iceberg tables**. No PostHog account, separate database, message broker or external service is required at runtime. The PostHog SDK packages are development dependencies for compatibility tests.
 
 | Table                    | Contents                                                                                                            |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------- |
 | `waymark.events`         | Source, scoped subject, event UUID, distinct ID, event and receipt timestamps, session, device and event properties |
 | `waymark.identity_facts` | One row per claimed link and per real trait change                                                                  |
 | `waymark.identities`     | The folded result: versioned profiles, direct links to the current person, and the decision on every fact           |
+| `waymark.links`          | Device-to-person links alone, separated from profiles so trait updates never bloat event report joins               |
 | `waymark.denials`        | Opt-outs and erasures that every reader must apply                                                                  |
 | `waymark.repeats`        | Which events were stored more than once, and up to when that list is complete                                       |
 | `waymark.facts`          | Immutable release, exposure and accepted outcome records from the flags Worker                                      |

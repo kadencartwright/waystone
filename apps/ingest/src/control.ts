@@ -7,14 +7,16 @@ import type { Pipeline } from "cloudflare:pipelines";
 import type {
   DenialRow,
   IdentityRow,
+  LinkRow,
   RepeatRow,
 } from "@waystone/protocol/contract";
 import { basin, type Query, type SqlEnv } from "./basin.ts";
-import { foldRun, members, resolve, visible } from "./foldRun.ts";
+import { foldRun, linksVisible, members, resolve, visible } from "./foldRun.ts";
 import { findRepeats, listed } from "./repeats.ts";
 
 export interface ControlEnv extends SqlEnv {
   IDENTITIES: Pipeline<IdentityRow>;
+  LINKS: Pipeline<LinkRow>;
   DENIALS: Pipeline<DenialRow>;
   REPEATS: Pipeline<RepeatRow>;
 }
@@ -29,6 +31,7 @@ type Run = {
   from: number;
   to: number;
   rows: number;
+  links?: number;
   sentAt: number;
   // Facts were left over, so go on as soon as these rows are visible.
   more: boolean;
@@ -41,7 +44,7 @@ type Listing = {
   through?: number;
   more: boolean;
 };
-type Stream = "IDENTITIES" | "DENIALS" | "REPEATS";
+type Stream = "IDENTITIES" | "LINKS" | "DENIALS" | "REPEATS";
 
 const MINUTE = 60_000;
 const MAX_BYTES = 1_500_000; // A SQLite value holds 2 MB. A send holds 5 MB.
@@ -240,15 +243,25 @@ export class Control extends DurableObject<ControlEnv> {
     if (run) {
       // Before its first row arrives a table may not exist to be queried.
       const seen = await visible(query, project, run).catch(() => 0);
-      if (seen < run.rows) {
+      const expectedLinks = run.links ?? 0;
+      const seenLinks = expectedLinks
+        ? await linksVisible(query, project, run).catch(() => 0)
+        : 0;
+      if (seen < run.rows || seenLinks < expectedLinks) {
         // Folding now would start from state that is missing this run. If the
         // rows are very late assume they were lost. Copies are harmless.
         const late = now - run.sentAt > 60 * MINUTE;
-        if (late) console.error({ event: "fold_rows_missing", ...run, seen });
+        if (late)
+          console.error({
+            event: "fold_rows_missing",
+            ...run,
+            seen,
+            seenLinks,
+          });
         this.ctx.storage.transactionSync(() => {
           if (late)
             this.#sql.exec(
-              "UPDATE outbox SET sent=0 WHERE stream='IDENTITIES'",
+              "UPDATE outbox SET sent=0 WHERE stream IN ('IDENTITIES', 'LINKS')",
             );
           this.#kv.put("run", {
             ...run,
@@ -261,7 +274,9 @@ export class Control extends DurableObject<ControlEnv> {
         return { state: "waiting", seen, expected: run.rows };
       }
       this.ctx.storage.transactionSync(() => {
-        this.#sql.exec("DELETE FROM outbox WHERE stream='IDENTITIES'");
+        this.#sql.exec(
+          "DELETE FROM outbox WHERE stream IN ('IDENTITIES', 'LINKS')",
+        );
         this.#kv.delete("run");
         this.#kv.put("started", true);
       });
@@ -275,10 +290,27 @@ export class Control extends DurableObject<ControlEnv> {
       erased: new Set(this.denials(project)!.erased),
     });
     if (!facts.length) return { state: "idle" };
+    const links: LinkRow[] = rows
+      .filter((row) => row.kind === "link")
+      .map(({ project_id, distinct_id, person_id, is_identified, version }) => ({
+        project_id,
+        distinct_id,
+        person_id,
+        is_identified,
+        version,
+      }));
     this.ctx.storage.transactionSync(() => {
       this.#enqueue("IDENTITIES", rows);
+      this.#enqueue("LINKS", links);
       this.#kv.put("version", to);
-      this.#kv.put("run", { from, to, rows: rows.length, sentAt: now, more });
+      this.#kv.put("run", {
+        from,
+        to,
+        rows: rows.length,
+        links: links.length,
+        sentAt: now,
+        more,
+      });
     });
     if (more) await this.ctx.storage.setAlarm(now + SETTLE);
     await this.#flush();
@@ -308,10 +340,14 @@ export class Control extends DurableObject<ControlEnv> {
           status: "unchanged",
         },
       ]);
+      this.#enqueue("LINKS", [
+        { ...inert, person_id: "", is_identified: false, version: 0 },
+      ]);
       this.#kv.put("run", {
         from: -1,
         to: 0,
         rows: 1,
+        links: 1,
         sentAt: now,
         more: true,
       });
@@ -453,7 +489,10 @@ export class Control extends DurableObject<ControlEnv> {
     return basin(this.env);
   }
 
-  #enqueue(stream: Stream, rows: (DenialRow | IdentityRow | RepeatRow)[]) {
+  #enqueue(
+    stream: Stream,
+    rows: (DenialRow | IdentityRow | LinkRow | RepeatRow)[],
+  ) {
     let chunk: string[] = [];
     let size = 0;
     const flush = () => {

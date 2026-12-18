@@ -25,6 +25,7 @@ Every predicate must first restrict `project_id` to the authorized environment. 
 | `waymark.denials` | Keep. The erasure row is what hides a late or restored copy. It holds the ID itself. |
 | `waymark.repeats` | Keep. It holds only event UUIDs. Entries for removed events match nothing. |
 | `waymark.identities` | Remove matching links, decisions and profile versions by either ID. Never infer a link from a disputed event or a free-form property. |
+| `waymark.links` | Remove matching links by `distinct_id` or `person_id`. |
 | `waymark.facts` | Match nonempty subject digests or person-level experiment units. Preserve release markers and independent group results. |
 | `waymark.datasets` | Require an explicit identity mapping for personal imports. Check every generation and staged page, avoid exposing older rows when removing a newer value, filter subsequent imports and rebuild dependent models. The listener profiles already normalize `user_id`. |
 

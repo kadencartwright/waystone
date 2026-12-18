@@ -9,7 +9,8 @@ The unit of isolation is a stable project ID. Rotating a write key keeps the sam
 | `Profile` object, one per distinct ID that ever sent traits | The current traits of that ID                                     | Capture, to see whether a value differs                  |
 | `profiles` in D1, one row per `Profile` object              | A copy of those traits, keyed by the object's hashed ID           | Flag evaluation, from the nearest replica                |
 | `waymark.identity_facts`                                    | One row per claimed link and per real trait change                | The fold                                                 |
-| `waymark.identities`                                        | The folded result: profiles, links and the decision on every fact | Every report                                             |
+| `waymark.identities`                                        | The folded result: profiles, links and the decision on every fact | The fold, `identities` and reports asking for traits     |
+| `waymark.links`                                             | Device-to-person links alone, without profile trait updates       | Event reports that resolve `person_id` / `user_id`       |
 | `Control` object, one per project                           | Opt-outs, erased IDs and the fold's progress                      | Capture, at most once a minute per isolate, and the fold |
 
 An event passes through no shared object. Capture sends rows to the streams and calls only the objects of users whose events carry traits, once per user per request.

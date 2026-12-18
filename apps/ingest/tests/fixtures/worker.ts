@@ -21,6 +21,7 @@ const bound = (env: LocalEnv) => ({
   EVENTS: stream(env, "events"),
   IDENTITY_FACTS: stream(env, "identity_facts"),
   IDENTITIES: stream(env, "identities"),
+  LINKS: stream(env, "links"),
   DENIALS: stream(env, "denials"),
   REPEATS: stream(env, "repeats"),
   FACTS: stream(env, "facts"),

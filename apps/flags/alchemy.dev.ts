@@ -40,6 +40,7 @@ export const localResources = Effect.gen(function* () {
     events: stream("events"),
     identityFacts: stream("identity_facts"),
     identities: stream("identities"),
+    links: stream("links"),
     denials: stream("denials"),
     repeats: stream("repeats"),
     facts: stream("facts"),

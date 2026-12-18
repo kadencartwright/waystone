@@ -25,7 +25,7 @@ import pyarrow.compute as pc
 from datafusion import SQLOptions, SessionConfig, SessionContext, udf
 from pyiceberg.catalog.sql import SqlCatalog
 
-TABLES = {"events", "identity_facts", "identities", "denials", "repeats", "facts", "datasets"}
+TABLES = {"events", "identity_facts", "identities", "links", "denials", "repeats", "facts", "datasets"}
 ARRIVED = "__ingest_ts"
 TYPES = {
     "bool": pa.bool_(),

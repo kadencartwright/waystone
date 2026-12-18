@@ -164,6 +164,20 @@ export async function visible(
   return Number(row?.n ?? 0);
 }
 
+export async function linksVisible(
+  query: Query,
+  project: string,
+  run: { from: number; to: number },
+) {
+  const [row] = await query(
+    `SELECT COUNT(*) AS n FROM (
+       SELECT DISTINCT version, distinct_id FROM waymark.links
+       WHERE ${scoped(project)} AND version > ${run.from} AND version <= ${run.to}
+     ) delivered`,
+  );
+  return Number(row?.n ?? 0);
+}
+
 // Everyone an account's erasure covers: the devices folded into it, and the
 // devices it claimed since the last run, unless someone else owns them.
 export async function members(query: Query, project: string, id: string) {

@@ -8,6 +8,7 @@ import {
   factFields,
   identityFactFields,
   identityFields,
+  linkFields,
   repeatFields,
 } from "@waystone/protocol/contract";
 
@@ -81,6 +82,7 @@ export const ingestion = Effect.fn("Ingestion")(function* ({
   const facts = yield* table("facts", factFields);
   const identityFacts = yield* table("identity_facts", identityFactFields);
   const identities = yield* table("identities", identityFields);
+  const links = yield* table("links", linkFields);
   const denials = yield* table("denials", denialFields);
   const repeats = yield* table("repeats", repeatFields);
   const { worker, profiles } = yield* ingestionWorker({
@@ -89,6 +91,7 @@ export const ingestion = Effect.fn("Ingestion")(function* ({
     events: events.stream,
     identityFacts: identityFacts.stream,
     identities: identities.stream,
+    links: links.stream,
     denials: denials.stream,
     repeats: repeats.stream,
     facts: facts.stream,
@@ -99,6 +102,7 @@ export const ingestion = Effect.fn("Ingestion")(function* ({
       Output.interpolate`waymark:events:${events.pipeline.pipelineId}`,
       Output.interpolate`waymark:identity_facts:${identityFacts.pipeline.pipelineId}`,
       Output.interpolate`waymark:identities:${identities.pipeline.pipelineId}`,
+      Output.interpolate`waymark:links:${links.pipeline.pipelineId}`,
       Output.interpolate`waymark:denials:${denials.pipeline.pipelineId}`,
       Output.interpolate`waymark:repeats:${repeats.pipeline.pipelineId}`,
       Output.interpolate`waymark:facts:${facts.pipeline.pipelineId}`,
@@ -109,7 +113,7 @@ export const ingestion = Effect.fn("Ingestion")(function* ({
     profiles,
     bucket,
     catalog,
-    tables: { events, identityFacts, identities, denials, repeats, facts },
+    tables: { events, identityFacts, identities, links, denials, repeats, facts },
   };
 });
 
@@ -136,6 +140,7 @@ export function resources(
       eventsPipeline: tables.events.pipeline.name,
       identityFactsPipeline: tables.identityFacts.pipeline.name,
       identitiesPipeline: tables.identities.pipeline.name,
+      linksPipeline: tables.links.pipeline.name,
       denialsPipeline: tables.denials.pipeline.name,
       repeatsPipeline: tables.repeats.pipeline.name,
       factsPipeline: tables.facts.pipeline.name,
@@ -151,6 +156,7 @@ export const ingestionWorker = Effect.fn("IngestionWorker")(function* ({
   events,
   identityFacts,
   identities,
+  links,
   denials,
   repeats,
   facts,
@@ -164,6 +170,7 @@ export const ingestionWorker = Effect.fn("IngestionWorker")(function* ({
   events: StreamBinding;
   identityFacts: StreamBinding;
   identities: StreamBinding;
+  links: StreamBinding;
   denials: StreamBinding;
   repeats: StreamBinding;
   facts: StreamBinding;
@@ -200,6 +207,7 @@ export const ingestionWorker = Effect.fn("IngestionWorker")(function* ({
       EVENTS: events,
       IDENTITY_FACTS: identityFacts,
       IDENTITIES: identities,
+      LINKS: links,
       DENIALS: denials,
       REPEATS: repeats,
       FACTS: facts,

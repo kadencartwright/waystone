@@ -12,7 +12,7 @@ export async function smoke(t: Trial) {
 
   // Production reads tables that nobody has written to yet. Whether they exist
   // decides whether the first fold needs its inert rows.
-  for (const table of ["events", "identity_facts", "identities", "denials", "repeats", "facts"]) {
+  for (const table of ["events", "identity_facts", "identities", "links", "denials", "repeats", "facts"]) {
     const { status, error } = await t.sql(`SELECT COUNT(*) AS n FROM waymark.${table}`)
     report.measure(phase, `waymark.${table} before this run wrote to it`, {
       status,

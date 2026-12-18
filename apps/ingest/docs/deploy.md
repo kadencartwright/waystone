@@ -71,7 +71,7 @@ ORDER BY version;
 
 A successful HTTP response alone cannot verify an Iceberg commit. Compare the tables against a known batch before directing production traffic here. Use the [bridge reconciliation queries](bridge.md) for the facts table. Watch application errors, the `identity_fold` and `repeats` log lines of each hour, the data scanned by its queries, Basin input and output rates, dropped records and sink errors. The ingestion Worker disables invocation logs to avoid storing URLs with query parameters. Investigate any sustained gap between accepted events and sink output.
 
-A new table can be missing at first. Right after one trial deployment Basin SQL answered 404 for all of them. Thirty seconds after another they were there, without a row. The hourly jobs therefore write one inert row to `identities`, `denials` and `repeats` on their first run.
+A new table can be missing at first. Right after one trial deployment Basin SQL answered 404 for all of them. Thirty seconds after another they were there, without a row. The hourly jobs therefore write one inert row to `identities`, `links`, `denials` and `repeats` on their first run.
 
 ### Unknown until the first live deployment
 

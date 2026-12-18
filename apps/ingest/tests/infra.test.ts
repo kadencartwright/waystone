@@ -11,6 +11,7 @@ import {
   factFields,
   identityFactFields,
   identityFields,
+  linkFields,
   repeatFields,
 } from "@waystone/protocol/contract";
 
@@ -69,6 +70,7 @@ test("Alchemy routes private streams to distinct Iceberg tables before exposing 
     events: eventFields,
     identity_facts: identityFactFields,
     identities: identityFields,
+    links: linkFields,
     denials: denialFields,
     repeats: repeatFields,
     facts: factFields,

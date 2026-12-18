@@ -67,6 +67,7 @@ export const trialResources = Effect.gen(function* () {
           events,
           identityFacts,
           identities,
+          links: stream("links"),
           denials: stream("denials"),
           repeats,
           facts: stream("facts"),

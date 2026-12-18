@@ -2,7 +2,7 @@ import { Response } from "miniflare"
 import assert from "node:assert/strict"
 import { DatabaseSync } from "node:sqlite"
 import { table } from "@waystone/protocol/testing/lake"
-import { denialFields, eventFields, identityFields, repeatFields } from "@waystone/protocol/contract"
+import { denialFields, eventFields, identityFields, linkFields, repeatFields } from "@waystone/protocol/contract"
 import { chromium, type Locator } from "playwright"
 import { studioDemo, studioEvents } from "../examples/studio.ts"
 import { createClient } from "@waystone/server"
@@ -17,6 +17,7 @@ const warehouse = new DatabaseSync(":memory:")
 warehouse.exec("ATTACH ':memory:' AS waymark")
 const writeEvent = table(warehouse, "events", eventFields)
 table(warehouse, "identities", identityFields)
+table(warehouse, "links", linkFields)
 table(warehouse, "denials", denialFields)
 table(warehouse, "repeats", repeatFields)
 for (const { event, timestamp, properties, user_id } of [
