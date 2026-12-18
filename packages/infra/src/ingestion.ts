@@ -97,15 +97,9 @@ export const ingestion = Effect.fn("Ingestion")(function* ({
     facts: facts.stream,
     warehouse: catalog.name,
     sqlToken,
-    // Make the first deploy wait for every SQL route.
+    // Make the first deploy wait for every SQL route without burning Worker tag slots.
     tags: [
-      Output.interpolate`waymark:events:${events.pipeline.pipelineId}`,
-      Output.interpolate`waymark:identity_facts:${identityFacts.pipeline.pipelineId}`,
-      Output.interpolate`waymark:identities:${identities.pipeline.pipelineId}`,
-      Output.interpolate`waymark:links:${links.pipeline.pipelineId}`,
-      Output.interpolate`waymark:denials:${denials.pipeline.pipelineId}`,
-      Output.interpolate`waymark:repeats:${repeats.pipeline.pipelineId}`,
-      Output.interpolate`waymark:facts:${facts.pipeline.pipelineId}`,
+      Output.interpolate`waymark:${events.pipeline.pipelineId}:${identityFacts.pipeline.pipelineId}:${identities.pipeline.pipelineId}:${links.pipeline.pipelineId}:${denials.pipeline.pipelineId}:${repeats.pipeline.pipelineId}:${facts.pipeline.pipelineId}`,
     ],
   });
   return {
