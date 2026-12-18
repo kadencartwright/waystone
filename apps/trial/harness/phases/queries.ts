@@ -140,4 +140,138 @@ export async function queries(t: Trial) {
     "0 rows",
     Number(leaked[0].n),
   )
+
+  // Verify Studio's persistent DO SQLite cache, scheduled pinned-dashboard warming,
+  // stale-while-revalidate tile refreshes, and immediate opt-out invalidation.
+  const tag = t.run.replace(/[^a-z0-9]/g, "").slice(0, 20)
+  const pinnedQ = `trial_warm_${tag}`
+  const pinnedBoard = `trial_warm_b_${tag}`
+  const swrQ = `trial_swr_${tag}`
+  const swrBoard = `trial_swr_b_${tag}`
+  const sql = "SELECT event, count(*) AS n FROM events GROUP BY event ORDER BY event"
+  const swrTtl = t.live ? 10 : 2
+  const savedPinned = await t.flags(phase, "studio", {
+    op: "save",
+    expected: 0,
+    query: { name: pinnedQ, title: "Trial warm", chart: "table", engine: "iceberg", ttlSeconds: 70, params: {}, sql },
+  })
+  const createdPinned = await t.flags(phase, "studio", {
+    op: "dashboard",
+    expected: 0,
+    dashboard: {
+      name: pinnedBoard,
+      title: "Trial pinned",
+      pinned: true,
+      tiles: [{ name: pinnedQ, version: 1, values: {}, chart: "table" }],
+    },
+  })
+  const savedSwr = await t.flags(phase, "studio", {
+    op: "save",
+    expected: 0,
+    query: { name: swrQ, title: "Trial SWR", chart: "table", engine: "iceberg", ttlSeconds: swrTtl, params: {}, sql },
+  })
+  const createdSwr = await t.flags(phase, "studio", {
+    op: "dashboard",
+    expected: 0,
+    dashboard: {
+      name: swrBoard,
+      title: "Trial SWR board",
+      pinned: false,
+      tiles: [{ name: swrQ, version: 1, values: {}, chart: "table" }],
+    },
+  })
+  report.check(
+    phase,
+    "Iceberg dashboards are saved",
+    [savedPinned, createdPinned, savedSwr, createdSwr].every((r) => r.status === 200),
+    "all 200",
+    [savedPinned.status, createdPinned.status, savedSwr.status, createdSwr.status],
+  )
+  const readTile = async (dashboard: string) => {
+    const start = performance.now()
+    const res = await t.flags<{ cached?: boolean; stale?: boolean; executedAt?: number; rows?: Row[] }>(
+      phase,
+      "studio",
+      { op: "tile", dashboard, version: 1, index: 0 },
+    )
+    return { ms: Math.round(performance.now() - start), ...res }
+  }
+  // 1. Prime unpinned SWR board while waiting for the 1-minute cron to warm the pinned board.
+  const swrCold = await readTile(swrBoard)
+  const swrWarm = await readTile(swrBoard)
+  report.check(
+    phase,
+    "tile hits persistent DO cache",
+    swrWarm.status === 200 && swrWarm.body.cached === true && swrWarm.body.stale === false,
+    "200 cached=true stale=false",
+    { status: swrWarm.status, cached: swrWarm.body.cached, stale: swrWarm.body.stale, ms: swrWarm.ms },
+  )
+  // 2. Wait past SWR TTL and verify stale-while-revalidate + background DO alarm refresh.
+  await sleep((swrTtl + 2) * 1_000)
+  const swrStale = await readTile(swrBoard)
+  report.check(
+    phase,
+    "expired tile returns stale immediately while refreshing in background",
+    swrStale.status === 200 && swrStale.body.cached === true && swrStale.body.stale === true,
+    "200 cached=true stale=true",
+    { status: swrStale.status, cached: swrStale.body.cached, stale: swrStale.body.stale, ms: swrStale.ms },
+  )
+  const refreshed = await t.until(
+    1,
+    async () => {
+      const check = await readTile(swrBoard)
+      return check.status === 200 &&
+        check.body.cached === true &&
+        check.body.stale === false &&
+        Number(check.body.executedAt) > Number(swrCold.body.executedAt)
+        ? check
+        : false
+    },
+    2_000,
+  )
+  report.check(
+    phase,
+    "background alarm refreshes stale tile to fresh cache",
+    !!refreshed,
+    "cached=true stale=false with newer executedAt",
+    refreshed ? { ms: refreshed.ms, executedAt: refreshed.body.executedAt } : "did not refresh",
+  )
+  // 3. On live Cloudflare, verify the 1-minute Studio cron warmed the pinned board without any read.
+  let cronWarm: Awaited<ReturnType<typeof readTile>> | undefined
+  if (t.live) {
+    await sleep(55_000)
+    cronWarm = await readTile(pinnedBoard)
+    report.check(
+      phase,
+      "scheduled warmLake fills pinned dashboard before first read",
+      cronWarm.status === 200 &&
+        cronWarm.body.cached === true &&
+        cronWarm.body.stale === false &&
+        (cronWarm.body.rows?.length ?? 0) > 0,
+      "200 cached=true stale=false",
+      { status: cronWarm.status, cached: cronWarm.body.cached, stale: cronWarm.body.stale, ms: cronWarm.ms },
+    )
+  }
+  // 4. Opt-out clears cached ingestion query results immediately.
+  await t.flags(phase, "consent", { id: t.id("cache-bust"), allowEvents: false }, { key })
+  const afterOptOut = await t.flags<{ cached?: boolean }>(phase, "studio", {
+    op: "run",
+    name: swrQ,
+    version: 1,
+    values: {},
+  })
+  report.check(
+    phase,
+    "consent opt-out clears cached ingestion query immediately",
+    afterOptOut.status === 200 && afterOptOut.body.cached === false,
+    "200 cached=false",
+    { status: afterOptOut.status, cached: afterOptOut.body.cached },
+  )
+  report.measure(phase, "Studio tile cache latency", {
+    coldMs: swrCold.ms,
+    warmMs: swrWarm.ms,
+    swrMs: swrStale.ms,
+    refreshedMs: refreshed ? refreshed.ms : null,
+    cronWarmMs: cronWarm ? cronWarm.ms : null,
+  })
 }

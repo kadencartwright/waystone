@@ -166,7 +166,8 @@ export async function scale(t: Trial, state: RunState) {
     done.pending = PENDING
     state.save()
   }
-  for (const step of t.sizes.scale.steps) {
+  const limit = Number(process.env.TRIAL_SCALE_STEPS) || t.sizes.scale.steps.length
+  for (const step of t.sizes.scale.steps.slice(0, limit)) {
     if (step.events <= done.events && step.identities <= done.identities) continue
     const start = Date.now()
     let retries = await fill(t, clock, "events", done.events, step.events)

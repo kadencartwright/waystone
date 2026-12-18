@@ -87,7 +87,8 @@ export async function repeats(t: Trial, state: RunState) {
   ] as const) {
     const since = String(rows.now - days * DAY)
     const window = { where: `"occurred_at_ms" >= ${since}`, since: [since] }
-    const ask = (reading: { settled?: number }) =>
+    const needsLinks = !select.startsWith("event")
+    const ask = (reading: { settled?: number; links?: boolean; denials?: { erased: string[]; consent: [] } }) =>
       t.sql(
         `WITH ${ingestionRelations(project, new Set(["events"]), { window, people: false, ...reading }).join(",")}
          SELECT ${select} FROM events WHERE "timestamp" >= ${since}${
@@ -96,29 +97,51 @@ export async function repeats(t: Trial, state: RunState) {
       )
     const before: Answer[] = []
     const after: Answer[] = []
+    const pruned: Answer[] = []
     // Taking turns keeps a busy minute from favouring one of them.
     for (let round = 0; round < (t.live ? 3 : 1); round++) {
       before.push(await ask({}))
       after.push(await ask({ settled }))
+      pruned.push(await ask({ settled, links: needsLinks, denials: { erased: [], consent: [] } }))
     }
     const plain = (answer: Answer) =>
       JSON.stringify(answer.rows.map((r) => [r.event ?? "", Number(r.n)]).sort())
     const answered = before.filter((answer) => answer.ok)
     report.check(
       phase,
-      `${name}: the list changes no answer`,
-      after.every((a) => a.ok && a.rows.length > 0 && answered.every((b) => plain(a) === plain(b))),
-      "accepted, and equal to the full comparison where that is accepted",
+      `${name}: the list and pruning change no answer`,
+      after.every((a) => a.ok && a.rows.length > 0 && answered.every((b) => plain(a) === plain(b))) &&
+        pruned.every((p) => p.ok && p.rows.length > 0 && after.every((a) => plain(p) === plain(a))),
+      "accepted, and equal across full, listed and pruned",
       { comparedWith: answered.length },
     )
     report.measure(phase, `${name}: time`, {
       everything: before.map(brief),
       listed: after.map(brief),
-      fastest: [before, after].map((all) => round1(Math.min(...all.filter((a) => a.ok).map((a) => a.ms)))),
+      pruned: pruned.map(brief),
+      fastest: [before, after, pruned].map((all) =>
+        round1(Math.min(...all.filter((a) => a.ok).map((a) => a.ms))),
+      ),
     })
   }
-  if (t.live) await job(t)
-  else report.skip(phase, "the job itself on Cloudflare", "It waits 15 minutes before it vouches for a row.")
+  // Compare 30-day distinct-people query against old waymark.identities links join.
+  const since30 = String(rows.now - 30 * DAY)
+  const window30 = { where: `"occurred_at_ms" >= ${since30}`, since: [since30] }
+  const oldSql =
+    `WITH ${ingestionRelations(project, new Set(["events"]), { window: window30, people: false, settled })
+      .join(",")
+      .replace(
+        /FROM waymark\.links l WHERE l\.project_id = '[^']+' AND l\.distinct_id <> ''/,
+        `FROM waymark.identities l WHERE l.project_id = '${project}' AND l.kind = 'link'`,
+      )} SELECT COUNT(DISTINCT person_id) AS n FROM events WHERE "timestamp" >= ${since30}`
+  const oldTimes: Answer[] = []
+  for (let round = 0; round < (t.live ? 3 : 1); round++) oldTimes.push(await t.sql(oldSql))
+  report.measure(phase, "people, 30 days: old identities join vs waymark.links", {
+    oldIdentitiesJoin: oldTimes.map(brief),
+    fastest: round1(Math.min(...oldTimes.filter((a) => a.ok).map((a) => a.ms))),
+  })
+  if (t.live && process.env.TRIAL_SKIP_JOB !== "1") await job(t)
+  else report.skip(phase, "the job itself on Cloudflare", "Skipped or local run.")
 }
 const round1 = (ms: number) => (Number.isFinite(ms) ? round(ms / 1_000) : null)
 
