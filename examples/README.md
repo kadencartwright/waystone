@@ -1,8 +1,14 @@
 # Waystone & `@waystone/alchemy-product` Examples
 
-Four runnable showcase apps built directly on `@waystone/alchemy-product` and Alchemy's Cloudflare, Basin, D1, and Domain primitives. Every example runs offline with no cloud account, Stripe keys, mail provider, or external SaaS project.
+Five runnable showcase apps built directly on `@waystone/alchemy-product` and Alchemy's Cloudflare, Basin, D1, and Domain primitives — led by **Cadence**, an intensive multi-surface Effect UI reference application, alongside four focused unit-scale examples. Every example runs offline with no cloud account, Stripe keys, mail provider, or external SaaS project.
 
-## Showcase Matrix
+## Flagship Full-Stack Reference App
+
+| Example | What it proves | Key `@waystone/alchemy-product` primitives | Run locally |
+| --- | --- | --- | --- |
+| [cadence](cadence/README.md) | **Full-stack Effect UI audio-learning & membership platform** — three live Effect UI surfaces (Listener, Growth Studio + Content Explorer, Live Ops Inspector) on one Worker and one browser SDK: 16 playable audio previews, 12 validated flags (entitlements, multivariate JSON payloads, `Flagship` kill switch), browser-driven rolling cohorts (`upgrade_modal_interacted@1` flipping the end-of-episode experience in real time) alongside server-only entitlement cohorts (`paid_subscribers@1`), 0-D1 playback heartbeat streaming, AND/OR Content Shareability Explorer + CSV export, SQLite/Basin funnel, `ReviewGate` independent promotion, signed creator embeds, weekly digests/alerts, Domain Vault erasure, and hosted MCP (`120` listeners, `6,785` events). | Full `@waystone/alchemy-product` surface + native `effect/ui` & `effect/ui/html` | `pnpm --filter @waystone/example-cadence build && pnpm --filter @waystone/example-cadence smoke` |
+
+## Focused Showcase Matrix
 
 | Example | What it proves | Key `@waystone/alchemy-product` primitives | Run locally |
 | --- | --- | --- | --- |
@@ -16,12 +22,13 @@ Four runnable showcase apps built directly on `@waystone/alchemy-product` and Al
 From the repository root (after `pnpm install --frozen-lockfile --offline`):
 
 ```sh
-# Typecheck and test all four examples
+# Typecheck, build, and test all five examples
 pnpm --filter "./examples/*" typecheck
+pnpm --filter "./examples/*" build
 pnpm --filter "./examples/*" test
 
 # Run every smoke script
-for app in saas-billing checkout-experiment creator-analytics zero-ops-edge; do
+for app in cadence saas-billing checkout-experiment creator-analytics zero-ops-edge; do
   pnpm --filter "@waystone/example-$app" smoke
 done
 ```

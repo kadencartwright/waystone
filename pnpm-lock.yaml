@@ -255,6 +255,58 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
+  examples/cadence:
+    dependencies:
+      '@alchemy.run/cloudflare':
+        specifier: file:../../vendor/alchemy/alchemy.run-cloudflare-2.0.0-beta.88.tgz
+        version: file:vendor/alchemy/alchemy.run-cloudflare-2.0.0-beta.88.tgz(patch_hash=deb6da94a3a0d2e40193c0801725f4d297b8b7bb553c06ecf0ddcdf52d84927c)(@cloudflare/workers-types@5.20261216.1)(@effect/platform-bun@4.2.1(effect@4.2.1))(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(@types/node@24.19.5)(alchemy@file:vendor/alchemy/alchemy-2.0.0-beta.88.tgz(@effect/platform-bun@4.2.1(effect@4.2.1))(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(effect@4.2.1)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))(ws@8.23.2))(effect@4.2.1)(typescript@5.9.3)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))
+      '@alchemy.run/domain':
+        specifier: file:../../vendor/alchemy/alchemy.run-domain-2.0.0-beta.88.tgz
+        version: file:vendor/alchemy/alchemy.run-domain-2.0.0-beta.88.tgz(86763968cb47f1e3cd62e91bf4fde00f)
+      '@alchemy.run/ontology':
+        specifier: file:../../vendor/alchemy/alchemy.run-ontology-2.0.0-beta.88.tgz
+        version: file:vendor/alchemy/alchemy.run-ontology-2.0.0-beta.88.tgz(bdafb6fd525d98938d5e688dd068d892)
+      '@fontsource-variable/dm-sans':
+        specifier: 5.3.1
+        version: 5.3.1
+      '@fontsource/ibm-plex-mono':
+        specifier: 5.3.2
+        version: 5.3.2
+      '@fontsource/instrument-serif':
+        specifier: 5.3.1
+        version: 5.3.1
+      '@waystone/alchemy-product':
+        specifier: workspace:*
+        version: link:../../packages/alchemy-product
+      alchemy:
+        specifier: file:../../vendor/alchemy/alchemy-2.0.0-beta.88.tgz
+        version: file:vendor/alchemy/alchemy-2.0.0-beta.88.tgz(@effect/platform-bun@4.2.1(effect@4.2.1))(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(effect@4.2.1)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))(ws@8.23.2)
+      effect:
+        specifier: 4.2.1
+        version: 4.2.1
+      lucide:
+        specifier: 1.91.0
+        version: 1.91.0
+    devDependencies:
+      '@alchemy.run/test':
+        specifier: file:../../vendor/alchemy/alchemy.run-test-2.0.0-beta.88.tgz
+        version: file:vendor/alchemy/alchemy.run-test-2.0.0-beta.88.tgz(alchemy@file:vendor/alchemy/alchemy-2.0.0-beta.88.tgz(@effect/platform-bun@4.2.1(effect@4.2.1))(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(effect@4.2.1)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))(ws@8.23.2))(effect@4.2.1)(vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1)))
+      '@cloudflare/workers-types':
+        specifier: 5.20261216.1
+        version: 5.20261216.1
+      '@types/bun':
+        specifier: 1.4.3
+        version: 1.4.3
+      '@types/node':
+        specifier: 24.19.5
+        version: 24.19.5
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vite:
+        specifier: 8.4.2
+        version: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1)
+
   examples/checkout-experiment:
     dependencies:
       '@alchemy.run/cloudflare':

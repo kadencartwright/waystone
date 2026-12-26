@@ -108,7 +108,7 @@ Send events through the product SDK with `capture` or `identify`. The D1 outbox 
 
 - [Flags](apps/flags) serves the API and runs capture. [Console](apps/console) builds the static assets served by flags. [MCP](apps/mcp) runs as a separate local stdio process. [Trial](apps/trial) deploys a disposable copy to Cloudflare and tries to break it.
 - [Alchemy Product](packages/alchemy-product/README.md) (`@waystone/alchemy-product`) packages the reusable capture, governance, flags, experiments, insights, warehouse, delivery, privacy, MCP, charts, and console primitives for standalone apps and future upstreaming.
-- [Examples](examples/README.md) contains four runnable showcase apps (`saas-billing`, `checkout-experiment`, `creator-analytics`, and `zero-ops-edge`) built directly on `@waystone/alchemy-product`.
+- [Examples](examples/README.md) contains the flagship full-stack Effect UI reference app ([Cadence](examples/cadence/README.md)) plus four focused showcase apps (`saas-billing`, `checkout-experiment`, `creator-analytics`, and `zero-ops-edge`) built directly on `@waystone/alchemy-product`.
 - [Core](packages/core/src) shares evaluation, measurement and Studio query logic across applications and SDKs. [Protocol](packages/protocol/src) defines the SDK and Worker data contracts and the [ingestion schema](packages/protocol/src/contract.ts). [Infra](packages/infra/src) contains shared Alchemy resources and state configuration.
 - `pnpm build` writes the [server](packages/server) and [browser](packages/browser) SDKs to each package’s `dist/` directory. Build the [.NET SDK](packages/dotnet) separately with `pnpm --filter @waystone/dotnet pack:nuget`.
 
