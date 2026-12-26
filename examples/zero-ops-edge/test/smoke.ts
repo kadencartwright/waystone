@@ -1,0 +1,10 @@
+import { volume, recovery, identity, erasure, reports } from "./scenarios.ts";
+await volume();
+console.log("1,000 DocViewed → 0 operational D1 writes | 50 ApiKeyCreated → 50 outbox events");
+await recovery();
+console.log("Lost wake + interrupted send → 1 physical and logical event | 24h idle → 0 scans");
+await identity();
+await erasure();
+console.log("Identity, consent and Vault checks passed | operationally_purged, history unverified");
+await reports();
+console.log("Hosted MCP counts verified | 0 idle console sockets");

@@ -1,0 +1,28 @@
+{
+  "name": "@waystone/example-creator-analytics",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Multi-tenant embedded creator dashboards, complete-calendar series and scheduled digests on @waystone/alchemy-product",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun alchemy-test test --timeout 30000",
+    "smoke": "bun test/smoke.ts",
+    "dev": "ALCHEMY_TELEMETRY_DISABLED=1 ALCHEMY_DISABLE_VERSION_CHECK=1 bun alchemy dev --stage local"
+  },
+  "dependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "@alchemy.run/domain": "2.0.0-beta.88",
+    "@alchemy.run/ontology": "2.0.0-beta.88",
+    "@waystone/alchemy-product": "workspace:*",
+    "alchemy": "2.0.0-beta.88",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@alchemy.run/test": "2.0.0-beta.88",
+    "@cloudflare/workers-types": "5.20261216.1",
+    "@types/bun": "1.4.3",
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3"
+  }
+}
