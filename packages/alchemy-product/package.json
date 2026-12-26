@@ -27,7 +27,18 @@
     "./Privacy": "./src/Privacy.ts",
     "./browser-snippet": "./src/browser-snippet.ts",
     "./*": "./src/*.ts",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./Flags": "./src/Flags.ts",
+    "./Metrics": "./src/Metrics.ts",
+    "./Audiences": "./src/Audiences.ts",
+    "./Experiments": "./src/Experiments.ts",
+    "./Server": "./src/Server.ts",
+    "./OpenFeature": "./src/OpenFeature.ts",
+    "./OpenFeature/Browser": "./src/OpenFeature/Browser.ts",
+    "./Domain/Governance": "./src/Domain/Governance.ts",
+    "./Domain/Study": "./src/Domain/Study.ts",
+    "./Cloudflare/Flagship": "./src/Cloudflare/Flagship.ts",
+    "./ReviewGate": "./src/ReviewGate.ts"
   },
   "scripts": {
     "build": "bun scripts/build.ts",
@@ -40,13 +51,31 @@
     "@alchemy.run/domain": "2.0.0-beta.88",
     "@alchemy.run/ontology": "2.0.0-beta.88",
     "alchemy": "2.0.0-beta.88",
-    "effect": "4.2.1"
+    "effect": "4.2.1",
+    "@hyperjump/json-schema-formats": "1.2.0",
+    "@noble/hashes": "2.5.0",
+    "json-schema-library": "11.6.16",
+    "re2js": "2.11.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261216.1",
     "@alchemy.run/test": "2.0.0-beta.88",
     "@types/bun": "1.4.3",
     "@types/node": "24.19.5",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "@openfeature/server-sdk": "1.23.0",
+    "@openfeature/web-sdk": "1.10.0"
+  },
+  "peerDependencies": {
+    "@openfeature/server-sdk": "^1.23.0",
+    "@openfeature/web-sdk": "^1.10.0"
+  },
+  "peerDependenciesMeta": {
+    "@openfeature/server-sdk": {
+      "optional": true
+    },
+    "@openfeature/web-sdk": {
+      "optional": true
+    }
   }
 }

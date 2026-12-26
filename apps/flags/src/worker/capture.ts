@@ -1,10 +1,17 @@
+import { Exposure } from "@waystone/alchemy-product/Experiments"
 import * as Effect from "effect/Effect"
 import { validateCaptureRow } from "@waystone/protocol/validation"
 import type { CaptureRow } from "@waystone/protocol"
-import type { CaptureResult, ProductEvent } from "@waystone/core/capture"
-import type { Context, Decision, Json } from "@waystone/core/types"
-import { activationKey, matches, metricsFor, isNumeric, type EventRule } from "@waystone/core/measurement"
-import { evaluate } from "@waystone/core/engine"
+import type { CaptureResult, ProductEvent } from "@waystone/alchemy-product/internal/capture"
+import type { Context, Decision, Json } from "@waystone/alchemy-product/Flags"
+import {
+  activationKey,
+  matches,
+  metricsFor,
+  isNumeric,
+  type EventRule,
+} from "@waystone/alchemy-product/Experiments"
+import { evaluate } from "@waystone/alchemy-product/Flags"
 import { admission, observation, subjectId, type Study } from "./facts.js"
 import { requireAdmin, type Actor } from "./governance.js"
 import { latest } from "./releases.js"
@@ -192,6 +199,16 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
       verified[shown.key] = shown.variant
       const e = flag.experiment
       if (!e?.measurement || !decision.unit) continue
+      const exposure = Exposure.rendered(
+        {
+          ...decision,
+          version: shown.version,
+          verifiedVersion: earlier.has(shown.key) ? shown.version : version,
+          renderedVariant: shown.variant,
+        },
+        uuid,
+      )
+      if (!exposure) continue
       const rule = config.events![e.measurement.exposure]
       if (!matches(rule, event, properties, source)) continue
       // Never manufacture old assignments from today's config for a backfill.
@@ -207,8 +224,8 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
           env,
           name,
           { ...flag, experiment: e },
-          decision.unit,
-          shown.variant,
+          exposure.unit,
+          exposure.variant,
           version,
           evidence,
           shown.version,

@@ -1,7 +1,8 @@
+import { projectHits, projection } from "@waystone/alchemy-product/Audiences"
 import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
-import type { Config, Context, Json } from "@waystone/core/types"
-import { validateContext } from "@waystone/core/engine"
+import type { Config, Context, Json } from "@waystone/alchemy-product/Flags"
+import { validateContext } from "@waystone/alchemy-product/Flags"
 import { dbCall, fault, mac, validated, type Env, type Fault, type Reads } from "./common.js"
 import { needs, pickTraits, storedTraits, type Needs } from "./profiles.js"
 import type { Release } from "./releases.js"
@@ -141,32 +142,7 @@ export const observeStatements = (
     const db = env.DB
     const subject = audienceSubject(env, name, context.id)
     const id = mac(env.UNIT_SECRET, ["audience-event-v1", name, event.uuid])
-    const statements = [
-      db
-        .prepare(
-          `INSERT INTO audience_hits(env,ref,event_id,subject,expires_at)
-        SELECT env, ref, ?, ?, MIN(expires_at, ? + window_ms)
-        FROM audiences WHERE env=? AND event=? AND kind='rolling'
-          AND created_at<=? AND expires_at>? AND ? + window_ms>?
-        ON CONFLICT DO NOTHING`,
-        )
-        .bind(id, subject, at, name, event.event, at, now, at, now),
-      // The Nth newest hit determines the precise instant the rolling count
-      // falls below N. No cron or event scan is needed at evaluation time.
-      db
-        .prepare(
-          `INSERT INTO audience_members(env,ref,subject,expires_at)
-        SELECT env,ref,subject,expires_at FROM (
-          SELECT h.env,h.ref,h.subject,h.expires_at,a.min_count,
-                 ROW_NUMBER() OVER (PARTITION BY h.ref ORDER BY h.expires_at DESC) AS position
-          FROM audience_hits h JOIN audiences a USING (env,ref)
-          WHERE h.env=? AND h.subject=? AND h.expires_at>? AND a.event=?
-        ) WHERE position=min_count
-        ON CONFLICT(env,ref,subject) DO UPDATE SET expires_at=excluded.expires_at
-        WHERE excluded.expires_at>audience_members.expires_at`,
-        )
-        .bind(name, subject, now, event.event),
-    ]
+    const statements = projectHits(db, name, subject, id, event.event, at, now)
     const identify = event.event === "$identify"
     if (sample && at + SAMPLE_TTL > now) {
       const encrypted = yield* seal(env, name, subject, sampledContext(context, identify))
@@ -207,9 +183,6 @@ export const observe = (env: Env, name: string, context: Context, event: Event, 
   })
 
 // The same steps prepare a request and every sampled subject.
-const projection = `
-  (SELECT json_group_array(m.ref) FROM audience_members m
-     WHERE m.env=s.env AND m.subject=s.subject AND m.expires_at>?1) AS refs`
 type Projection = { refs: string }
 
 type Stored = {

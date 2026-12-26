@@ -133,13 +133,15 @@ it("queues a server-generated proposal, preserves targeting, and records both re
       .bind(env)
       .run(),
   ).rejects.toThrow(/review mismatch/)
-  expect(await (await call(env, review, { decision: "approve" }, reviewer.token)).json()).toEqual({
+  expect((await call(env, review, { decision: "approve" }, reviewer.token)).status).toBe(409)
+  const fresh = await queue(env, editor.token)
+  expect(await (await call(env, fresh, { decision: "approve" }, reviewer.token)).json()).toEqual({
     version: 2,
     config: target,
   })
-  expect(await (await call(env, review)).json()).toMatchObject({
+  expect(await (await call(env, fresh)).json()).toMatchObject({
     state: "approved",
-    evidence: { report: { total: 800 } },
+    evidence: { report: { total: 802 } },
     approvalEvidence: { report: { total: 802 } },
   })
   expect(evaluate(target, { id: "eligible", attributes: { country: "CA" } })["search-layout"]).toMatchObject({
@@ -175,6 +177,12 @@ it("blocks approval when new mature cohorts change the decision or the sample ra
   })
   await cohort(env, "control", 0, 800)
   expect((await propose(env)).status).toBe(409)
+  await cohort(env, "compact", 3, 800)
+  // A later balanced look must not clear an observed allocation warning.
+  expect((await propose(env)).status).toBe(409)
+  expect(await (await call(env, "experiments/" + experimentId)).json()).toMatchObject({
+    report: { srm: { mismatch: true } },
+  })
   expect(await (await call(env, "config")).json()).toMatchObject({ version: 1 })
 })
 
@@ -185,11 +193,11 @@ it("requires mature units in all arms and never rolls back over an inconclusive 
     flag.variants[1].weight = 3300
     flag.variants.push({ key: "large", value: { layout: "large" }, weight: 3400 })
   })
-  await cohort(env, "control", 0)
-  await cohort(env, "compact", 3)
-  await cohort(env, "large", 0, 400, 0)
+  for (const variant of ["control", "compact", "large"])
+    await cohort(env, variant, variant === "compact" ? 3 : 0, 99)
   expect((await propose(env)).status).toBe(409)
-  await cohort(env, "large", 0)
+  for (const variant of ["control", "compact", "large"])
+    await cohort(env, variant, variant === "compact" ? 3 : 0, 301)
   const report = await (await call(env, "recommend/" + experimentId)).json()
   expect(report).toMatchObject({
     rollout: { variants: [] },
@@ -247,7 +255,18 @@ it.each(["layer", "ramp", "percentage", "paused"])(
     })
     await cohort(env, "control", 0)
     await cohort(env, "compact", 1)
-    expect((await propose(env)).status).toBe(409)
+    if (env === "paused") expect((await propose(env)).status).toBe(409)
+    else {
+      const path = await queue(env)
+      const response = await call(env, path)
+      expect(await response.json()).toMatchObject({
+        config: {
+          flags: expect.arrayContaining([
+            expect.objectContaining({ eligibility: expect.objectContaining({ id: experimentId }) }),
+          ]),
+        },
+      })
+    }
   },
 )
 
@@ -342,4 +361,29 @@ it("rechecks only mature, activated units at rollout approval, including the out
     state: "approved",
     approvalEvidence: evidence,
   })
+})
+
+it("reuses a pending deployment review after a lost response and writes one audit entry", async () => {
+  const env = "retry-review"
+  const send = () =>
+    runtime.dispatchFetch("https://waystone.test/v1/" + env + "/reviews", {
+      method: "PUT",
+      headers: {
+        Authorization: "Bearer " + owner,
+        "Content-Type": "application/json",
+        "Idempotency-Key": "a".repeat(64),
+      },
+      body: JSON.stringify({ version: 0, config: sampleConfig, message: "retry" }),
+    })
+  const [a, b] = await Promise.all([send(), send()])
+  expect(a.status).toBe(201)
+  expect(b.status).toBe(201)
+  expect(await a.json()).toEqual(await b.json())
+  const db = await runtime.getD1Database("DB")
+  expect(
+    await db
+      .prepare("SELECT COUNT(*) AS n FROM audit_log WHERE env=? AND action='review.requested'")
+      .bind(env)
+      .first("n"),
+  ).toBe(1)
 })

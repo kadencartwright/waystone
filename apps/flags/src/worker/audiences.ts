@@ -1,6 +1,7 @@
+import { Audience } from "@waystone/alchemy-product/Audiences"
 import * as Effect from "effect/Effect"
-import { validateConfig } from "@waystone/core/engine"
-import type { Condition, Config, Flag } from "@waystone/core/types"
+import { validateConfig } from "@waystone/alchemy-product/Flags"
+import type { Condition, Config, Flag } from "@waystone/alchemy-product/Flags"
 import { dbCall, fault, json, readBody, validated, type Env, type Fault } from "./common.js"
 import { auditStatement, requireAdmin, type Actor } from "./governance.js"
 import { writeBatch } from "./releases.js"
@@ -16,7 +17,7 @@ const reserved = (path: string) => path === audiencePath || path.startsWith(audi
 
 // Walk the validated, acyclic targeting graph. A segment used in a test must
 // be checked again even if we already inspected it for an ordinary rollout.
-function dependencies(config: Config) {
+export function dependencies(config: Config) {
   const flags = new Map(config.flags.map((f) => [f.key, f]))
   const references = new Set<string>()
   const pinned = new Set<string>()
@@ -170,7 +171,7 @@ export const createAudience = (
         return yield* fault(400, "Supply an event, minCount 1–1,000 and windowHours 1–2,160")
       event = body.event
       minCount = body.minCount
-      windowMs = body.windowHours * HOUR
+      windowMs = Audience.atLeast(minCount, event).within(body.windowHours).windowMs
     } else if (kind === "frozen") {
       source = yield* ready(env, name, body.source, now)
       const unverified = yield* dbCall(() =>

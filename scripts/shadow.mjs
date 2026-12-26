@@ -1,7 +1,8 @@
+import { Study } from "../packages/alchemy-product/src/Experiments.ts"
 // Read-only event-time reconstruction. Never run today's assignment engine
 // against historical users or export their identifiers, profiles or event data.
 import { readFileSync } from "node:fs"
-import { parseArgs, isDeepStrictEqual } from "node:util"
+import { parseArgs } from "node:util"
 import { bindings, isNumeric, matches, metricsFor } from "@waystone/core/measurement"
 import { analyze } from "@waystone/core/stats"
 import { validateConfig } from "@waystone/core/validation"
@@ -84,52 +85,6 @@ function contribution(metric, cell) {
   const raw = metric.aggregation === "average" && events ? cell.sum / events : cell.sum
   const sum = Math.min(metric.max, Math.max(metric.min ?? 0, raw))
   return { sum, events, clipped: Number(sum !== raw) }
-}
-
-function compare(native, experiment, pending, report) {
-  const expected = native.report ?? native
-  const message = "Native report does not match this study or report shape"
-  if (native.experiment !== undefined) check(isDeepStrictEqual(native.experiment, experiment), message)
-  check(
-    expected?.control === report.control &&
-      Array.isArray(expected.arms) &&
-      expected.arms.length === report.arms.length,
-    message,
-  )
-  const differences = []
-  function compareField(scope, field, actual, reference) {
-    check(
-      field === "sum" ? Number.isFinite(reference) : Number.isSafeInteger(reference) && reference >= 0,
-      message,
-    )
-    const delta = actual - reference
-    if (field === "sum" && Math.abs(delta) <= 1e-12 * Math.max(1, Math.abs(actual), Math.abs(reference)))
-      return
-    if (delta !== 0) differences.push({ ...scope, field, shadow: actual, native: reference, delta })
-  }
-  compareField({}, "total", report.total, expected.total)
-  if (native.pending !== undefined) compareField({}, "pending", pending, native.pending)
-  if (report.activations) {
-    for (const actual of report.activations) {
-      const ref = expected.activations?.find((a) => a.variant === actual.variant)
-      check(ref, message)
-      for (const field of ["exposed", "activated", "waiting", "expired"])
-        compareField({ variant: actual.variant }, field, actual[field], ref[field])
-    }
-  }
-  for (const arm of report.arms) {
-    const ref = expected.arms.find((a) => a.variant === arm.variant)
-    check(Array.isArray(ref?.metrics) && ref.metrics.length === arm.metrics.length, message)
-    compareField({ variant: arm.variant }, "n", arm.n, ref.n)
-    for (const m of arm.metrics) {
-      const count = ref.metrics.find((v) => v.metric === m.metric)
-      check(count, message)
-      for (const field of "sum" in m ? ["sum", "events", "clipped"] : ["conversions"]) {
-        compareField({ variant: arm.variant, metric: m.metric }, field, m[field], count[field])
-      }
-    }
-  }
-  return { countsMatch: !differences.length, comparedPending: native.pending !== undefined, differences }
 }
 
 export function reduceShadow({
@@ -330,7 +285,9 @@ export function reduceShadow({
     ...(units
       ? { contributions: contributions.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) }
       : {}),
-    ...(native !== undefined ? { comparison: compare(native, study, pending, report) } : {}),
+    ...(native !== undefined
+      ? { comparison: Study.reconcile({ experiment: study, pending, report }, native) }
+      : {}),
   }
 }
 

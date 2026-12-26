@@ -1,10 +1,11 @@
+import { relay, type ReviewIntent } from "@waystone/alchemy-product/Domain/Intent"
 import * as Effect from "effect/Effect"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
-import type { Condition, Config, Flag } from "@waystone/core/types"
-import { validateConfig } from "@waystone/core/engine"
+import type { Condition, Config, Flag } from "@waystone/alchemy-product/Flags"
+import { validateConfig } from "@waystone/alchemy-product/Flags"
 import { releaseFact } from "./facts.js"
-import { activationKey, bindings, metricsFor } from "@waystone/core/measurement"
+import { activationKey, bindings, metricsFor } from "@waystone/alchemy-product/Experiments"
 import { hookStatement } from "./hooks.js"
 import { exportBuffer } from "./ingestion.js"
 import { conflict, dbCall, fault, validated, type Env, type Reads } from "./common.js"
@@ -255,15 +256,18 @@ export const prepareRelease = (db: D1Database, name: string, body: Record<string
 
 // The triggers and unique constraints enforce policy and state transitions even
 // for concurrent writers. Surface only known conflicts, never the database text.
-export const writeBatch = (db: D1Database, statements: D1PreparedStatement[]) =>
+export const writeBatch = (db: D1Database, statements: D1PreparedStatement[], intent?: ReviewIntent) =>
   Effect.tryPromise({
-    try: () => db.batch(statements),
+    try: async () => {
+      if (intent) await relay(db, intent, statements)
+      else await db.batch(statements)
+    },
     catch: (cause) => {
       const message = String(cause)
       if (message.includes("actor revoked")) return fault(401, "Account revoked")
       if (message.includes("approval required")) return fault(403, "Submit this release for approval")
       if (message.includes("stale review")) return conflict()
-      if (/invalid review transition|review mismatch/.test(message))
+      if (/invalid review transition|review mismatch|review_mismatch/.test(message))
         return fault(409, "This request has changed. Refresh the review queue.")
       if (/UNIQUE constraint failed: team_members/.test(message))
         return fault(409, "That team member name is in use")
@@ -279,7 +283,7 @@ export const publish = (
   proposal: Proposal,
   publisher: string,
   audit: D1PreparedStatement,
-  review?: { id: string; decision: D1PreparedStatement; audit: D1PreparedStatement },
+  review?: { intent: ReviewIntent; id: string; decision: D1PreparedStatement; audit: D1PreparedStatement },
 ) =>
   Effect.gen(function* () {
     const db = env.DB
@@ -308,7 +312,7 @@ export const publish = (
       releaseFact(db, name, version, publishedAt, !!review, yield* exportBuffer(env, name)),
     ]
     // D1 batches are atomic. If two publishers saw version N, only one can insert N+1.
-    yield* writeBatch(db, statements).pipe(
+    yield* writeBatch(db, statements, review?.intent).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {
           if ((yield* latest(db, name)).version !== proposal.version) return yield* conflict()

@@ -15,7 +15,8 @@
     "build": "node ../../scripts/build-sdk.mjs"
   },
   "dependencies": {
-    "@waystone/core": "workspace:*"
+    "@waystone/core": "workspace:*",
+    "@waystone/alchemy-product": "workspace:*"
   },
   "peerDependencies": {
     "@openfeature/server-sdk": "^1.23.0",

@@ -1,8 +1,9 @@
+import { Study } from "@waystone/alchemy-product/Experiments"
 import * as Effect from "effect/Effect"
-import type { Experiment, Flag } from "@waystone/core/types"
-import { evaluate, validateContext } from "@waystone/core/engine"
-import { metricsFor } from "@waystone/core/measurement"
-import { analyze, type StatRow } from "@waystone/core/stats"
+import type { Experiment, Flag } from "@waystone/alchemy-product/Flags"
+import { evaluate, validateContext } from "@waystone/alchemy-product/Flags"
+import { metricsFor } from "@waystone/alchemy-product/Experiments"
+import { analyze, type StatRow } from "@waystone/alchemy-product/Experiments"
 import { admission, observation, subjectId } from "./facts.js"
 import { enrich } from "./audiences.js"
 import { dbCall, fault, validated, type Env } from "./common.js"
@@ -130,8 +131,8 @@ export const results = (db: D1Database, name: string, id: string) =>
     // Aggregate every metric in one D1 snapshot. Only server-generated column
     // indices and aggregate names are interpolated. All values use bindings.
     const activation = !!experiment.measurement?.activation
-    const elapsed =
-      (experiment.windowHours * 3600 + (experiment.measurement?.latenessMinutes ?? 0) * 60) * 1000
+    const { outcome, grace } = Study.fromExperiment(experiment)
+    const elapsed = outcome + grace
     const params = [elapsed, name, id]
     // Bucket 0 is pending and 1 is mature. For a two-step design add buckets
     // 2 (still eligible to activate) and 3 (expired without activation).
@@ -171,17 +172,29 @@ export const results = (db: D1Database, name: string, id: string) =>
       SELECT variant, mature, COUNT(*) AS n, ${totals} FROM per_unit GROUP BY variant, mature`
       : `SELECT variant, ${maturity} AS mature, COUNT(*) AS n, ${totals}
          FROM enrollments WHERE env = ? AND experiment = ? GROUP BY variant, mature`
-    const groups = yield* dbCall(() =>
-      db
-        .prepare(sql)
-        .bind(...params)
-        .all<{
-          variant: string
-          mature: number
-          n: number
-          [k: `m${number}` | `events${number}` | `clipped${number}`]: number
-        }>(),
+    const start = activation
+      ? "COALESCE(activated_ms,first_ms)"
+      : experiment.measurement
+        ? "first_ms"
+        : "enrolled*1000"
+    // Capture the revision and next reporting boundary in the same D1 snapshot.
+    const [stamp, groups] = yield* dbCall(() =>
+      db.batch([
+        db
+          .prepare(
+            `SELECT evidence_revision AS revision,allocation_warning AS warning,
+        (SELECT MIN(${start}+?1) FROM enrollments WHERE env=?2 AND experiment=?3
+         AND ${start}+?1>unixepoch('subsec')*1000) AS cutoff FROM experiments WHERE env=?2 AND id=?3`,
+          )
+          .bind(elapsed, name, id),
+        db.prepare(sql).bind(...params),
+      ]),
     )
+    const { revision, cutoff, warning } = stamp.results[0] as {
+      revision: number
+      cutoff: number | null
+      warning: number
+    }
     let pending = 0
     const activations = variants.map(({ key }) => ({
       variant: key,
@@ -191,7 +204,12 @@ export const results = (db: D1Database, name: string, id: string) =>
       waiting: 0,
     }))
     const rows: StatRow[] = []
-    for (const row of groups.results) {
+    for (const row of groups.results as {
+      variant: string
+      mature: number
+      n: number
+      [k: `m${number}` | `events${number}` | `clipped${number}`]: number
+    }[]) {
       if (activation) {
         const arm = activations.find((a) => a.variant === row.variant)!
         arm.exposed += row.n
@@ -213,9 +231,15 @@ export const results = (db: D1Database, name: string, id: string) =>
           }),
         )
     }
+    const analysis = analyze(experiment, variants, rows, !!warning)
+    if (analysis.srm.mismatch && !warning)
+      yield* dbCall(() =>
+        db.prepare("UPDATE experiments SET allocation_warning=1 WHERE env=? AND id=?").bind(name, id).run(),
+      )
     return {
       experiment,
       pending,
-      report: { ...analyze(experiment, variants, rows), ...(activation && { activations }) },
+      fence: { id, revision, cutoff },
+      report: { ...analysis, ...(activation && { activations }) },
     }
   })

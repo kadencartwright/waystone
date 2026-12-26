@@ -1,13 +1,14 @@
-import type { Config } from "@waystone/core/types"
+import { promote } from "@waystone/alchemy-product/Flags"
+import type { Config } from "@waystone/alchemy-product/Flags"
 import { measurementPins } from "./metrics.js"
 import * as Effect from "effect/Effect"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 import { authenticated, conflict, dbCall, fault, json, readBody, type Env } from "./common.js"
-import { checkAudiences } from "./audiences.js"
+import { checkAudiences, dependencies } from "./audiences.js"
 import { latest, prepareRelease, publish, writeBatch, type Proposal } from "./releases.js"
 import { results } from "./experiments.js"
-import type { Flag } from "@waystone/core/types"
+import { releaseChoices } from "@waystone/alchemy-product/Domain/Intent"
 
 const checkReleaseInputs = (env: Env, name: string, config: Config) =>
   Effect.gen(function* () {
@@ -176,43 +177,12 @@ export type RolloutEvidence = Study & {
   evaluatedAt: string
 }
 
-function choices(flag: Flag | undefined, { experiment, report }: Study) {
-  const blocked = (reason: string) => ({ variants: [] as string[], reason })
-  if (!flag?.enabled) return blocked("This experiment is no longer running in the published release.")
-  // The rollout hash includes the experiment id. Removing it on a partial
-  // rollout can move people across the boundary even if the percentage stays put.
-  const layer = experiment.layer
-  if (
-    (layer && (layer.start !== 0 || layer.end !== 10000)) ||
-    flag.rules.some(
-      (r) => r.ramp || r.steps || (r.rollout !== undefined && r.rollout !== 0 && r.rollout !== 10000),
-    )
-  )
-    return blocked("Partial layers and scheduled or percentage rollouts require a manual targeting review.")
-  if (report.srm.mismatch) return blocked("Resolve the sample ratio mismatch before proposing a rollout.")
-  if (report.arms.some((arm) => arm.n < experiment.minPerArm))
-    return blocked("Wait for the minimum number of completed windows in each arm.")
-  const challengers = report.arms.filter((arm) => arm.variant !== experiment.control)
-  // The stats engine checks the primary threshold and every guardrail for ship.
-  const variants = challengers.filter((arm) => arm.decision === "ship").map((arm) => arm.variant)
-  if (variants.length)
-    return { variants, reason: "These variants cleared the primary target and all guardrails." }
-  if (challengers.length && challengers.every((arm) => arm.decision === "reject"))
-    return {
-      variants: [experiment.control],
-      reason: "Every challenger was rejected. Return eligible traffic to control.",
-    }
-  return blocked(
-    "Keep collecting data. No challenger has cleared every gate and at least one is inconclusive.",
-  )
-}
-
 const recommendation = (db: D1Database, name: string, id: string) =>
   Effect.gen(function* () {
     const { config, version } = yield* latest(db, name)
     const study = yield* results(db, name, id)
     const flag = config.flags.find((f) => f.experiment?.id === id)
-    const options = choices(flag, study)
+    const options = releaseChoices(flag, study)
     return { config, flag, version, study, options }
   })
 
@@ -236,15 +206,25 @@ const queueReview = (
   actor: Actor,
   proposal: Proposal,
   evidence?: RolloutEvidence,
+  requestKey?: string,
 ) =>
   Effect.gen(function* () {
     const { version, config, message } = proposal
     const id = crypto.randomUUID()
-    yield* writeBatch(db, [
+    const existing = () =>
+      dbCall(() =>
+        db
+          .prepare(
+            "SELECT id,config,message FROM reviews WHERE env=? AND author_id=? AND version=? AND request_key=? AND status='pending'",
+          )
+          .bind(name, actor.id, version, requestKey ?? null)
+          .first<{ id: string; config: string; message: string }>(),
+      )
+    const queued = yield* writeBatch(db, [
       db
         .prepare(
-          `INSERT INTO reviews (env,id,author_id,author_name,version,config,message,created_at,evidence)
-         VALUES (?,?,?,?,?,?,?,?,?)`,
+          `INSERT INTO reviews (env,id,author_id,author_name,version,config,message,created_at,evidence,request_key)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
         )
         .bind(
           name,
@@ -256,12 +236,24 @@ const queueReview = (
           message,
           now(),
           evidence ? JSON.stringify(evidence) : null,
+          requestKey ?? null,
         ),
       auditStatement(db, name, actor, "review.requested", `${id} · based on v${version}`),
-    ])
+    ]).pipe(
+      Effect.as(id),
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          if (!requestKey) return yield* error
+          const saved = yield* existing()
+          if (!saved) return yield* error
+          if (saved.config !== JSON.stringify(config) || saved.message !== message) return yield* conflict()
+          return saved.id
+        }),
+      ),
+    )
     return json(
       {
-        id,
+        id: queued,
         version,
         state: "pending",
         ...(evidence && { action: evidence.action, variant: evidence.variant }),
@@ -290,9 +282,7 @@ const recommend = (request: Request, env: Env, name: string, actor: Actor, id: s
     // Only replace the experiment allocation. Keep all original conditions,
     // fallback values, prerequisites, payloads and other flags unchanged.
     const updated = structuredClone(config)
-    const target = updated.flags.find((f) => f.key === flag.key)!
-    delete target.experiment
-    for (const v of target.variants) v.weight = v.key === variant ? 10000 : 0
+    updated.flags[updated.flags.findIndex((f) => f.key === flag.key)] = promote(flag, variant)
     const message = (evidence.action === "ship" ? "Ship " : "Return to control ") + variant + " · " + id
     const proposal = yield* prepareRelease(env.DB, name, { config: updated, version, message })
     yield* checkReleaseInputs(env, name, proposal.config)
@@ -385,7 +375,21 @@ const review = (request: Request, env: Env, name: string, actor: Actor, id: stri
         proposal,
         actor.name,
         auditStatement(db, name, actor, "release.published", `v${entry.version + 1} · review ${id}`),
-        { id, decision: update, audit },
+        {
+          id,
+          decision: update,
+          audit,
+          intent: {
+            env: name,
+            id,
+            version: entry.version,
+            author: entry.authorId,
+            reviewer: actor.id,
+            evidence: entry.evidence,
+            fence: checked?.fence,
+            audiences: [...dependencies(proposal.config).references],
+          },
+        },
       ),
     )
   })
@@ -465,7 +469,12 @@ export const govern = (
         } else if (actor.role !== "editor") yield* requireAdmin(actor)
         const proposal = yield* prepareRelease(db, name, yield* readBody(request, 512 * 1024))
         yield* checkReleaseInputs(env, name, proposal.config)
-        if (route === "PUT reviews") return yield* queueReview(db, name, actor, proposal)
+        if (route === "PUT reviews") {
+          const key = request.headers.get("Idempotency-Key") ?? undefined
+          if (key !== undefined && !/^[a-f0-9]{64}$/.test(key))
+            return yield* fault(400, "Invalid request key")
+          return yield* queueReview(db, name, actor, proposal, undefined, key)
+        }
         return json(
           yield* publish(
             env,

@@ -7,8 +7,12 @@ import type { Actor } from "./governance.js"
 import { icebergTables } from "./icebergRelations.js"
 import { Lake, lakes, type LakeEnv, type LakeConfig } from "./lake.js"
 import { changedRows, WarehousePrivacy, type Erase } from "./warehousePrivacy.js"
-import { metricQueries, type MetricSpec, type PublishedMetric } from "@waystone/core/metrics"
-import { membership } from "@waystone/core/membership"
+import {
+  metricQueries,
+  metricSql,
+  type MetricSpec,
+  type PublishedMetric,
+} from "@waystone/alchemy-product/Metrics"
 import { metricKey, verifyPins, type Pin } from "./metrics.js"
 import type { CaptureRow, Fact } from "@waystone/protocol"
 import type {
@@ -719,7 +723,7 @@ export class Warehouse {
     return result
   }
   private defineMetric(metric: MetricSpec, expected: number, now: number) {
-    const sql = membership(metric)
+    const { members: sql, count } = metricSql(metric)
     const latest = "currentMetric/" + metric.key
     const revision = next(this.kv.get<number>(latest), expected)
     const queries = metricQueries({ key: metric.key, revision })
@@ -744,7 +748,7 @@ export class Warehouse {
         ...base,
         chart: "number",
         name: queries.count.name,
-        sql: "SELECT count(*) AS value FROM (" + sql + ") AS people",
+        sql: count,
       },
       expected,
       now,

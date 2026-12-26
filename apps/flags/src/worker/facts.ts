@@ -1,6 +1,7 @@
+import { Study as StudyWindow, observationWindow } from "@waystone/alchemy-product/Experiments"
 import type { Fact } from "@waystone/protocol"
-import type { Experiment, Flag } from "@waystone/core/types"
-import { activationKey, metricsFor, isNumeric } from "@waystone/core/measurement"
+import type { Experiment, Flag } from "@waystone/alchemy-product/Flags"
+import { activationKey, metricsFor, isNumeric } from "@waystone/alchemy-product/Experiments"
 import { mac, unitHash, type Env } from "./common.js"
 
 export type Study = Flag & { experiment: Experiment }
@@ -141,14 +142,10 @@ export function observation(
         : "(e.outcomes & ?) = 0"
   // Manual studies keep their original whole-second D1 clock. For a measured
   // study a trusted occurrence may be late, but never change a mature report.
-  const start = experiment.measurement?.activation && slot !== activationKey ? "e.activated_ms" : "e.first_ms"
-  const eligibility = experiment.measurement
-    ? `${start}<=? AND ?<${start}+? AND unixepoch('subsec')*1000<${start}+?`
-    : `e.enrolled<=unixepoch() AND unixepoch()<e.enrolled+?`
-  const window = experiment.windowHours * 3600000
-  const params = experiment.measurement
-    ? [evidence.at, evidence.at, window, window + (experiment.measurement.latenessMinutes ?? 0) * 60000]
-    : [window / 1000]
+  const window = StudyWindow.fromExperiment(experiment)
+  const { eligibility, params } = experiment.measurement
+    ? observationWindow(window, slot === activationKey, evidence.at)
+    : { eligibility: "e.enrolled<=unixepoch() AND unixepoch()<e.enrolled+?", params: [window.outcome / 1000] }
   return env.DB.prepare(
     `INSERT INTO exports(env,lane,payload,buffer_offset)
     SELECT e.env,'facts',json_set(?, '$.design',d.fingerprint, '$.version',e.served_version, '$.variant',e.variant),?

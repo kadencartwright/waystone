@@ -35,7 +35,7 @@ function declarations() {
     {
       paths: {
         "@waystone/core/*": [join(core, "*")],
-        "@waystone/alchemy-product/Browser": [join(product, "Browser.ts")],
+        "@waystone/alchemy-product/*": [join(product, "*")],
       },
       rootDir: resolve(".."),
       outDir: resolve("dist"),
@@ -63,12 +63,11 @@ function declarations() {
     result.set(file, text)
     for (const { fileName, pos, end } of ts.preProcessFile(text).importedFiles.reverse()) {
       if (peers.some((peer) => fileName === peer || fileName.startsWith(peer + "/"))) continue
-      const target =
-        fileName === "@waystone/alchemy-product/Browser"
-          ? join(product, "Browser")
-          : fileName.startsWith("@waystone/core/")
-            ? join(core, fileName.slice("@waystone/core/".length))
-            : resolve(dirname(source), fileName)
+      const target = fileName.startsWith("@waystone/alchemy-product/")
+        ? join(product, fileName.slice("@waystone/alchemy-product/".length))
+        : fileName.startsWith("@waystone/core/")
+          ? join(core, fileName.slice("@waystone/core/".length))
+          : resolve(dirname(source), fileName)
       const dep = declarationPath(target)
       include(dep)
       const path = relative(dirname(file), dep)
@@ -85,7 +84,8 @@ function declarations() {
 }
 
 function declarationPath(file) {
-  if (file === join(product, "Browser.ts") || file === join(product, "Browser")) return "product/Browser.d.ts"
+  if (file.startsWith(product + sep))
+    return join("product", relative(product, file)).replace(/\.[jt]s$/, "") + ".d.ts"
   if (file.startsWith(core + sep)) return join("core", relative(core, file)).replace(/\.[jt]s$/, "") + ".d.ts"
   if (file.startsWith(src + sep)) return relative(src, file).replace(/\.[jt]s$/, "") + ".d.ts"
   throw new Error("Unexpected SDK declaration source " + file)
@@ -132,6 +132,12 @@ const { metafile } = await build({
   external: peers,
   legalComments: "eof",
 })
+if (name === "@waystone/browser") {
+  for (const path of Object.keys(metafile.inputs)) {
+    if (/(@alchemy\.run\/cloudflare|node:|bun:|sql-parser)/.test(path))
+      throw new Error("Server dependency in browser SDK: " + path)
+  }
+}
 for (const [file, text] of types) {
   await mkdir(join("dist", dirname(file)), { recursive: true })
   await writeFile(join("dist", file), text)

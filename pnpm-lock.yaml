@@ -269,12 +269,24 @@ importers:
       '@distilled.cloud/cloudflare':
         specifier: file:../../vendor/alchemy/distilled.cloud-cloudflare-1.0.0-rc.24.tgz
         version: file:vendor/alchemy/distilled.cloud-cloudflare-1.0.0-rc.24.tgz(effect@4.2.1)
+      '@hyperjump/json-schema-formats':
+        specifier: 1.2.0
+        version: 1.2.0
+      '@noble/hashes':
+        specifier: 2.5.0
+        version: 2.5.0
       alchemy:
         specifier: file:../../vendor/alchemy/alchemy-2.0.0-beta.88.tgz
         version: file:vendor/alchemy/alchemy-2.0.0-beta.88.tgz(@effect/platform-bun@4.2.1(effect@4.2.1))(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(effect@4.2.1)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))(ws@8.23.2)
       effect:
         specifier: 4.2.1
         version: 4.2.1
+      json-schema-library:
+        specifier: 11.6.16
+        version: 11.6.16
+      re2js:
+        specifier: 2.11.0
+        version: 2.11.0
     devDependencies:
       '@alchemy.run/test':
         specifier: file:../../vendor/alchemy/alchemy.run-test-2.0.0-beta.88.tgz
@@ -282,6 +294,12 @@ importers:
       '@cloudflare/workers-types':
         specifier: 5.20261216.1
         version: 5.20261216.1
+      '@openfeature/server-sdk':
+        specifier: 1.23.0
+        version: 1.23.0(@openfeature/core@1.12.0)
+      '@openfeature/web-sdk':
+        specifier: 1.10.0
+        version: 1.10.0(@openfeature/core@1.12.0)
       '@types/bun':
         specifier: 1.4.3
         version: 1.4.3
@@ -310,18 +328,9 @@ importers:
 
   packages/core:
     dependencies:
-      '@hyperjump/json-schema-formats':
-        specifier: 1.2.0
-        version: 1.2.0
-      '@noble/hashes':
-        specifier: 2.5.0
-        version: 2.5.0
-      json-schema-library:
-        specifier: 11.6.16
-        version: 11.6.16
-      re2js:
-        specifier: 2.11.0
-        version: 2.11.0
+      '@waystone/alchemy-product':
+        specifier: workspace:*
+        version: link:../alchemy-product
     devDependencies:
       '@types/node':
         specifier: 24.19.5
@@ -399,6 +408,9 @@ importers:
 
   packages/server:
     dependencies:
+      '@waystone/alchemy-product':
+        specifier: workspace:*
+        version: link:../alchemy-product
       '@waystone/core':
         specifier: workspace:*
         version: link:../core
