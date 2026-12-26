@@ -49,3 +49,8 @@ overrides:
   '@distilled.cloud/stripe': file:vendor/alchemy/distilled.cloud-stripe-1.0.0-rc.24.tgz
   '@distilled.cloud/upload': file:vendor/alchemy/distilled.cloud-upload-1.0.0-rc.24.tgz
   'alchemy': file:vendor/alchemy/alchemy-2.0.0-beta.88.tgz
+
+# The vendored platform packages contain metadata only. pnpm otherwise links
+# incompatible optional tarballs as directories during frozen installs.
+ignoredOptionalDependencies:
+  - '@alchemy.run/symbolic-*'

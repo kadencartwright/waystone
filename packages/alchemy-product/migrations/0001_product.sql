@@ -1,0 +1,10 @@
+CREATE TABLE IF NOT EXISTS append_seq(scope TEXT,lane TEXT,next_seq INTEGER NOT NULL CHECK(next_seq>0),PRIMARY KEY(scope,lane));
+CREATE TABLE IF NOT EXISTS append_log(scope TEXT,lane TEXT,seq INTEGER,kind TEXT,logical_id TEXT,body TEXT,epoch INTEGER,PRIMARY KEY(scope,lane,seq));
+CREATE TABLE IF NOT EXISTS append_cursors(scope TEXT,lane TEXT,consumer TEXT,ack_seq INTEGER,lease_until INTEGER,manifest TEXT,PRIMARY KEY(scope,lane,consumer));
+CREATE TABLE IF NOT EXISTS append_permits(scope TEXT PRIMARY KEY,epoch TEXT,expires INTEGER);
+CREATE TABLE IF NOT EXISTS capture_receipts(scope TEXT,producer TEXT,uuid TEXT,digest TEXT NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(scope,producer,uuid));
+CREATE INDEX IF NOT EXISTS receipt_expiry ON capture_receipts(expires);
+CREATE TABLE IF NOT EXISTS profiles(scope TEXT,subject TEXT,version INTEGER NOT NULL,traits TEXT NOT NULL,PRIMARY KEY(scope,subject));
+CREATE TABLE IF NOT EXISTS identity_claims(scope TEXT,member TEXT,owner TEXT NOT NULL,PRIMARY KEY(scope,member));
+CREATE INDEX IF NOT EXISTS identity_owner ON identity_claims(scope,owner);
+CREATE TABLE IF NOT EXISTS consent_fences(scope TEXT,subject TEXT,purpose TEXT,revision INTEGER NOT NULL,permission TEXT NOT NULL,PRIMARY KEY(scope,subject,purpose));

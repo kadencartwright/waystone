@@ -1,0 +1,51 @@
+{
+  "name": "@waystone/alchemy-product",
+  "private": true,
+  "version": "2.0.0-beta.88",
+  "description": "Typed product events and private event exploration for Alchemy.",
+  "license": "Apache-2.0",
+  "author": "Sam Goodwin <sam@alchemy.run>",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./Browser": "./src/Browser.ts",
+    "./Cloudflare/Bindings": "./src/Cloudflare/Bindings.ts",
+    "./Cloudflare/Mount": "./src/Cloudflare/Mount.ts",
+    "./Cloudflare/ProductCoordinator": "./src/Cloudflare/ProductCoordinator.ts",
+    "./Cloudflare/ProfileStore": "./src/Cloudflare/ProfileStore.ts",
+    "./Cloudflare/Schema": "./src/Cloudflare/Schema.ts",
+    "./Cloudflare/Stack": "./src/Cloudflare/Stack.ts",
+    "./Cloudflare": "./src/Cloudflare.ts",
+    "./Console/EventExplorer": "./src/Console/EventExplorer.ts",
+    "./Console/Page": "./src/Console/Page.ts",
+    "./Contracts": "./src/Contracts.ts",
+    "./Domain/ProjectControl": "./src/Domain/ProjectControl.ts",
+    "./Events": "./src/Events.ts",
+    "./Identity": "./src/Identity.ts",
+    "./Local": "./src/Local.ts",
+    "./Privacy": "./src/Privacy.ts",
+    "./browser-snippet": "./src/browser-snippet.ts",
+    "./*": "./src/*.ts",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun alchemy-test test --timeout 30000"
+  },
+  "dependencies": {
+    "@distilled.cloud/cloudflare": "1.0.0-rc.24",
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "@alchemy.run/domain": "2.0.0-beta.88",
+    "@alchemy.run/ontology": "2.0.0-beta.88",
+    "alchemy": "2.0.0-beta.88",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@alchemy.run/test": "2.0.0-beta.88",
+    "@types/bun": "1.4.3",
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3"
+  }
+}

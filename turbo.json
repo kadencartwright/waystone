@@ -59,6 +59,11 @@
         "!**/*.md"
       ]
     },
+    "@waystone/alchemy-product#test": {
+      "dependsOn": ["^typecheck"],
+      "env": ["TEST_ICEBERG"],
+      "passThroughEnv": ["UV_*", "XDG_*"]
+    },
     "@waystone/flags#test": {
       "dependsOn": [
         "^typecheck"
