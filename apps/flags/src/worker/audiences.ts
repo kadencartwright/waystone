@@ -169,9 +169,19 @@ export const createAudience = (
         !bounded(body.windowHours, 2160)
       )
         return yield* fault(400, "Supply an event, minCount 1–1,000 and windowHours 1–2,160")
+      if (
+        body.source !== undefined &&
+        body.source !== null &&
+        body.source !== "browser" &&
+        body.source !== "server"
+      )
+        return yield* fault(400, "Optional rolling audience source must be 'browser' or 'server'")
       event = body.event
       minCount = body.minCount
-      windowMs = Audience.atLeast(minCount, event).within(body.windowHours).windowMs
+      source = body.source ?? null
+      windowMs = Audience.atLeast(minCount, event, source ? { source: source as "browser" | "server" } : undefined).within(
+        body.windowHours,
+      ).windowMs
     } else if (kind === "frozen") {
       source = yield* ready(env, name, body.source, now)
       const unverified = yield* dbCall(() =>

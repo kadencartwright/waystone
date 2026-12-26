@@ -5,8 +5,11 @@ import * as Domain from "@alchemy.run/domain";
 import { it, expect } from "@alchemy.run/test";
 import { localFaults } from "@alchemy.run/test/LocalFaults";
 import * as S from "effect/Schema";
+import { Audience } from "../src/Audiences.ts";
 import { browser } from "../src/Browser.ts";
+import { mount } from "../src/Cloudflare/Mount.ts";
 import { ProductCoordinator } from "../src/Cloudflare/ProductCoordinator.ts";
+import { Flag } from "../src/Flags.ts";
 import { schemas, Identity, ProductEvent } from "../src/index.ts";
 import { localDatabase } from "../src/Local.ts";
 
@@ -268,6 +271,138 @@ it("separates consent purposes and makes an analytics erasure terminal", async (
     await assert.rejects(app.permission(subject, 2, "grant"));
     assert.deepEqual(await app.recent(), []);
     assert.equal((await app.consent(subject, "marketing"))?.permission, "grant");
+  } finally {
+    f.close();
+  }
+});
+
+it("single browser SDK streams telemetry 0-D1 to Iceberg while updating real-time flag cohorts", async () => {
+  const f = fixture();
+  try {
+    const PageView = ProductEvent.browser("page_view", { path: S.String });
+    const UpgradeModal = ProductEvent.browser("upgrade_modal_clicked", { plan: S.String });
+    const BillingPaid = ProductEvent.server("billing_paid", {});
+    const flags = Flag.plan({
+      segments: {
+        upgraders: {
+          path: "attributes.audiences",
+          op: "contains",
+          value: "upgrade_interested@1",
+        },
+        verified: {
+          path: "attributes.audiences",
+          op: "contains",
+          value: "billing_verified@1",
+        },
+      },
+      flags: [
+        Flag.define({
+          key: "checkout_cta",
+          enabled: true,
+          browser: true,
+          salt: "cta",
+          fallback: "standard",
+          variants: Flag.variants(
+            { key: "standard", value: "standard", weight: 10000 },
+            { key: "tailored", value: "upgrade-tailored", weight: 0 },
+          ),
+          rules: [{ name: "modal", when: { segment: "upgraders" }, variant: "tailored" }],
+        }),
+        Flag.define({
+          key: "pro_badge",
+          enabled: true,
+          browser: true,
+          salt: "badge",
+          fallback: "off",
+          variants: Flag.variants(
+            { key: "off", value: false, weight: 10000 },
+            { key: "on", value: true, weight: 0 },
+          ),
+          rules: [{ name: "paid", when: { segment: "verified" }, variant: "on" }],
+        }),
+      ],
+    });
+    const audiences = [
+      { key: "upgrade_interested", ...Audience.atLeast(1, UpgradeModal).within(1) },
+      {
+        key: "billing_verified",
+        ...Audience.atLeast(1, BillingPaid, { source: "server" }).within(1),
+      },
+    ];
+    const settings = {
+      ...scope,
+      events: [PageView, UpgradeModal],
+      flags,
+      audiences,
+    };
+    const app = ProductCoordinator(
+      f.db,
+      scope,
+      f.lake,
+      f.alarm,
+      "repairSweep",
+      f.clock.now,
+      undefined,
+      { flags, audiences },
+    );
+    const subject = device("42");
+    await app.permission(subject, 0, "grant");
+    await app.drain();
+
+    const session = { subject, operator: false };
+    const sdk = browser((path, init) =>
+      mount(
+        settings,
+        app,
+        new Request("https://app.test" + path, {
+          ...init,
+          headers: { ...(init?.headers as Record<string, string>), origin: "https://app.test" },
+        }),
+        session,
+      ),
+    );
+
+    const observed: string[] = [];
+    sdk.onFlags((d) => observed.push(String(d.checkout_cta?.value ?? "")));
+    await sdk.connect();
+    await sdk.flags();
+    assert.equal(sdk.flag("checkout_cta", "standard"), "standard");
+    assert.equal(sdk.flag("pro_badge", false), false);
+
+    // Ordinary high-volume browser telemetry still writes 0 rows to D1 and lands in Iceberg.
+    const writesBeforePages = f.db.writes;
+    for (let i = 0; i < 20; i++) await sdk.capture("page_view", { path: "/docs/" + i });
+    assert.equal(f.db.writes, writesBeforePages);
+    assert.equal(await f.lake.head("events_v1"), "20");
+
+    // Browser event targeted by a rolling audience lands in Iceberg AND updates D1 + flags immediately.
+    await sdk.capture("upgrade_modal_clicked", { plan: "pro" });
+    assert.equal(await f.lake.head("events_v1"), "21");
+    assert.equal(sdk.flag("checkout_cta", "standard"), "upgrade-tailored");
+    assert.equal(observed.at(-1), "upgrade-tailored");
+
+    // Re-fetching /_product/flags agrees, while server-restricted audience stays closed to browser.
+    await sdk.flags();
+    assert.equal(sdk.flag("checkout_cta", "standard"), "upgrade-tailored");
+    assert.equal(sdk.flag("pro_badge", false), false);
+
+    // Trusted server capture opens the server-restricted audience immediately.
+    await app.capture({
+      source: "server",
+      name: BillingPaid.name,
+      uuid: "srv-1",
+      at: f.clock.now(),
+      subject,
+      properties: {},
+    });
+    await sdk.flags();
+    assert.equal(sdk.flag("pro_badge", false), true);
+
+    // Window expiry removes rolling membership with zero cleanup cron.
+    f.clock.advance(3600001);
+    await sdk.flags();
+    assert.equal(sdk.flag("checkout_cta", "standard"), "standard");
+    assert.equal(sdk.flag("pro_badge", false), false);
   } finally {
     f.close();
   }

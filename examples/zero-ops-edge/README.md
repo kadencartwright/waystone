@@ -21,7 +21,7 @@ If most traffic is anonymous docs reading, you can keep the collector on your ow
 
 | Local check | Measured behavior |
 | --- | --- |
-| First-party telemetry | The minified SDK measured 615 B gzipped with Bun 1.4.5. After consent, 1,000 SDK requests to `/_product/e` produce 1,000 lake rows and zero operational D1 writes. Primary consent reads, Worker calls and lake ingestion still cost resources. Direct sends can be lost. |
+| First-party telemetry | The minified SDK measured 768 B gzipped with Bun 1.4.5. After consent, 1,000 SDK requests to `/_product/e` produce 1,000 lake rows and zero operational D1 writes. Primary consent reads, Worker calls and lake ingestion still cost resources. Direct sends can be lost. |
 | Server events | 50 `ApiKeyCreated` events produce 50 matching receipt and outbox pairs before delivery. A competing ownership claim rolls back the whole batch. No key material is collected. |
 | Crash recovery | `DemandScheduler` arms a permit before commit. A lost prompt wake and a reset after send but before checkpoint leave one physical event and one logical result in this run. The barrier rechecks visibility before resending. Physical retries remain possible in general. |
 | Idle day | With `preArmedPermit`, the stack has no cron. After recovery and compaction, the simulated clock advances 24 hours with no scheduled alarms or lake scans. |

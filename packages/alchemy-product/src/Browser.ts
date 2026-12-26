@@ -1,13 +1,22 @@
+export type FlagDecision = { variant: string; value: unknown; rule?: string };
+
 /** Only same-origin paths. Previously queued events never follow a new login or consent epoch. */
 export function browser(send: (path: string, init?: RequestInit) => Promise<Response> = fetch) {
   let current = "",
     generation = 0;
+  let decisions: Record<string, FlagDecision> = {};
+  const listeners = new Set<(next: Record<string, FlagDecision>) => void>();
   const queue: { name: string; uuid: string; at: number; properties: object }[] = [];
   let pending: AbortController | undefined;
+  function updateFlags(next: Record<string, FlagDecision>) {
+    decisions = next;
+    for (const fn of listeners) fn(decisions);
+  }
   function reset() {
     generation++;
     current = "";
     queue.length = 0;
+    decisions = {};
     pending?.abort();
     pending = undefined;
   }
@@ -29,6 +38,11 @@ export function browser(send: (path: string, init?: RequestInit) => Promise<Resp
           return;
         }
         if (!response.ok) return;
+        const body = (await response.json().catch(() => null)) as {
+          flags?: { decisions?: Record<string, FlagDecision> };
+        } | null;
+        if (epoch !== generation) return;
+        if (body?.flags?.decisions) updateFlags(body.flags.decisions);
         queue.shift();
       }
     } catch {
@@ -53,6 +67,25 @@ export function browser(send: (path: string, init?: RequestInit) => Promise<Resp
       const r = await send("/_product/session", { cache: "no-store" });
       const key = r.ok ? ((await r.json()) as { session: string }).session : "";
       if (epoch === generation) this.session(key);
+    },
+    async flags() {
+      const epoch = generation;
+      const r = await send("/_product/flags", { cache: "no-store" });
+      if (!r.ok || epoch !== generation) return decisions;
+      const body = (await r.json().catch(() => null)) as {
+        decisions?: Record<string, FlagDecision>;
+      } | null;
+      if (epoch === generation && body?.decisions) updateFlags(body.decisions);
+      return decisions;
+    },
+    flag<T>(key: string, fallback: T): T {
+      return Object.hasOwn(decisions, key) ? (decisions[key].value as T) : fallback;
+    },
+    onFlags(fn: (next: Record<string, FlagDecision>) => void) {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
     },
     async capture(name: string, properties: object) {
       if (!current || queue.length >= 256) return;

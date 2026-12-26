@@ -68,7 +68,7 @@ Use an authenticated team credential at `/v1/{environment}/audiences`. GET retur
 { "op": "create", "kind": "frozen", "key": "readers", "source": "readers@1", "ttlDays": 90 }
 ```
 
-Keys begin with a lowercase letter and may contain lowercase letters, digits, underscores and hyphens, up to 48 characters. Lifetime is 1–365 days, default 90. Static imports support up to 1,000 IDs of at most 256 characters. Rolling definitions support a threshold of 1–1,000 events over 1–2,160 hours. They match the exact event name. Catalog property filters apply to experiment measurements separately.
+Keys begin with a lowercase letter and may contain lowercase letters, digits, underscores and hyphens, up to 48 characters. Lifetime is 1–365 days, default 90. Static imports support up to 1,000 IDs of at most 256 characters. Rolling definitions support a threshold of 1–1,000 events over 1–2,160 hours and accept both browser and server captures by default. Add optional `"source": "server"` (or `"browser"`) on a rolling audience when your application wants to restrict membership updates to one provenance. They match the exact event name. Catalog property filters apply to experiment measurements separately.
 
 ## Preview and planning
 

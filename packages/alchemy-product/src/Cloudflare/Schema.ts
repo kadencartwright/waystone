@@ -1,7 +1,9 @@
 import { appendSchema } from "@alchemy.run/cloudflare/D1/AppendOutbox";
+import { audienceSchema } from "../Audiences.ts";
 
 export const migrations = [
   ...appendSchema,
+  ...audienceSchema,
   `CREATE TABLE IF NOT EXISTS capture_receipts(scope TEXT,producer TEXT,uuid TEXT,digest TEXT NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(scope,producer,uuid))`,
   `CREATE INDEX IF NOT EXISTS receipt_expiry ON capture_receipts(expires)`,
   `CREATE TABLE IF NOT EXISTS profiles(scope TEXT,subject TEXT,version INTEGER NOT NULL,traits TEXT NOT NULL,PRIMARY KEY(scope,subject))`,

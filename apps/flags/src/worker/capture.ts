@@ -280,16 +280,16 @@ export const capture = (env: Env, name: string, context: Context, body: Input, k
       credits.set(writes.length, { list: receipt.credited, label: study.experiment.id + "/" + route.metric })
       writes.push(observation(env, name, study, unit, slot, evidence, value as number, id as string))
     }
-    if (!keys)
-      writes.push(
-        ...(yield* observeStatements(
-          env,
-          name,
-          context,
-          { event, uuid, timestamp, properties },
-          body.sample === true,
-        )),
-      )
+    writes.push(
+      ...(yield* observeStatements(
+        env,
+        name,
+        context,
+        { event, uuid, timestamp, properties },
+        !keys && body.sample === true,
+        source,
+      )),
+    )
     if (Object.keys(verified).length) {
       const served = rendered.filter((d) => Object.hasOwn(verified, d.key))
       const mixed = served.some((d) => d.version !== served[0].version)

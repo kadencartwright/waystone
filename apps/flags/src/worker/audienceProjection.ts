@@ -126,14 +126,16 @@ const seal = Effect.fn("Audience.seal")(function* (
   return btoa(String.fromCharCode(...iv, ...new Uint8Array(data)))
 })
 
-// Called only after the application authenticated a trusted server capture.
 // Each event and its projections commit together. Retries reuse the same UUID.
+// By default both browser and server events project into rolling audiences;
+// individual rolling audiences may restrict `source` to "server" or "browser".
 export const observeStatements = (
   env: Env,
   name: string,
   context: Context,
   event: Event,
   sample: boolean,
+  source: "browser" | "server" = "server",
 ): Effect.Effect<D1PreparedStatement[], Fault> =>
   Effect.gen(function* () {
     const now = Date.now()
@@ -141,10 +143,10 @@ export const observeStatements = (
     if (!Number.isSafeInteger(at) || at < 0 || at > now) return []
     const db = env.DB
     const subject = audienceSubject(env, name, context.id)
-    const id = mac(env.UNIT_SECRET, ["audience-event-v1", name, event.uuid])
-    const statements = projectHits(db, name, subject, id, event.event, at, now)
+    const id = mac(env.UNIT_SECRET, ["audience-event-v1", name, source, event.uuid])
+    const statements = projectHits(db, name, subject, id, event.event, at, now, source)
     const identify = event.event === "$identify"
-    if (sample && at + SAMPLE_TTL > now) {
+    if (sample && source === "server" && at + SAMPLE_TTL > now) {
       const encrypted = yield* seal(env, name, subject, sampledContext(context, identify))
       if (encrypted)
         statements.push(

@@ -393,28 +393,51 @@ it("compares encrypted opt-in samples, reproduces bounded event metrics and retu
   }
 })
 
-it("keeps browser and server provenance distinct across the release, SDK and capture routes", async () => {
+it("allows browser events in rolling audiences by default and honors per-audience server source restriction", async () => {
   const name = "secure"
   const api = client(name)
   const key = (await api("key", owner)).body.key as string
   const config = draft("readers@1")
   config.segments.basic = { path: "attributes.plan", op: "eq", value: "basic" }
-  const publish = { version: 0, config, message: "Target existing readers" }
+  config.segments.upgraders = { path: "attributes.audiences", op: "contains", value: "upgraders@1" }
+  config.flags.push({
+    key: "post_upgrade_cta",
+    enabled: true,
+    browser: true,
+    salt: "post-upgrade",
+    fallback: "standard",
+    variants: [
+      { key: "standard", value: "standard", weight: 10000 },
+      { key: "tailored", value: "tailored", weight: 0 },
+    ],
+    rules: [{ name: "modal", when: { segment: "upgraders" }, variant: "tailored" }],
+  })
+  const publish = { version: 0, config, message: "Target readers and modal interactors" }
   expect((await api("config", owner, publish, "PUT")).status).toBe(409)
-  const audience = {
+  const serverOnlyAudience = {
     op: "create",
     kind: "rolling",
     key: "readers",
     event: "read",
+    source: "server",
     minCount: 1,
     windowHours: 2,
   }
-  expect((await api("audiences", key, audience)).status).toBe(401)
-  expect((await api("audiences", owner, audience)).status).toBe(201)
+  const browserAllowedAudience = {
+    op: "create",
+    kind: "rolling",
+    key: "upgraders",
+    event: "upgrade_modal_clicked",
+    minCount: 1,
+    windowHours: 2,
+  }
+  expect((await api("audiences", key, serverOnlyAudience)).status).toBe(401)
+  expect((await api("audiences", owner, serverOnlyAudience)).status).toBe(201)
+  expect((await api("audiences", owner, browserAllowedAudience)).status).toBe(201)
   expect((await api("config", owner, publish, "PUT")).status).toBe(200)
   const session = await api("sessiontoken", key, {
     context: buyer,
-    keys: ["layout"],
+    keys: ["layout", "post_upgrade_cta"],
     origin: "https://app.test",
     allowEvents: true,
   })
@@ -425,7 +448,19 @@ it("keeps browser and server provenance distinct across the release, SDK and cap
   const lookup = async () =>
     (await api("context", key, { context: { ...buyer, attributes: { audiences: ["readers@1"] } } })).body
       .context
+  // Server-restricted audience ignores browser capture.
   expect(await lookup()).toMatchObject({ attributes: { audiences: [] } })
+  // Default rolling audience (no source restriction) updates immediately on browser capture.
+  expect(
+    (await api("browser/capture", token, { event: "upgrade_modal_clicked", uuid: "modal-1" })).status,
+  ).toBe(200)
+  expect(await lookup()).toMatchObject({ attributes: { audiences: ["upgraders@1"] } })
+  expect((await api("evaluate", key, { context: buyer })).body).toMatchObject({
+    decisions: {
+      layout: { variant: "a" },
+      post_upgrade_cta: { variant: "tailored", rule: "modal" },
+    },
+  })
   const capture = { ...read, context: buyer, sample: true }
   expect((await api("capture", key, capture)).status).toBe(200)
   expect((await api("capture", key, capture)).body.duplicate).toBe(true)
@@ -449,11 +484,16 @@ it("keeps browser and server provenance distinct across the release, SDK and cap
       })
     ).status,
   ).toBe(200)
-  expect(await lookup()).toMatchObject({ attributes: { audiences: ["readers@1"], plan: "basic" } })
+  const finalContext = (await lookup()) as { attributes: { audiences: string[]; plan: string } }
+  expect(finalContext.attributes.plan).toBe("basic")
+  expect(finalContext.attributes.audiences.sort()).toEqual(["readers@1", "upgraders@1"])
   expect((await api("evaluate", key, { context: buyer })).body).toMatchObject({
-    decisions: { layout: { rule: "selected" } },
+    decisions: { layout: { rule: "selected" }, post_upgrade_cta: { variant: "tailored", rule: "modal" } },
   })
-  expect((await api("audiences", owner)).body).toMatchObject({ sampleSize: 1, audiences: [{ members: 1 }] })
+  expect((await api("audiences", owner)).body).toMatchObject({
+    sampleSize: 1,
+    audiences: [{ members: 1 }, { members: 1 }],
+  })
   expect((await api("audiences", owner, { op: "preview", config })).body).toMatchObject({
     total: 1,
     affected: 0,

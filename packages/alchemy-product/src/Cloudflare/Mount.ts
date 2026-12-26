@@ -2,16 +2,26 @@ import { BoundedUpload, UploadError } from "@alchemy.run/cloudflare/Workers/Boun
 import * as Effect from "effect/Effect";
 import { page } from "../Console/Page.ts";
 import { Capture } from "../Events.ts";
-import type { ProductCoordinator } from "./ProductCoordinator.ts";
+import type { Config, Json } from "../Flags.ts";
+import type {
+  ProductCoordinator,
+  RollingAudienceDefinition,
+} from "./ProductCoordinator.ts";
 import { CaptureError } from "./ProfileStore.ts";
 
 export type Runtime = ReturnType<typeof ProductCoordinator>;
-export type Session = { subject: string; operator: boolean };
+export type Session = {
+  subject: string;
+  operator: boolean;
+  attributes?: Record<string, Json>;
+};
 export type Settings = {
   batchLimit?: number;
   events: Parameters<typeof Capture.browser>[0];
   project: string;
   tenant: string;
+  flags?: Config;
+  audiences?: readonly RollingAudienceDefinition[];
 };
 export const denied = () =>
   new Response("Authentication required", {
@@ -41,6 +51,9 @@ export async function mount(
           "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
       },
     });
+  }
+  if (pathname === "/_product/flags" && request.method === "GET") {
+    return response(await app.evaluate(session.subject, session.attributes));
   }
   const current = await app.consent(session.subject);
   if (pathname === "/_product/session" && request.method === "GET") {
@@ -79,7 +92,12 @@ export async function mount(
     } catch {
       return response(null, 400);
     }
-    return response(await app.capture(event, {}, current.revision));
+    const result = await app.capture(event, {}, current.revision);
+    if (options.flags && result.realtimeUpdated) {
+      const flags = await app.evaluate(session.subject, session.attributes);
+      return response({ ...result, flags });
+    }
+    return response(result);
   } catch (error) {
     if (error instanceof CaptureError || error instanceof UploadError)
       return response(null, error.status);

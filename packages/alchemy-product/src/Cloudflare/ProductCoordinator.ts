@@ -3,6 +3,7 @@ import type { SqlClient } from "@alchemy.run/cloudflare/Basin/Sql";
 import {
   AppendOutbox,
   type AtomicDatabase,
+  type Statement,
   statement,
 } from "@alchemy.run/cloudflare/D1/AppendOutbox";
 import { DemandScheduler, type DemandMode } from "@alchemy.run/cloudflare/Workers/DemandScheduler";
@@ -10,17 +11,40 @@ import { compileForBasin } from "@alchemy.run/ontology/BasinView";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
+import { projectHits, projection, type RollingAudience } from "../Audiences.ts";
 import { productBasinViewSchema, type Lane, type Scope, scopeKey } from "../Contracts.ts";
 import { RecentRow } from "../Domain/ProjectControl.ts";
-import { ProfileStore } from "./ProfileStore.ts";
+import type { InputEvent } from "../Events.ts";
+import {
+  evaluate as evaluateFlags,
+  type Config,
+  type Decision,
+  type Json,
+} from "../Flags.ts";
+import type { Cell } from "../Identity.ts";
+import { ProfileStore, type Delta } from "./ProfileStore.ts";
 export interface Lake {
   sql: SqlClient;
   visibilityDelayMs?: number;
   send(table: Lane, rows: readonly Record<string, unknown>[]): Promise<void>;
   head?(table: Lane): Promise<string | undefined>;
 }
+export interface RollingAudienceDefinition extends RollingAudience {
+  readonly key: string;
+  readonly version?: number;
+  readonly ttlDays?: number;
+}
+export interface RealtimeConfig {
+  readonly flags?: Config;
+  readonly audiences?: readonly RollingAudienceDefinition[];
+}
 const lanes: Lane[] = ["events_v1", "changes_v1"];
 const quote = (v: string) => "'" + v.replaceAll("'", "''") + "'";
+const stmtAdapter = {
+  prepare: (sql: string) => ({
+    bind: (...params: (string | number)[]): Statement => statement(sql, ...params),
+  }),
+};
 export function ProductCoordinator(
   db: AtomicDatabase,
   scope: Scope,
@@ -29,6 +53,7 @@ export function ProductCoordinator(
   mode: DemandMode = "repairSweep",
   now = Date.now,
   batchLimit?: number,
+  realtime?: RealtimeConfig,
 ) {
   const key = scopeKey(scope);
   if (
@@ -39,6 +64,79 @@ export function ProductCoordinator(
     throw new Error("Invalid product scope");
   const scheduler = DemandScheduler(db, key, mode, alarm);
   const store = ProfileStore(db, scope, scheduler, (rows) => lake.send("events_v1", rows), now);
+  const configuredAudiences = realtime?.audiences ?? [];
+  const matchingAudiences = (event: InputEvent) =>
+    configuredAudiences.filter(
+      (a) => a.event === event.name && (!a.source || a.source === event.source),
+    );
+  async function capture(event: InputEvent, delta: Delta = {}, revision?: number) {
+    const result = await store.capture(event, delta, revision);
+    const matched = result.replay ? [] : matchingAudiences(event);
+    if (!matched.length) return { ...result, realtimeUpdated: false };
+    const ts = now();
+    const at = event.source === "browser" ? ts : event.at;
+    const ensure = matched.map((a) => {
+      const version = a.version ?? 1;
+      const ref = `${a.key}@${version}`;
+      const expiresAt = ts + (a.ttlDays ?? 365) * 86_400_000;
+      return statement(
+        `INSERT OR IGNORE INTO audiences(env,key,version,ref,kind,event,min_count,window_ms,source,created_at,expires_at)
+         VALUES(?,?,?,?,'rolling',?,?,?,?,0,?)`,
+        key,
+        a.key,
+        version,
+        ref,
+        a.event,
+        a.minCount,
+        a.windowMs,
+        a.source ?? null,
+        expiresAt,
+      );
+    });
+    const hits = projectHits(
+      stmtAdapter,
+      key,
+      event.subject,
+      `${event.source}:${event.uuid}`,
+      event.name,
+      at,
+      ts,
+      event.source,
+    );
+    await db.batch([...ensure, ...hits]);
+    return { ...result, realtimeUpdated: true };
+  }
+  async function evaluate(
+    subject: string,
+    attributes?: Record<string, Json>,
+    keys?: string[],
+  ): Promise<{ version: number; decisions: Record<string, Decision> }> {
+    const flags = realtime?.flags;
+    if (!flags) return { version: 0, decisions: {} };
+    const ts = now();
+    const [audienceRows, profileRows] = await db.batch([
+      statement(
+        `SELECT ${projection} FROM (SELECT ?2 AS env, ?3 AS subject) s`,
+        ts,
+        key,
+        subject,
+      ),
+      statement("SELECT traits FROM profiles WHERE scope=? AND subject=?", key, subject),
+    ]);
+    const refsRaw = audienceRows[0]?.refs;
+    const audiences = typeof refsRaw === "string" ? (JSON.parse(refsRaw) as string[]) : [];
+    const traitsRaw = profileRows[0]?.traits;
+    const cells: [string, Cell][] = typeof traitsRaw === "string" ? JSON.parse(traitsRaw) : [];
+    const storedTraits = Object.fromEntries(
+      cells.filter(([, cell]) => cell.op !== "unset").map(([k, cell]) => [k, cell.value as Json]),
+    );
+    const decisions = evaluateFlags(
+      flags,
+      { id: subject, attributes: { ...storedTraits, ...attributes, audiences } },
+      { keys, now: ts },
+    );
+    return { version: 1, decisions };
+  }
   async function drain() {
     for (const lane of lanes) {
       const field = lane === "events_v1" ? "payload_digest" : "logical_id";
@@ -112,5 +210,5 @@ export function ProductCoordinator(
         Option.getOrThrow(S.decodeUnknownOption(RecentRow)({ ...r, consent: "granted" })),
       );
   }
-  return { ...store, drain, repair, recent };
+  return { ...store, capture, evaluate, drain, repair, recent };
 }

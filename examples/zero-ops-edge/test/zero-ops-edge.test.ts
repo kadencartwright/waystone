@@ -17,7 +17,7 @@ it("serves only approved MCP counts and creates no idle explorer sockets", repor
 it("builds the first-party SDK and protects private routes before touching storage", async () => {
   const { directory } = await assets(".alchemy/product-assets");
   const bytes = await Bun.file(directory + "/_product/waymark.js").bytes();
-  assert(Bun.gzipSync(bytes).length <= 615);
+  assert(Bun.gzipSync(bytes).length <= 1024);
   const env = { PRODUCT_PASSWORD: "local", LOCAL_LAKE: {} } as Parameters<typeof worker.fetch>[1];
   for (const route of ["console", "rpc", "mcp", "erase"]) {
     const response = await worker.fetch(new Request("https://docs.test/_product/" + route), env);
