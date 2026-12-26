@@ -14,7 +14,7 @@ The [default pilot](../packages/core/examples/share.json) uses experiment `share
 
 ## Prepare the input
 
-Export a limited, single-project slice of [resolved events](../apps/ingest/sql/resolved_events.sql) spanning the study, including its first exposures and full outcome interval. Use a JSON array or one JSON object per line. The command reads and sorts the file in memory. It refuses rows from another project. This example produces one mature test unit and one successful conversion at the cutoff above.
+Export a limited, single-project slice of [resolved events](../packages/alchemy-product/test/compat/sql/resolved_events.sql) spanning the study, including its first exposures and full outcome interval. Use a JSON array or one JSON object per line. The command reads and sorts the file in memory. It refuses rows from another project. This example produces one mature test unit and one successful conversion at the cutoff above.
 
 ```jsonl
 {"project_id":"pilot","source":"browser","uuid":"v1","event":"Share Access Option Viewed","distinct_id":"demo-1","occurred_at_ms":1793534400000,"properties":{"enabled":true,"$feature/episode-share-unlocks":"test"}}
@@ -55,4 +55,4 @@ Use an existing JSON response from `GET /v1/pilot/experiments/share-v1` at the s
 
 ## Limits
 
-The input must already describe eligible renders. Historical event properties cannot establish that the assignment was valid for the user, the same rules were active, or all events arrived. The cutoff is based on occurrence time. The reducer has no record of D1 arrival order, rejection, release races or late admission. The lake receipt time can include a delayed export. An interrupted or stale delivery can therefore disagree with the native report. Reconcile the [accepted facts](../apps/ingest/docs/bridge.md) to investigate. Matching totals cannot establish identical participants, randomized assignment or causal lift. Treat the resulting statistics as migration diagnostics only.
+The input must already describe eligible renders. Historical event properties cannot establish that the assignment was valid for the user, the same rules were active, or all events arrived. The cutoff is based on occurrence time. The reducer has no record of D1 arrival order, rejection, release races or late admission. The lake receipt time can include a delayed export. An interrupted or stale delivery can therefore disagree with the native report. Reconcile the [accepted facts](../apps/flags/src/worker/productSql.ts) to investigate. Matching totals cannot establish identical participants, randomized assignment or causal lift. Treat the resulting statistics as migration diagnostics only.

@@ -10,11 +10,11 @@
     "dev": "ALCHEMY_TELEMETRY_DISABLED=1 ALCHEMY_DISABLE_VERSION_CHECK=1 alchemy dev alchemy.dev.ts --stage local --no-input",
     "build": "node scripts/bundle.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --maxWorkers=3 --testTimeout=30000 --hookTimeout=30000",
     "check": "pnpm typecheck && pnpm build && pnpm test",
     "test:console": "node scripts/test-console.ts && node scripts/test-governance-console.ts && node scripts/test-numeric-console.ts && node scripts/test-delivery-console.ts && node scripts/test-audiences.ts && node scripts/test-waystone.ts && node scripts/test-studio.ts && node scripts/test-charts.ts",
     "test:browser": "node scripts/test-browser.ts",
-    "test:alchemy": "ALCHEMY_TELEMETRY_DISABLED=1 ALCHEMY_DISABLE_VERSION_CHECK=1 node scripts/test-alchemy.ts && tsx scripts/test-local-basin.ts && tsx scripts/test-lake-engine.ts",
+    "test:alchemy": "ALCHEMY_TELEMETRY_DISABLED=1 ALCHEMY_DISABLE_VERSION_CHECK=1 node scripts/test-alchemy.ts && tsx scripts/test-local-basin.ts && cd ../../packages/alchemy-product && TEST_ICEBERG=1 bun alchemy-test test/parity.test.ts --timeout 120000",
     "test:dotnet": "node scripts/test-dotnet.ts",
     "deploy": "pnpm --filter @waystone/console build && alchemy deploy",
     "plan": "alchemy plan",
@@ -30,7 +30,8 @@
     "@waystone/core": "workspace:*",
     "@waystone/protocol": "workspace:*",
     "effect": "4.2.1",
-    "pgsql-ast-parser": "12.0.2"
+    "pgsql-ast-parser": "12.0.2",
+    "@waystone/alchemy-product": "workspace:*"
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.88",

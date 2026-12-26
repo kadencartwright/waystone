@@ -6,18 +6,13 @@ const phase = "smoke"
 
 export async function smoke(t: Trial) {
   const { report } = t
-  const health = await fetch(t.target.ingest + "/health", { signal: AbortSignal.timeout(30_000) })
+  const health = await fetch(t.target.flags + "/health", { signal: AbortSignal.timeout(30_000) })
   report.check(phase, "ingestion answers", health.status === 200, "200", health.status)
   report.measure(phase, "probe runs in", await t.probe<{ colo: string }>({ op: "where" }))
 
-  // Production reads tables that nobody has written to yet. Whether they exist
-  // decides whether the first fold needs its inert rows.
-  for (const table of ["events", "identity_facts", "identities", "links", "denials", "repeats", "facts"]) {
-    const { status, error } = await t.sql(`SELECT COUNT(*) AS n FROM waymark.${table}`)
-    report.measure(phase, `waymark.${table} before this run wrote to it`, {
-      status,
-      error: error.slice(0, 160),
-    })
+  for (const table of ["events_v1", "changes_v1"]) {
+    const { status, error } = await t.sql(`SELECT COUNT(*) AS n FROM product.${table}`)
+    report.measure(phase, table, { status, error })
   }
 
   const key = await t.release("smoke", true)
@@ -25,6 +20,7 @@ export async function smoke(t: Trial) {
   await t.accepted("smoke", [
     t.event("$identify", person, { $anon_distinct_id: t.id("ann-phone"), $set: { plan: "pro" } }),
   ])
+  await t.flush("smoke")
   const { traits } = await t.probe<{ traits: Record<string, { plan?: string }> }>({
     op: "read",
     project: "smoke",
@@ -33,7 +29,7 @@ export async function smoke(t: Trial) {
   })
   report.check(
     phase,
-    "the person's object has the trait",
+    "the product profile has the trait",
     traits[person]?.plan === "pro",
     "plan=pro",
     traits[person],
@@ -53,7 +49,6 @@ export async function smoke(t: Trial) {
     variants,
   )
 
-  // The path between the two Workers. Local runs always had a service binding.
   const captured = await t.flags(
     "smoke",
     "capture",

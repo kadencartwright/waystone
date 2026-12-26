@@ -28,17 +28,14 @@ export async function local(options: {
   lake?: string
   bridges?: Record<string, { origin: string; key: string; erasureKey?: string }>
   outboundService?: DevConfig["outboundService"]
-  // A directory shared with an ingestion Worker in another local instance, to
-  // find its profiles and read the same D1.
-  registry?: string
+  product?: boolean
+  warehouse?: string
   seedLegacy?: (db: Awaited<ReturnType<Miniflare["getD1Database"]>>) => Promise<void>
 }) {
   const mf = new Miniflare({
     host: "127.0.0.1",
     port: 0,
-    enableDevRegistry: !!options.registry,
-    unsafeDevRegistryPath: options.registry,
-    resourcePersistencePath: options.registry && join(options.registry, "state"),
+    enableDevRegistry: false,
     cf: false,
     workers: [
       {
@@ -57,14 +54,13 @@ export async function local(options: {
           env: {
             STUDIO: { type: "durable-object", worker: "flagstone", exportName: "Warehouse" },
             PROFILES: { type: "durable-object", worker: "flagstone", exportName: "Profile" },
-            ...(options.registry
+            ...(options.product
               ? {
-                  INGEST_PROFILES: {
-                    type: "durable-object" as const,
-                    worker: "ingest",
-                    exportName: "Profile",
-                  },
-                  INGEST_DB: { type: "d1" as const, id: "profiles" },
+                  WAREHOUSE: { type: "text" as const, value: options.warehouse ?? "test_product" },
+                  SQL_TOKEN: { type: "text" as const, value: "test-only" },
+                  PRODUCT_DB: { type: "d1" as const, id: "product" },
+                  events_v1: { type: "pipeline" as const, streamId: "events-v1" },
+                  changes_v1: { type: "pipeline" as const, streamId: "changes-v1" },
                 }
               : {}),
             WAYSTONE_DELIVERY: { type: "text", value: options.delivery ?? "" },
@@ -91,6 +87,14 @@ export async function local(options: {
       const statements = splitSqliteStatements(sql)
       await db.batch(statements.map((s) => db.prepare(s)))
       if (file === "0001_initial.sql") await options.seedLegacy?.(db)
+    }
+    if (options.product) {
+      const product = await mf.getD1Database("PRODUCT_DB")
+      const dir = "../../packages/alchemy-product/migrations"
+      for (const file of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
+        const statements = splitSqliteStatements(await readFile(join(dir, file), "utf8"))
+        await product.batch(statements.map((s) => product.prepare(s)))
+      }
     }
     return mf
   } catch (error) {

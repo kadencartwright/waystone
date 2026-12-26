@@ -2,8 +2,7 @@
 // way SQLite does on the same rows? The test suites only ever saw SQLite and a
 // local DataFusion.
 import { lakeQueries, plain } from "../../../flags/scripts/lake-queries.ts"
-import { lake, schemas } from "../../../ingest/tests/lake.ts"
-import { foldRun, members, resolve, visible } from "../../../ingest/src/foldRun.ts"
+import { lake, schemas } from "../../../../packages/alchemy-product/test/compat/lake.ts"
 import type { Row, Trial } from "../context.ts"
 import { sleep } from "../stats.ts"
 
@@ -32,13 +31,8 @@ export async function queries(t: Trial) {
     event("listen", t.id("stranger")),
   ])
   const mine = `distinct_id LIKE '${t.run}-%'`
-  // Three traits sent with a sign-in, three sent by a device, one unset, three
-  // sign-ins, one false claim and one alias.
-  const facts = await t.arrived("identity_facts", phase, 12, mine, "fact_id")
-  report.check(phase, "every identity fact arrives", facts === 12, "12", facts)
-  const { finished, states } = await t.fold(phase)
-  report.check(phase, "the fold finishes", finished, "reaches idle", states)
-
+  const links = await t.arrived("links", phase, 4, mine, "distinct_id")
+  report.check(phase, "three sign-ins and one alias arrive", links === 4, "4", links)
   const key = await t.release(phase, true)
   const consent = await t.flags(phase, "consent", { id: people[1], allowEvents: false }, { key })
   const erased = await t.flags(phase, "privacy", { id: people[2], op: "erase", confirmed: true })
@@ -50,37 +44,34 @@ export async function queries(t: Trial) {
     "200",
     answers,
   )
-  const denied = await t.arrived("denials", phase, 3, mine, "distinct_id")
+  const denied = await t.arrived("denials", phase, 3, mine + " AND denied", "distinct_id")
   report.check(phase, "the opt-out, the erased account and its device arrive", denied === 3, "3", denied)
 
-  // The hourly fold at minute 17 would decide them under our feet.
-  const minute = new Date().getUTCMinutes()
-  if (t.live && minute >= 2 && minute < 20) {
-    console.log("  waiting for the hourly fold to pass")
-    await sleep((20 - minute) * 60_000)
-  }
-  // Leave two facts undecided, so the fold's state query has work to do.
   await t.accepted(phase, [
     event("listen", people[0], { $set: { plan: "team" } }),
     event("listen", people[0] + "-tablet", { $set: { theme: "dark" } }),
   ])
-  await t.arrived("identity_facts", phase, 14, mine, "fact_id")
   // The two tables commit separately, and the copy below needs both.
   await t.arrived("events", phase, 15, mine)
-
-  // The table of repeated events has to exist. The job writes its first row.
-  await t.admin(phase, "repeats")
-  await t.arrived("repeats", phase, 1, "batch = 0", "batch")
 
   // Compare on a copy of what Cloudflare actually stored.
   const copy = lake()
   try {
     for (const table of Object.keys(schemas) as (keyof typeof schemas)[]) {
+      if (table === "identity_facts") continue
       const rows = await t.rows(
         `SELECT * FROM waymark.${table} WHERE project_id = '${phase}' LIMIT ${MAX_ROWS}`,
       )
       if (rows.length === MAX_ROWS) throw new Error("Too many rows to copy. Use a fresh stack")
-      for (const row of rows) copy.add[table](row as never)
+      for (const row of rows) {
+        const record = Object.fromEntries(
+          Object.entries(schemas[table]).map(([key, type]) => [
+            key,
+            row[key] ?? (type === "string" ? "" : 0),
+          ]),
+        )
+        copy.add[table](record as never)
+      }
     }
     const statements = await lakeQueries(phase, Date.now())
     // The report files cover every project. Keep them to the copied rows.
@@ -93,15 +84,6 @@ export async function queries(t: Trial) {
             (_, table) => `(SELECT * FROM waymark.${table} WHERE project_id = '${phase}')`,
           ),
         )
-    const record = (name: string) => async (sql: string) => {
-      statements.set(name + " " + statements.size, sql)
-      return t.rows(sql)
-    }
-    await foldRun(record("fold"), { project: phase, now: Date.now() })
-    await visible(record("fold visibility"), phase, { from: 0, to: 1_000 })
-    await members(record("erasure"), phase, people[0])
-    await resolve(record("resolve"), phase, people[0] + "-tablet")
-
     let same = 0
     let accepted = 0
     const wrong: string[] = []
@@ -153,7 +135,15 @@ export async function queries(t: Trial) {
   const savedPinned = await t.flags(phase, "studio", {
     op: "save",
     expected: 0,
-    query: { name: pinnedQ, title: "Trial warm", chart: "table", engine: "iceberg", ttlSeconds: 70, params: {}, sql },
+    query: {
+      name: pinnedQ,
+      title: "Trial warm",
+      chart: "table",
+      engine: "iceberg",
+      ttlSeconds: 70,
+      params: {},
+      sql,
+    },
   })
   const createdPinned = await t.flags(phase, "studio", {
     op: "dashboard",
@@ -168,7 +158,15 @@ export async function queries(t: Trial) {
   const savedSwr = await t.flags(phase, "studio", {
     op: "save",
     expected: 0,
-    query: { name: swrQ, title: "Trial SWR", chart: "table", engine: "iceberg", ttlSeconds: swrTtl, params: {}, sql },
+    query: {
+      name: swrQ,
+      title: "Trial SWR",
+      chart: "table",
+      engine: "iceberg",
+      ttlSeconds: swrTtl,
+      params: {},
+      sql,
+    },
   })
   const createdSwr = await t.flags(phase, "studio", {
     op: "dashboard",

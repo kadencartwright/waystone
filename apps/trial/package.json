@@ -16,7 +16,8 @@
     "@waystone/core": "workspace:*",
     "@waystone/infra": "workspace:*",
     "@waystone/protocol": "workspace:*",
-    "effect": "4.2.1"
+    "effect": "4.2.1",
+    "@waystone/alchemy-product": "workspace:*"
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.88",
@@ -25,7 +26,6 @@
     "@types/node": "24.19.5",
     "@waystone/console": "workspace:*",
     "@waystone/flags": "workspace:*",
-    "@waystone/ingest": "workspace:*",
     "alchemy": "2.0.0-beta.88",
     "tsx": "4.23.16",
     "typescript": "5.9.3"

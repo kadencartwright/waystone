@@ -632,7 +632,11 @@ export class Warehouse {
         } catch {
           continue
         }
-        if ((q.spec.engine !== "iceberg" && q.spec.engine !== "basin") || q.spec.insight || !q.spec.ttlSeconds)
+        if (
+          (q.spec.engine !== "iceberg" && q.spec.engine !== "basin") ||
+          q.spec.insight ||
+          !q.spec.ttlSeconds
+        )
           continue
         let values: Values
         try {
@@ -1104,7 +1108,9 @@ export class Warehouse {
 
   // Provide the request's service binding at the two Durable Object boundaries.
   private execute<A, E>(program: Effect.Effect<A, E, BasinSql>) {
-    return Effect.runPromise(program.pipe(Effect.provide(basinLayer(this.bindings.BASIN_SQL))))
+    return Effect.runPromise(
+      program.pipe(Effect.provide(basinLayer(this.bindings.BASIN_SQL, this.bindings.WAREHOUSE))),
+    )
   }
 
   // Continue large jobs independently of the one-minute discovery cron. A
@@ -1146,6 +1152,34 @@ export class Warehouse {
           return this.dispatch(task, now)
         })
         const result = yield* action
+        const db = this.bindings.DB
+        if (
+          db &&
+          this.environment &&
+          [
+            "model",
+            "tick",
+            "dashboard",
+            "dashboardArchive",
+            "dashboardDelete",
+            "dashboardRestore",
+            "studioApply",
+          ].includes(task.op)
+        ) {
+          const models = this.list<Model>("model/")
+          const next = models.length
+            ? Math.min(...models.map((m) => m.updatedAt + interval(m.everyMinutes)))
+            : null
+          const pinned = this.boards.list().some((board) => board.pinned && !board.archived)
+          yield* Effect.tryPromise({
+            try: () =>
+              db
+                .prepare("INSERT OR REPLACE INTO studio_demand(env,next_model,pinned) VALUES(?,?,?)")
+                .bind(this.environment, next, Number(pinned))
+                .run(),
+            catch: warehouseError,
+          })
+        }
         return yield* operation(() => Response.json(result))
       }).pipe(
         Effect.catchDefect((defect) => Effect.fail(warehouseError(defect))),

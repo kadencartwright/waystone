@@ -2,9 +2,9 @@
 
 ## Sign-in and disputes
 
-Submit a trusted server `identify` with an anonymous ID only after verifying both IDs. A successful SDK receipt confirms acceptance into D1. For a connected environment the traits apply once ingestion has accepted the sign-in, normally within a minute. The [hourly fold](../apps/ingest/docs/identity.md#links) decides the link. Iceberg reports then resolve earlier events for that device to the account. The local Studio tables follow after their [`identities` source](sources.md) refreshes. Historical experiment facts retain their original randomization units. Keep a consistent study unit across sign-in if the experiment spans that transition.
+Submit a trusted server `identify` with an anonymous ID only after verifying both IDs. A successful SDK receipt confirms acceptance into D1. For a connected environment the traits apply once ingestion has accepted the sign-in, normally within a minute. The [profile transaction](../packages/alchemy-product/src/Cloudflare/ProfileStore.ts) checks the link against existing claims. Iceberg reports then resolve earlier events for that device to the account. The local Studio tables follow after their [`identities` source](sources.md) refreshes. Historical experiment facts retain their original randomization units. Keep a consistent study unit across sign-in if the experiment spans that transition.
 
-A refused link leaves the earlier relationship intact. The account's own traits from the same sign-in still apply, because they describe the account and not the device. Find refused claims in `waymark.identities` with `kind = 'decision' AND status = 'conflict'`. Never retry a disputed link with a guessed account ID.
+A refused link leaves the earlier relationship intact. The account's own traits from the same sign-in still apply, because they describe the account and not the device. Never retry a disputed link with a guessed account ID.
 
 ## Withdrawal
 

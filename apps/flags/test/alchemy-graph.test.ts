@@ -7,10 +7,9 @@ import { upstreamAny } from "alchemy/Output"
 import * as Provider from "alchemy/Provider"
 import { ConfigProvider, Effect, FileSystem, Redacted } from "effect"
 import { expect, it } from "vitest"
-import { resources } from "@waystone/infra/ingestion"
+import { ingestion } from "@waystone/infra/ingestion"
 import { localResources } from "../alchemy.dev.ts"
 import { application } from "../infra-app.ts"
-import { lakeResources } from "../infra-lake.ts"
 import { LocalBasin } from "../infra-local-basin.ts"
 
 const graph = (): StackSpec => ({
@@ -25,8 +24,7 @@ const graph = (): StackSpec => ({
 // Register both production stacks into one empty graph for comparison.
 const deployed = Effect.gen(function* () {
   const secret = Redacted.make("offline")
-  yield* resources(secret, secret, secret)
-  const lake = yield* lakeResources
+  const lake = yield* ingestion({ catalogToken: secret, datasets: true })
   yield* application({
     admin: secret,
     unit: secret,
@@ -35,7 +33,8 @@ const deployed = Effect.gen(function* () {
     delivery: secret,
     bridges: secret,
     webhookHosts: "",
-    datasets: lake?.stream,
+    product: { ...lake, sqlToken: secret },
+    datasets: lake.datasets,
   })
 })
 
@@ -81,7 +80,6 @@ function register(
         ConfigProvider.layer(
           ConfigProvider.fromUnknown({
             ...(observability === undefined ? {} : { WAYSTONE_OBSERVABILITY: observability }),
-            WAYSTONE_LAKE_BUCKET: "offline-bucket",
             BASIN_CATALOG_TOKEN: "offline",
           }),
         ),
@@ -108,15 +106,14 @@ it("only declares offline resources and seeds the pilot after the application Wo
   expect(Object.fromEntries(Object.entries(resources).map(([name, r]) => [name, r.Type]))).toEqual({
     Iceberg: "Waystone.LocalBasin",
     LocalBasin: "Cloudflare.Worker",
-    Profiles: "Cloudflare.D1Database",
-    Ingest: "Cloudflare.Worker",
+    ProductDB: "Cloudflare.D1Database",
     WaystoneDB: "Cloudflare.D1Database",
     WarehouseLanding: "Cloudflare.R2.Bucket",
     Waystone: "Cloudflare.Worker",
     Seed: "Command.Exec",
   })
   for (const resource of Object.values(resources)) expect(resource.Mode).not.toBe("live")
-  for (const name of ["LocalBasin", "Ingest", "Waystone"]) {
+  for (const name of ["LocalBasin", "Waystone"]) {
     expect(resources[name].Props.dev.host).toBe("127.0.0.1")
   }
   expect(resources.LocalBasin.Props.main).toBe("./scripts/local-basin.ts")
@@ -135,8 +132,8 @@ it("keeps Worker sources, assets, schedules, storage and secret bindings identic
   await register(local, true, localResources)
   await register(production, false, deployed)
   const flags = fileURLToPath(new URL("../", import.meta.url))
-  for (const worker of ["Waystone", "Ingest"]) {
-    const root = worker === "Ingest" ? resolve(flags, "../ingest") : flags
+  for (const worker of ["Waystone"]) {
+    const root = flags
     const dev = local.resources[worker].Props
     const cloud = production.resources[worker].Props
     expect(resolve(flags, dev.main)).toBe(resolve(root, cloud.main))
@@ -146,11 +143,11 @@ it("keeps Worker sources, assets, schedules, storage and secret bindings identic
     expect(dev.observability).toEqual(cloud.observability)
     const common = bindings(production, worker)
     const actual = bindings(local, worker)
-    const extras =
-      worker === "Ingest" ? ["BASIN_SQL"] : ["BASIN_SQL", "INGEST", "INGEST_DB", "INGEST_PROFILES"]
-    expect(Object.keys(actual).sort()).toEqual([...Object.keys(common), ...extras].sort())
+    expect(Object.keys(actual).sort()).toEqual(
+      [...Object.keys(common).filter((k) => k !== "PRODUCT_ROUTES"), "BASIN_SQL"].sort(),
+    )
     for (const [name, binding] of Object.entries(common)) {
-      if (binding.type === "pipelines") continue
+      if (binding.type === "pipelines" || name === "PRODUCT_ROUTES") continue
       if (name === "WAREHOUSE") {
         expect(dependencies(binding)).toEqual(["Catalog"])
         continue
@@ -166,61 +163,40 @@ it("keeps Worker sources, assets, schedules, storage and secret bindings identic
   expect(local.resources.WaystoneDB.Props.migrations).toBe(production.resources.WaystoneDB.Props.migrations)
   // Without this, sessions silently read the primary.
   for (const stack of [local, production])
-    for (const name of ["WaystoneDB", "Profiles"])
+    for (const name of ["WaystoneDB", "ProductDB"])
       expect(stack.resources[name].Props.readReplication).toEqual({ mode: "auto" })
   const app = bindings(local, "Waystone")
   expect(app.BASIN_SQL.type).toBe("service")
   expect(dependencies(app.BASIN_SQL)).toEqual(["LocalBasin"])
-  expect(app.INGEST.type).toBe("service")
-  expect(dependencies(app.INGEST)).toEqual(["Ingest"])
-
-  expect(app.INGEST_PROFILES).toMatchObject({ type: "durable_object_namespace", className: "Profile" })
-  expect(dependencies(app.INGEST_PROFILES.scriptName)).toEqual(["Ingest"])
-  expect(app.INGEST_DB.type).toBe("d1")
-  expect(dependencies(app.INGEST_DB)).toEqual(["Profiles"])
-  expect(dependencies(bindings(local, "Ingest").DB)).toEqual(["Profiles"])
-
-  for (const table of ["events", "identity_facts", "identities", "links", "denials", "repeats", "facts", "datasets"]) {
-    const worker = table === "datasets" ? "Waystone" : "Ingest"
-    const stream = table === "datasets" ? "DatasetStream" : table + "Stream"
-    const key = table.toUpperCase()
-    const service = bindings(local, worker)[key]
-    expect(service).toMatchObject({ type: "service", entrypoint: "Stream", props: { table } })
-    expect(dependencies(service)).toEqual(["LocalBasin"])
-    const pipeline = bindings(production, worker)[key]
-    expect(pipeline.type).toBe("pipelines")
-    expect(dependencies(pipeline)).toEqual([stream])
-    const schema = local.resources.Iceberg.Props.schemas[table]
-    expect(production.resources[stream].Props.schema.fields).toEqual(
-      Object.entries(schema).map(([name, type]) => ({ name, type, required: true })),
-    )
+  expect(app.INGEST).toBeUndefined()
+  expect(dependencies(app.PRODUCT_DB)).toEqual(["ProductDB"])
+  const cloud = bindings(production, "Waystone")
+  expect(dependencies(cloud.PRODUCT_ROUTES)).toEqual([
+    "ChangesPipeline",
+    "DatasetsPipeline",
+    "EventsPipeline",
+  ])
+  for (const [key, stream] of Object.entries({
+    events_v1: "Events",
+    changes_v1: "Changes",
+    DATASETS: "Datasets",
+  })) {
+    const table = stream.toLowerCase() + "_v1"
+    expect(app[key]).toMatchObject({ type: "service", entrypoint: "Stream", props: { table } })
+    expect(dependencies(app[key])).toEqual(["LocalBasin"])
+    expect(dependencies(cloud[key])).toEqual([stream + "Stream"])
+    expect(production.resources[stream + "Sink"].Props.table).toEqual({ namespace: "product", name: table })
   }
 })
 
-it("reaches the ingestion Worker of another stack through bindings", async () => {
+it("declares just the two core pipelines without datasets", async () => {
   const stack = graph()
-  const secret = Redacted.make("offline")
-  await register(
-    stack,
-    false,
-    Effect.gen(function* () {
-      const profiles = yield* D1.Database("Elsewhere")
-      return yield* application({
-        admin: secret,
-        unit: secret,
-        lake: secret,
-        sources: secret,
-        delivery: secret,
-        bridges: secret,
-        webhookHosts: "",
-        ingest: { worker: "deployed-ingest", profiles },
-      })
-    }),
-  )
-  const app = bindings(stack, "Waystone")
-  expect(app.INGEST).toEqual({ type: "service", name: "INGEST", service: "deployed-ingest" })
-  expect(app.INGEST_PROFILES).toMatchObject({ className: "Profile", scriptName: "deployed-ingest" })
-  expect(dependencies(app.INGEST_DB)).toEqual(["Elsewhere"])
+  await register(stack, false, ingestion({ catalogToken: Redacted.make("offline") }))
+  expect(
+    Object.keys(stack.resources)
+      .filter((n) => n.endsWith("Pipeline"))
+      .sort(),
+  ).toEqual(["ChangesPipeline", "EventsPipeline"])
 })
 
 it("refuses to initialize deployment state in dev mode", async () => {

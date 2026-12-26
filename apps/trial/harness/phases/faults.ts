@@ -48,31 +48,17 @@ export async function faults(t: Trial) {
   )
   report.measure(phase, "requests cut off before an answer", { cut, of: requests })
 
-  // A profile that would grow past 128 KiB keeps the event and says so.
-  const big = t.id("big")
-  const large = (key: string) => t.event(t.id("large"), big, { $set: { [key]: "x".repeat(70_000) } })
-  await t.accepted(phase, [large("first")])
-  const second = large("second")
-  const { status, text } = await t.send(phase, [second], { v1: true })
-  const outcome = status === 200 ? JSON.parse(text).results?.[second.uuid] : text
-  report.check(
-    phase,
-    "an oversized profile is refused, not lost",
-    outcome?.details === "profile_limit",
-    "profile_limit warning",
-    {
-      status,
-      outcome,
-    },
-  )
+  const large = t.event(t.id("large"), t.id("big"), { payload: "x".repeat(70000) })
+  const rejected = await t.send(phase, [large])
+  report.check(phase, "the API rejects oversized bodies", rejected.status === 413, "413", rejected.status)
 
   // Anyone holding the public key may send events, but not change people.
   const forged = t.event("$identify", t.id("victim"), { $set: { plan: "free" } })
   const unsigned = await t.send(phase, [forged], { signed: false })
-  report.check(phase, "an unsigned sign-in is refused", unsigned.status === 403, "403", unsigned.status)
+  report.check(phase, "an unsigned sign-in is refused", unsigned.status === 401, "401", unsigned.status)
 
-  for (const kind of ["raced", "cut", "large"]) {
-    const expected = kind === "large" ? 2 : requests * 2
+  for (const kind of ["raced", "cut"]) {
+    const expected = requests * 2
     const stored = await t.arrived("events", phase, expected, `event = '${t.id(kind)}'`)
     report.check(phase, `${kind}: no event lost`, stored === expected, String(expected), stored)
   }

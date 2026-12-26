@@ -1,0 +1,146 @@
+--- a/src/Basin/Sql.ts
++++ b/src/Basin/Sql.ts
+@@ -11,6 +11,7 @@
+ }
+ export interface SqlBounds {
+   maxRows: number;
++    onUsage?: (payload: unknown) => void;
+   maxBytes?: number;
+   timeout?: number;
+   orderBy?: ReadonlyArray<{ column: string; direction?: "asc" | "desc" }>;
+@@ -30,7 +31,7 @@
+ ) => Promise<Response>;
+ const object = (v: unknown): v is SqlRow =>
+   v !== null && typeof v === "object" && !Array.isArray(v);
+-const counter = (v: unknown) =>
++export const counter = (v: unknown) =>
+   typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+ 
+ /** Transport shared by the HTTP and isolated development clients. SQL must be a trusted SELECT. */
+@@ -38,7 +39,7 @@
+   function execute<T extends "sample" | "complete">(
+     kind: T,
+     sql: string,
+-    { maxRows, maxBytes = 4194304, timeout = 25000, orderBy = [] }: SqlBounds,
++    { maxRows, onUsage, maxBytes = 4194304, timeout = 25000, orderBy = [] }: SqlBounds,
+   ) {
+     const fail = (reason: BasinSqlError["reason"]) => new BasinSqlError({ reason });
+     if (
+@@ -84,6 +85,7 @@
+           const payload: unknown = JSON.parse(text + decoder.decode());
+           if (!object(payload) || payload.success !== true || !object(payload.result))
+             throw fail("decode");
++          onUsage?.(payload);
+           const { rows, truncated, metrics } = payload.result;
+           if (
+             !Array.isArray(rows) ||
+--- a/lib/Basin/Sql.js
++++ b/lib/Basin/Sql.js
+@@ -6,10 +6,10 @@
+ export class BasinSqlError extends Data.TaggedError("BasinSqlError") {
+ }
+ const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+-const counter = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
++export const counter = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+ /** Transport shared by the HTTP and isolated development clients. SQL must be a trusted SELECT. */
+ export function makeSql(catalog, send) {
+-    function execute(kind, sql, { maxRows, maxBytes = 4194304, timeout = 25000, orderBy = [] }) {
++    function execute(kind, sql, { maxRows, onUsage, maxBytes = 4194304, timeout = 25000, orderBy = [] }) {
+         const fail = (reason) => new BasinSqlError({ reason });
+         if (![maxRows, maxBytes, timeout].every((n) => Number.isSafeInteger(n) && n > 0) ||
+             maxRows >= Number.MAX_SAFE_INTEGER)
+@@ -48,7 +48,8 @@
+                     const payload = JSON.parse(text + decoder.decode());
+                     if (!object(payload) || payload.success !== true || !object(payload.result))
+                         throw fail("decode");
+-                    const { rows, truncated, metrics } = payload.result;
++                    onUsage?.(payload);
++          const { rows, truncated, metrics } = payload.result;
+                     if (!Array.isArray(rows) ||
+                         !rows.every(object) ||
+                         (truncated !== undefined && typeof truncated !== "boolean"))
+--- a/lib/Basin/Sql.d.ts
++++ b/lib/Basin/Sql.d.ts
+@@ -2,6 +2,7 @@
+ import * as Effect from "effect/Effect";
+ import * as Layer from "effect/Layer";
+ import * as Redacted from "effect/Redacted";
++export declare const counter: (v: unknown) => number | undefined;
+ export interface SqlCatalog {
+     accountId: string;
+     bucketName: string;
+@@ -9,6 +10,7 @@
+ }
+ export interface SqlBounds {
+     maxRows: number;
++    onUsage?: (payload: unknown) => void;
+     maxBytes?: number;
+     timeout?: number;
+     orderBy?: ReadonlyArray<{
+--- a/src/Basin/Local.ts
++++ b/src/Basin/Local.ts
+@@ -1,5 +1,5 @@
+ /** Bun-only offline Basin implementation. No ambient provider, network token or remote stream fallback. */
+-import { Database } from "bun:sqlite";
++import { createRequire } from "node:module";
+ import * as Config from "effect/Config";
+ import * as SecureRandom from "effect/crypto/SecureRandom";
+ import * as Effect from "effect/Effect";
+@@ -16,7 +16,8 @@
+   directory?: string;
+ }
+ const catalog = { accountId: "local", bucketName: "local", name: "local" };
+-function describe(schemas: Tables) {
++export const icebergScript = new URL("../../scripts/local-basin.py", import.meta.url).pathname;
++export function describe(schemas: Tables) {
+   return Object.fromEntries(
+     Object.entries(schemas).map(([name, schema]) => {
+       if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error("Invalid local table");
+@@ -48,6 +49,7 @@
+   now = Date.now,
+   directory,
+ }: LocalOptions) {
++  const { Database } = createRequire(import.meta.url)("bun:sqlite") as typeof import("bun:sqlite");
+   const db = new Database(directory ? directory + "/lake.sqlite" : ":memory:");
+   db.run("ATTACH DATABASE ? AS product", [directory ? directory + "/product.sqlite" : ":memory:"]);
+   const fields = describe(schemas);
+--- a/lib/Basin/Local.js
++++ b/lib/Basin/Local.js
+@@ -1,5 +1,5 @@
+ /** Bun-only offline Basin implementation. No ambient provider, network token or remote stream fallback. */
+-import { Database } from "bun:sqlite";
++import { createRequire } from "node:module";
+ import * as Config from "effect/Config";
+ import * as SecureRandom from "effect/crypto/SecureRandom";
+ import * as Effect from "effect/Effect";
+@@ -8,7 +8,8 @@
+ import { streamFieldsFromSchema } from "../Pipelines/StreamSchema.js";
+ import { makeSql } from "./Sql.js";
+ const catalog = { accountId: "local", bucketName: "local", name: "local" };
+-function describe(schemas) {
++export const icebergScript = new URL("../../scripts/local-basin.py", import.meta.url).pathname;
++export function describe(schemas) {
+     return Object.fromEntries(Object.entries(schemas).map(([name, schema]) => {
+         if (!/^[a-z][a-z0-9_]*$/.test(name))
+             throw new Error("Invalid local table");
+@@ -31,7 +32,8 @@
+ }
+ /** SQLite subset for deterministic local tests. Queries run on a separate lake-only database. */
+ export function BasinProviderLocal({ schemas, delay = 0, now = Date.now, directory, }) {
+-    const db = new Database(directory ? directory + "/lake.sqlite" : ":memory:");
++    const { Database } = createRequire(import.meta.url)("bun:sqlite");
++  const db = new Database(directory ? directory + "/lake.sqlite" : ":memory:");
+     db.run("ATTACH DATABASE ? AS product", [directory ? directory + "/product.sqlite" : ":memory:"]);
+     const fields = describe(schemas);
+     for (const [table, cols] of Object.entries(fields)) {
+--- a/lib/Basin/Local.d.ts
++++ b/lib/Basin/Local.d.ts
+@@ -3,6 +3,8 @@
+ import * as Schema from "effect/Schema";
+ import { type SqlRow, type SqlTransport } from "./Sql.ts";
+ type Tables = Record<string, Schema.Codec<unknown, unknown>>;
++export declare function describe(schemas: Tables): Record<string, Record<string, string>>;
++export declare const icebergScript: string;
+ export interface LocalOptions {
+     schemas: Tables;
+     delay?: number;

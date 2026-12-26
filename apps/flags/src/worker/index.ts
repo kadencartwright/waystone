@@ -1,6 +1,7 @@
 import { dashboardDelivery, scheduledDashboardDelivery } from "./dashboardDelivery.js"
 import { requestFailure, scheduledJob } from "./diagnostics.js"
 import { projectionBoundary, sharedDashboard, studio, scheduledStudio, queryEndpoint } from "./studio.js"
+export { ProductAlarm } from "./productAlarm.js"
 export { Warehouse } from "./warehouse.js"
 export { Profile } from "@waystone/protocol/profile"
 import * as Effect from "effect/Effect"
@@ -186,12 +187,12 @@ const scheduled = (env: Env) =>
 
 export default {
   scheduled(_controller: ScheduledController, env: Env) {
-    return Effect.runPromise(scheduled(env).pipe(Effect.provide(ingestionLayer(env.INGEST))))
+    return Effect.runPromise(scheduled(env).pipe(Effect.provide(ingestionLayer(undefined, env))))
   },
   fetch(request: Request, env: Env, context?: ExecutionContext) {
     return Effect.runPromise(
       route(request, env, context && ((work) => context.waitUntil(work))).pipe(
-        Effect.provide(ingestionLayer(env.INGEST)),
+        Effect.provide(ingestionLayer(undefined, env)),
         Effect.catchCause((cause) => requestFailure(request, cause)),
         Effect.map((response) =>
           /^\/v1\/[^/]+\/browser(?:\/|$)/.test(new URL(request.url).pathname)

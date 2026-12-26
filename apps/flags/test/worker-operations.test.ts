@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest"
 import { local } from "../scripts/local.ts"
 import { fault, type Env } from "../src/worker/common.ts"
 import { requestFailure, scheduledJob } from "../src/worker/diagnostics.ts"
-import { studio } from "../src/worker/studio.ts"
+import { studio, scheduledStudio } from "../src/worker/studio.ts"
 
 it("redacts request and scheduled failures while correlating a 500 with a specific operation", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {})
@@ -90,6 +90,26 @@ it("freezes against captures present at request start and still detects an inter
     await expect(freeze()).rejects.toMatchObject({ status: 409 })
     drain = true
     await expect(freeze()).rejects.toMatchObject({ status: 409 })
+  } finally {
+    await mf.dispose()
+  }
+})
+
+it("keeps the Warehouse asleep when registered environments have no projection work", async () => {
+  const admin = crypto.randomUUID()
+  const secret = crypto.randomUUID()
+  const mf = await local({ admin, secret })
+  try {
+    const db = await mf.getD1Database("DB")
+    await db.prepare("INSERT INTO studio_environments VALUES('idle')").run()
+    const get = vi.fn()
+    const env = { DB: db, STUDIO: { get, idFromName: String } } as unknown as Env
+    await Effect.runPromise(scheduledStudio(env, 0))
+    expect(get).not.toHaveBeenCalled()
+    await db.prepare("INSERT INTO exports(env,lane,payload) VALUES('idle','batch','{\"uuid\":\"u\"}')").run()
+    expect(await db.prepare("SELECT payload FROM studio_queue").first("payload")).toBe("{}")
+    await db.prepare("DELETE FROM exports").run()
+    expect(await db.prepare("SELECT payload FROM studio_pending_rows").first("payload")).toBe('{"uuid":"u"}')
   } finally {
     await mf.dispose()
   }

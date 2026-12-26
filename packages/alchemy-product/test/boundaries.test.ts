@@ -338,3 +338,75 @@ it("keeps the pure core and SDK independent of cloud providers, SQL parsers and 
       /(?:^|\/)(?:cloudflare|sql-parser|node-sql-parser|SecretsStore|Secret)(?:[./]|$)/i,
     );
 });
+
+it("accepts exactly 512 distinct links, ignores repeats and rejects conflicts in either input order", () => {
+  const links = Array.from({ length: 512 }, (_, seq) => ({
+    seq,
+    member: "device-" + seq,
+    owner: "alice",
+  }));
+  const reverse = [...links].reverse();
+  assert.deepEqual(foldLinks([...reverse, links[0]]), foldLinks(links));
+  assert.equal(foldLinks(links).size, 513);
+  for (const edge of [
+    { ...links[0], owner: "bob" },
+    { seq: 513, member: "alice", owner: "bob" },
+    { seq: 513, member: "bob", owner: "device-0" },
+  ]) {
+    assert.throws(() => foldLinks([...links, edge]), /Conflicting identity/);
+    assert.throws(() => foldLinks([edge, ...reverse]), /Conflicting identity/);
+  }
+});
+
+it("advances a repeat checkpoint only when every row on its page is visible, retrying missed sends", async () => {
+  const db = localDatabase();
+  const outbox = AppendOutbox("project", "changes_v1");
+  const delivered: string[][] = [];
+  const visible = new Set<string>();
+  let offline = true;
+  const run = (now: number) =>
+    CommitBarrier(
+      db,
+      "project",
+      "changes_v1",
+      "lake",
+      {
+        batchLimit: 2,
+        async send(rows) {
+          if (offline) throw Error("offline");
+          delivered.push(rows.map((r) => r.logical_id));
+        },
+        async visible() {
+          return [...visible];
+        },
+      },
+      now,
+    );
+  try {
+    await db.batch([
+      outbox.register("lake"),
+      ...["a", "b", "c"].flatMap((id) => outbox.append("repeat", id, "{}")),
+    ]);
+    await assert.rejects(run(0), /offline/);
+    offline = false;
+    assert((await run(3000)).pending);
+    assert.deepEqual(delivered, [["a", "b"]]);
+    visible.add("a");
+    assert((await run(8000)).pending);
+    assert.deepEqual(delivered.at(-1), ["b"]);
+    const [pending] = await db.batch([outbox.page("lake")]);
+    assert.equal(pending[0].ack_seq, 0);
+    visible.add("b");
+    assert((await run(17000)).pending);
+    const [last] = await db.batch([outbox.page("lake")]);
+    assert.deepEqual(
+      last.map((row) => row.logical_id),
+      ["c"],
+    );
+    visible.add("c");
+    assert.equal((await run(18000)).pending, false);
+    assert.deepEqual(await db.batch([outbox.pending("lake")]), [[]]);
+  } finally {
+    db.close();
+  }
+});

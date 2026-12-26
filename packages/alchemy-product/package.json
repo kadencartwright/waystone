@@ -32,7 +32,7 @@
   "scripts": {
     "build": "bun scripts/build.ts",
     "typecheck": "tsc --noEmit",
-    "test": "bun alchemy-test test --timeout 30000"
+    "test": "bun alchemy-test test --timeout 30000 && node --test test/compat/*.node.ts"
   },
   "dependencies": {
     "@distilled.cloud/cloudflare": "1.0.0-rc.24",
@@ -43,6 +43,7 @@
     "effect": "4.2.1"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "5.20261216.1",
     "@alchemy.run/test": "2.0.0-beta.88",
     "@types/bun": "1.4.3",
     "@types/node": "24.19.5",

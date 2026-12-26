@@ -35,7 +35,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-`pnpm dev` builds the console and starts [one Alchemy stack](apps/flags/alchemy.dev.ts) for the flags Worker, ingestion Worker, D1, Durable Objects, R2 and [local Iceberg](docs/iceberg.md#run-iceberg-locally). Alchemy starts and stops the warehouse process. On first use, `uv` can download Python 3.12 and the pinned packages. The pilot needs no cloud account or deployment credentials. Use synthetic data only.
+`pnpm dev` builds the console and starts [one Alchemy stack](apps/flags/alchemy.dev.ts) for the flags Worker, D1, Durable Objects, R2 and [local Iceberg](docs/iceberg.md#run-iceberg-locally). Alchemy starts and stops the warehouse process. On first use, `uv` can download Python 3.12 and the pinned packages. The pilot needs no cloud account or deployment credentials. Use synthetic data only.
 
 For an offline run after installing dependencies and warming the Python cache, use `UV_OFFLINE=1 pnpm dev`. pnpm checks for a matching install before running scripts. The [pinned Alchemy patch](patches/alchemy-primitives.patch) lets local development and the local Alchemy tests disable the CLI’s npm version check. The Workers use loopback services and local storage. To rebuild the console while editing, run `pnpm --filter @waystone/console build --watch` in a second terminal.
 
@@ -93,21 +93,21 @@ Use a fresh event ID for each new action and keep it stable on retries. A view e
 | --- | --- |
 | [Flags](apps/flags/README.md) | Effect Worker and D1. Owns releases, typed decisions, trusted targeting context, enrollments, outcomes, reports and approval evidence. |
 | [Console](apps/console/src/main.ts) | The flags Worker serves the Effect UI application and a [separate viewer](apps/console/src/shared.ts) for shared dashboards. |
-| [Shared protocol](packages/protocol/src/index.ts) | Both Workers validate the same product event shape and apply the same identity and property redaction rules. |
-| [Ingestion](apps/ingest/README.md) | Effect Worker. Sends product events and identity facts straight to Basin and keeps each person's traits in a SQLite Durable Object, with a copy in D1 for flag checks. An hourly fold links identities. A separate authenticated stream takes release and experiment facts. |
+| [Shared protocol](packages/protocol/src/index.ts) | The SDK and Worker validate the same product event shape and apply the same identity and property redaction rules. |
+| [Capture](packages/alchemy-product/README.md) | The flags Worker uses D1 for profile updates, identity claims and durable delivery. Demand-driven alarms publish events and changes to Basin. |
 | [Studio](docs/studio.md) | A Durable Object per environment manages recent SQLite data, versioned models, metric definitions and publication of larger Iceberg datasets. New SQL queries use Basin to read Iceberg. Saved queries serve dashboards and endpoints. |
-| [Warehouse readers](apps/ingest/docs/bridge.md) | Five Iceberg tables on R2. SQL resolves current identities, applies opt-outs and erasures, joins events to exposures, checks for conflicting retries and reads accepted outcomes. |
+| [Warehouse readers](docs/iceberg.md) | Studio reads product.events_v1 and product.changes_v1. Enable product.datasets_v1 for additional datasets. |
 
-Each Alchemy deployment pair represents a tenant. An environment maps to the same stable project ID on ingestion. The Workers scale and deploy separately. The sealed experiment design and the D1 transaction determine official credit. A later identity merge can change an analytical grouping without moving the original experiment unit.
+The flags environment supplies both tenant and project IDs for product capture. The sealed experiment design and the D1 transaction determine official credit. A later identity merge can change an analytical grouping without moving the original experiment unit.
 
-Send ordinary high-volume analytics directly to the [collector](apps/ingest/docs/capture.md). Send events that drive measurement, trusted traits or audiences through `capture` or `identify` on the product SDK. The D1 outbox forwards them automatically. Sending a second copy through a public route creates a different producer record.
+Send events through the product SDK with `capture` or `identify`. The D1 outbox forwards them automatically.
 
 ## Workspace layout
 
 [The pnpm workspace](pnpm-workspace.yaml) groups applications under `apps/` and reusable code under `packages/`. [Turbo](turbo.json) coordinates builds, type checks and tests. Run root commands for the full project or select a package, for example `pnpm --filter @waystone/core test`.
 
-- [Flags](apps/flags) and [ingestion](apps/ingest) are the two Workers. [Console](apps/console) builds the static assets served by flags. [MCP](apps/mcp) runs as a separate local stdio process. [Trial](apps/trial) deploys a disposable copy to Cloudflare and tries to break it.
-- [Core](packages/core/src) shares evaluation, measurement and Studio query logic across applications and SDKs. [Protocol](packages/protocol/src) defines the data exchanged by the Workers and the [ingestion schema](packages/protocol/src/contract.ts). [Infra](packages/infra/src) contains shared Alchemy resources and state configuration.
+- [Flags](apps/flags) serves the API and runs capture. [Console](apps/console) builds the static assets served by flags. [MCP](apps/mcp) runs as a separate local stdio process. [Trial](apps/trial) deploys a disposable copy to Cloudflare and tries to break it.
+- [Core](packages/core/src) shares evaluation, measurement and Studio query logic across applications and SDKs. [Protocol](packages/protocol/src) defines the SDK and Worker data contracts and the [ingestion schema](packages/protocol/src/contract.ts). [Infra](packages/infra/src) contains shared Alchemy resources and state configuration.
 - `pnpm build` writes the [server](packages/server) and [browser](packages/browser) SDKs to each package’s `dist/` directory. Build the [.NET SDK](packages/dotnet) separately with `pnpm --filter @waystone/dotnet pack:nuget`.
 
 ## Guides

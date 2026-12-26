@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect"
 import { dbCall, fault, json, readBody, type Env } from "./common.js"
 import { requireAdmin, type Actor } from "./governance.js"
 
+import { product } from "./product.js"
 import { bridges, Ingestion } from "./ingestion.js"
 import type { Bridge } from "@waystone/protocol/bridges"
 type Lane = "batch" | "facts"
@@ -134,7 +135,10 @@ export const scheduledExports = Effect.fn("Exports.scheduled")(function* (env: E
   )
   const targets = yield* bridges(env)
   yield* expireBuffer(db, targets)
-  for (const [name, target] of targets) yield* drainLanes(db, name, target, 32)
+  for (const [name, target] of targets) {
+    yield* drainLanes(db, name, target, 32)
+    if (env.PRODUCT_DB && new Date().getUTCMinutes() === 0) yield* dbCall(() => product(env, name).repair())
+  }
 })
 
 export const exportsRoute = (request: Request, env: Env, name: string, actor: Actor) =>

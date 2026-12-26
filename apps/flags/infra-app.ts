@@ -14,21 +14,28 @@ export const application = Effect.fn("WaystoneApplication")(function* (settings:
   delivery: Secret
   webhookHosts: string
   datasets?: Cloudflare.Basin.Stream | Cloudflare.WorkerEntrypointBinding
-  tags?: Output.Output<string>[]
   sql?: Cloudflare.Worker
-  // The ingestion Worker in this account, by script name, and its database.
-  ingest?: {
-    worker: Input<string>
-    profiles: Cloudflare.D1.Database
+  product?: {
+    events: Cloudflare.Basin.Stream | Cloudflare.WorkerEntrypointBinding
+    changes: Cloudflare.Basin.Stream | Cloudflare.WorkerEntrypointBinding
+    routes?: Output.Output<string[]>
+    warehouse: Input<string>
+    sqlToken: Secret
   }
   root?: string
 }) {
-  const { ingest, root = "." } = settings
+  const { product, root = "." } = settings
   const db = yield* Cloudflare.D1.Database("WaystoneDB", {
     migrations: `${root}/migrations`,
     // Flag checks read releases, audiences and traits from the nearest replica.
     readReplication: { mode: "auto" },
   })
+  const productDB = product
+    ? yield* Cloudflare.D1.Database("ProductDB", {
+        migrations: new URL("../../packages/alchemy-product/migrations", import.meta.url).pathname,
+        readReplication: { mode: "auto" },
+      })
+    : undefined
   const landing = settings.datasets
     ? yield* Cloudflare.R2.Bucket("WarehouseLanding", { forceDestroy: false })
     : undefined
@@ -40,7 +47,6 @@ export const application = Effect.fn("WaystoneApplication")(function* (settings:
     assets: { directory: `${root}/../console/dist` },
     crons: ["* * * * *"],
     observability: { enabled: logging, logs: { enabled: logging, invocationLogs: false } },
-    tags: settings.tags,
     env: {
       ...(settings.datasets && landing
         ? {
@@ -50,10 +56,15 @@ export const application = Effect.fn("WaystoneApplication")(function* (settings:
         : {}),
       ...(settings.sql ? { BASIN_SQL: settings.sql } : {}),
       DB: db,
-      ...(ingest
+      ...(product && productDB
         ? {
-            INGEST_PROFILES: Cloudflare.DurableObject("Profile", { scriptName: ingest.worker }),
-            INGEST_DB: ingest.profiles,
+            PRODUCT_DB: productDB,
+            PRODUCT_ALARMS: Cloudflare.DurableObject("ProductAlarm", { storage: "sqlite" }),
+            ...(product.routes ? { PRODUCT_ROUTES: product.routes } : {}),
+            events_v1: product.events,
+            changes_v1: product.changes,
+            WAREHOUSE: product.warehouse,
+            SQL_TOKEN: product.sqlToken,
           }
         : {}),
       // Traits of environments without a collector.
@@ -68,9 +79,5 @@ export const application = Effect.fn("WaystoneApplication")(function* (settings:
       UNIT_SECRET: settings.unit,
     },
   })
-  // Cloudflare documents error 1042 for a plain fetch between two Workers on
-  // one zone. A service binding has no such limit.
-  if (ingest)
-    yield* app.bind("INGEST", { bindings: [{ type: "service", name: "INGEST", service: ingest.worker }] })
-  return { worker: app, url: app.url.as<string>(), database: db.databaseName }
+  return { productDB, worker: app, url: app.url.as<string>(), database: db.databaseName }
 })

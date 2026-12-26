@@ -1,9 +1,0 @@
-node_modules/
-.alchemy/
-.wrangler/
-.local/
-dist/
-.env*
-!.env.example
-.dev.vars*
-*.log

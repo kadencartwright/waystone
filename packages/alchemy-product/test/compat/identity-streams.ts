@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import type { Capture, IdentityFact } from "@waystone/protocol/contract";
-import type { FoldedRow, Identities } from "../src/fold.ts";
+import type { FoldedRow, Identities } from "./fold.ts";
 import {
   CapacityError,
   initIdentity,

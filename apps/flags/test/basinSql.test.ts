@@ -129,3 +129,11 @@ it("interrupts a stalled body read and releases the reader", async () => {
   expect(cancel).toHaveBeenCalledTimes(1)
   expect(body.locked).toBe(false)
 })
+
+it("rejects the silent 500-row Basin cap even without a truncation flag", async () => {
+  const fetch = async () => Response.json({ success: true, result: { rows: Array(500).fill({ n: 1 }) } })
+  const error = await Effect.runPromise(
+    query.pipe(Effect.provide(basinLayer({ fetch } as unknown as Fetcher)), Effect.flip),
+  )
+  expect(error.reason).toBe("incomplete")
+})

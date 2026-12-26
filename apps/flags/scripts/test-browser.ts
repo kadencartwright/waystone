@@ -125,7 +125,7 @@ try {
     platform: "browser",
   })
   const script = bundle.outputFiles[0].text
-  const waymark = await readFile("../ingest/public/waymark.js", "utf8")
+  const waymark = await readFile("../../packages/alchemy-product/test/compat/waymark.js", "utf8")
   assertPublic(script)
 
   const page = await browser.newPage()

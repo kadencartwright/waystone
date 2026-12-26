@@ -1,3 +1,5 @@
+import { accept } from "./product.js"
+import { CaptureError } from "@waystone/alchemy-product/Cloudflare/ProfileStore"
 import { cancel } from "./body.js"
 import { localCollector } from "./localTargets.js"
 import * as Context from "effect/Context"
@@ -18,7 +20,7 @@ export const bridges = (env: Env) =>
 export const exportBuffer = (env: Env, name: string) =>
   bridges(env).pipe(Effect.map((targets) => (targets.has(name) ? null : 0)))
 
-type Message =
+export type Message =
   | { batch: unknown[] }
   | { facts: unknown[] }
   | { id: string; allowEvents: boolean; revision: number }
@@ -43,10 +45,18 @@ export class Ingestion extends Context.Service<
 
 // The local Worker binding and HTTPS transport receive identical requests,
 // including the independently scoped consent and erasure credential.
-export const ingestionLayer = (binding?: Pick<Fetcher, "fetch">) =>
+export const ingestionLayer = (binding?: Pick<Fetcher, "fetch">, env?: Env) =>
   Layer.succeed(Ingestion, {
     post: Effect.fn("Ingestion.post")(
       function* (bridge, name, message) {
+        if (env?.PRODUCT_DB) {
+          const body = yield* Effect.tryPromise({
+            try: () => accept(env, name, message),
+            catch: (error) =>
+              new IngestionFailure({ status: error instanceof CaptureError ? error.status : 503 }),
+          })
+          return { status: 200, body }
+        }
         const operation =
           "batch" in message
             ? "batch"
@@ -84,7 +94,7 @@ export const ingestionLayer = (binding?: Pick<Fetcher, "fetch">) =>
         return { status: response.status, body }
       },
       Effect.timeoutOrElse({
-        duration: "10 seconds",
+        duration: env?.PRODUCT_DB ? "50 seconds" : "10 seconds",
         orElse: () => Effect.fail(new IngestionFailure({ status: 0 })),
       }),
     ),

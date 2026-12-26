@@ -103,7 +103,7 @@ async function run() {
   if (!existsSync(targetFile))
     throw new Error(mode === "live" ? "Deploy with `pnpm trial up --live` first" : "Start `pnpm local` first")
   const target = JSON.parse(readFileSync(targetFile, "utf8")) as Target
-  const local = [target.ingest, target.flags, target.probe].every((url) =>
+  const local = [target.flags, target.probe].every((url) =>
     ["127.0.0.1", "localhost"].includes(new URL(url).hostname),
   )
   if (local !== (mode === "local")) throw new Error(targetFile + " does not match the requested mode")
@@ -152,7 +152,7 @@ async function down() {
   if (code !== 0)
     throw new Error("Alchemy could not destroy everything. Nothing was forgotten: run this again")
   const left: string[] = []
-  for (const url of target ? [target.ingest + "/health", target.flags, target.probe] : []) {
+  for (const url of target ? [target.flags + "/health", target.probe] : []) {
     const response = await fetch(url, { signal: AbortSignal.timeout(15_000) }).catch(() => undefined)
     if (response?.ok) left.push(url)
   }

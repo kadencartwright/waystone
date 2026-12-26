@@ -115,13 +115,13 @@ it("queries the full configured project through Basin without a dataset, report 
   expect(sql).not.toContain("waymark.identities")
   expect(sql).not.toContain("waymark.denials")
   expect(marks).toEqual([
-    "SELECT MAX(through_ms) AS through FROM waymark.repeats WHERE project_id='live' AND kind='mark'",
+    "SELECT * FROM (\nSELECT MAX(through_ms) AS through FROM waymark.repeats WHERE project_id='live' AND kind='mark'\n) AS bounded_query LIMIT 10001",
   ])
   expect(denialProbes).toHaveLength(1)
   expect(sql).toContain(`__ingest_ts <= to_timestamp_millis(${mark})`)
   expect(sql).not.toContain("person_properties_json")
   expect(sql).not.toMatch(/waymark\.(?:facts|datasets)|occurred_at_ms\s*(?:<|>)/)
-  expect(sql.match(/\bLIMIT\s+\d+/gi)).toEqual(["LIMIT 1001"])
+  expect(sql.match(/\bLIMIT\s+\d+/gi)).toEqual(["LIMIT 1001", "LIMIT 10001"])
   expect(sql).toMatch(/GROUP BY "event" ORDER BY "value" DESC/)
 })
 
@@ -283,15 +283,8 @@ it("inlines small denial snapshots, clears cache on opt-out, and pre-warms pinne
     },
   })
   // Scheduled warm fills the persistent SQLite cache before any viewer opens the board.
-  const stub = await runtime.getDurableObjectNamespace("STUDIO")
-  const response = await stub
-    .get(stub.idFromName("warm"))
-    .fetch("https://studio.invalid/", {
-      method: "POST",
-      headers: { "x-waystone-project": "warm", "Content-Type": "application/json" },
-      body: JSON.stringify({ op: "warmLake" }),
-    })
-  expect(await response.json()).toEqual({ warmed: 1 })
+  const worker = await runtime.getWorker()
+  expect((await worker.scheduled({ cron: "* * * * *" })).outcome).toBe("ok")
   expect(sent).toHaveLength(1)
   expect(sent[0].query).toContain("'erased-1'")
   expect(sent[0].query).not.toContain("waymark.denials")

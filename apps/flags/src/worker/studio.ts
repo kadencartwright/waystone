@@ -67,20 +67,25 @@ const projection = Effect.fn("Studio.projection")(function* (env: Env, name: str
 
 // Re-delivery after a lost response is safe. The per-environment warehouse
 // deduplicates by source + UUID. Delete only the exact rows acknowledged.
-const project = Effect.fn("Studio.project")(function* (env: Env, name: string, boundary: number) {
+const project = Effect.fn("Studio.project")(function* (
+  env: Env,
+  name: string,
+  boundary: number,
+  manual = false,
+) {
   for (let page = 0; page < 12; page++) {
     const { results } = yield* dbCall(() =>
       env.DB.prepare(
         `SELECT id,payload FROM (
       SELECT id,payload,sum(length(CAST(payload AS BLOB))) OVER (ORDER BY id) AS bytes
-      FROM (SELECT id,payload FROM studio_queue WHERE env=? AND id<=? ORDER BY id LIMIT 200)
+      FROM (SELECT id,payload FROM studio_pending_rows WHERE env=? AND id<=? ORDER BY id LIMIT 200)
     ) WHERE bytes<=1048576 ORDER BY id`,
       )
         .bind(name, boundary)
         .all<{ id: number; payload: string }>(),
     )
     if (!results.length) {
-      if (page === 0) yield* send(env, name, { op: "project", entries: [] })
+      if (manual && page === 0) yield* send(env, name, { op: "project", entries: [] })
       return !(yield* projection(env, name, boundary)).pending
     }
     const through = results[results.length - 1].id
@@ -119,7 +124,7 @@ const sync = Effect.fn("Studio.sync")(function* (
     return
   }
   yield* pullSourceEffect(env.WAYSTONE_SOURCES, name, source.name).pipe(
-    Effect.provide(basinLayer(env.BASIN_SQL)),
+    Effect.provide(basinLayer(env.BASIN_SQL, env.WAREHOUSE)),
     Effect.mapError((error) => fault(502, error.message)),
     Effect.flatMap((data) =>
       send(env, name, { op: "replace", source, token, ...data }).pipe(
@@ -151,9 +156,15 @@ const refresh = Effect.fn("Studio.refresh")(function* (
 export const scheduledStudio = Effect.fn("Studio.scheduled")(function* (env: Env, boundary: number) {
   if (!env.STUDIO) return
   const registered = yield* dbCall(() =>
-    env.DB.prepare("SELECT env FROM studio_environments").all<{ env: string }>(),
+    env.DB.prepare("SELECT DISTINCT env FROM studio_queue WHERE id<=?").bind(boundary).all<{ env: string }>(),
+  )
+  const demand = yield* dbCall(() =>
+    env.DB.prepare("SELECT env,pinned,next_model<=? AS due FROM studio_demand WHERE pinned OR next_model<=?")
+      .bind(Date.now(), Date.now())
+      .all<{ env: string; pinned: number; due: number }>(),
   )
   const environments = new Set(registered.results.map((r) => r.env))
+  for (const row of demand.results) if (row.due) environments.add(row.env)
   const configured = yield* Effect.result(Effect.try(() => configuredEnvironments(env.WAYSTONE_SOURCES)))
   if (Outcome.isSuccess(configured)) for (const name of configured.success) environments.add(name)
   let failed = Outcome.isFailure(configured)
@@ -169,7 +180,8 @@ export const scheduledStudio = Effect.fn("Studio.scheduled")(function* (env: Env
       const result = yield* Effect.result(send(env, name, { op: "lakeTick", name: dataset }))
       if (Outcome.isFailure(result) && result.failure.status !== 409) failed = true
     }
-    yield* send(env, name, { op: "warmLake" }).pipe(Effect.ignore)
+    if (demand.results.some((r) => r.env === name && r.pinned))
+      yield* send(env, name, { op: "warmLake" }).pipe(Effect.ignore)
   }
   if (failed) return yield* fault(503, "One or more Studio refreshes failed")
 })
@@ -297,16 +309,12 @@ export const studio = (request: Request, env: Env, name: string, actor: Actor) =
       if (sources.some((s) => s.name === task.name))
         return yield* fault(409, "This name belongs to a configured source")
     }
-    if (task.op === "model")
-      yield* dbCall(() =>
-        env.DB.prepare("INSERT OR IGNORE INTO studio_environments(env) VALUES(?)").bind(name).run(),
-      )
     if (task.op === "refresh") {
       const source = sources.find((s) => s.name === task.name)
       if (source || task.name === "events" || task.name === "experiment_facts") {
         if (
           (task.name === "events" || task.name === "experiment_facts") &&
-          !(yield* project(env, name, yield* projectionBoundary(env)))
+          !(yield* project(env, name, yield* projectionBoundary(env), true))
         )
           return yield* fault(409, "Projection is still catching up. Retry refresh before publishing.")
         if (source) yield* sync(env, name, source, true)

@@ -23,6 +23,7 @@ const exports = Object.fromEntries(
   }),
 )
 const peers = Object.keys(peerDependencies)
+const product = resolve("../alchemy-product/src")
 const core = resolve("../core/src")
 const src = resolve("src")
 
@@ -32,7 +33,10 @@ function declarations() {
   const config = ts.getParsedCommandLineOfConfigFile(
     resolve("tsconfig.json"),
     {
-      paths: { "@waystone/core/*": [join(core, "*")] },
+      paths: {
+        "@waystone/core/*": [join(core, "*")],
+        "@waystone/alchemy-product/Browser": [join(product, "Browser.ts")],
+      },
       rootDir: resolve(".."),
       outDir: resolve("dist"),
       noEmit: false,
@@ -59,9 +63,12 @@ function declarations() {
     result.set(file, text)
     for (const { fileName, pos, end } of ts.preProcessFile(text).importedFiles.reverse()) {
       if (peers.some((peer) => fileName === peer || fileName.startsWith(peer + "/"))) continue
-      const target = fileName.startsWith("@waystone/core/")
-        ? join(core, fileName.slice("@waystone/core/".length))
-        : resolve(dirname(source), fileName)
+      const target =
+        fileName === "@waystone/alchemy-product/Browser"
+          ? join(product, "Browser")
+          : fileName.startsWith("@waystone/core/")
+            ? join(core, fileName.slice("@waystone/core/".length))
+            : resolve(dirname(source), fileName)
       const dep = declarationPath(target)
       include(dep)
       const path = relative(dirname(file), dep)
@@ -78,6 +85,7 @@ function declarations() {
 }
 
 function declarationPath(file) {
+  if (file === join(product, "Browser.ts") || file === join(product, "Browser")) return "product/Browser.d.ts"
   if (file.startsWith(core + sep)) return join("core", relative(core, file)).replace(/\.[jt]s$/, "") + ".d.ts"
   if (file.startsWith(src + sep)) return relative(src, file).replace(/\.[jt]s$/, "") + ".d.ts"
   throw new Error("Unexpected SDK declaration source " + file)

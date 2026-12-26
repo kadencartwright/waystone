@@ -15,7 +15,7 @@ export async function privacy(t: Trial) {
     t.event("$identify", leaver, { $anon_distinct_id: device, $set: { plan: "pro" } }),
     t.event("before", stayer, { $set: { plan: "pro" } }),
   ])
-  await t.arrived("identity_facts", phase, 3, `distinct_id LIKE '${t.run}-%'`, "fact_id")
+  await t.arrived("identities", phase, 3, `distinct_id LIKE '${t.run}-%'`, "fact_id")
   await t.arrived("events", phase, 4, `distinct_id LIKE '${t.run}-%'`)
   const { finished, states } = await t.fold(phase)
   report.check(phase, "the fold links the device first", finished, "reaches idle", states)
@@ -29,12 +29,12 @@ export async function privacy(t: Trial) {
     let other = 0
     while (Date.now() - start < (t.sizes.consentSeconds + 25) * 1_000) {
       const event = t.event(name, id)
-      const { status } = await t.send(phase, [event], { signed: false })
+      const { status } = await t.send(phase, [event])
       const elapsed = Date.now() - start
       if (status !== wanted) {
         last = elapsed
         if (status === 200) slipped.push(event.uuid)
-        else if (status !== 422) other++
+        else if (status !== 403) other++
       } else if (!t.live && elapsed > 5_000) break
       await sleep(500)
     }
@@ -46,7 +46,7 @@ export async function privacy(t: Trial) {
   await t.accepted(phase, [t.event("warm", stayer)])
   const opted = await t.flags(phase, "consent", { id: quitter, allowEvents: false }, { key })
   report.check(phase, "the opt-out is accepted", opted.status === 200, "200", opted.status)
-  const after = await keepSending("after opt-out", quitter, 422)
+  const after = await keepSending("after opt-out", quitter, 403)
   report.check(
     phase,
     "capture refuses them within a minute",
@@ -93,7 +93,7 @@ export async function privacy(t: Trial) {
       after: now.variants,
     },
   )
-  const gone = await keepSending("after erasure", device, 422)
+  const gone = await keepSending("after erasure", device, 403)
   report.check(
     phase,
     "capture refuses their device within a minute",
@@ -133,7 +133,7 @@ export async function privacy(t: Trial) {
     "denials",
     phase,
     4,
-    `distinct_id LIKE '${t.run}-%'`,
+    `distinct_id LIKE '${t.run}-%' AND revision > 1`,
     "distinct_id, revision",
   )
   report.check(phase, "every decision reaches Iceberg", decisions === 4, "4", decisions)

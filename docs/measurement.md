@@ -57,6 +57,6 @@ The Worker reserves properties beginning with `$waystone_`. Accepted integrated 
 
 ## Delivery boundaries
 
-D1 commits the receipt, enrollment or outcome, audience projection and export records together. Publishing a release writes its version marker in the same transaction. Product rows and facts have separate delivery queues. A received event can be visible in D1 before either lake table. A stream acknowledgement precedes the Iceberg commit. Use the [bridge SQL](../apps/ingest/docs/bridge.md) to reconcile after table commits. Use the D1 report for the official decision.
+D1 commits the receipt, enrollment or outcome, audience projection and export records together. Publishing a release writes its version marker in the same transaction. Product rows and facts have separate delivery queues. A received event can be visible in D1 before either lake table. A stream acknowledgement precedes the Iceberg commit. Use the [bridge SQL](../apps/flags/src/worker/productSql.ts) to reconcile after table commits. Use the D1 report for the official decision.
 
 The [shadow reader](shadow.md) reconstructs historical counts without running a second assignment engine. Use original provider decisions for ongoing legacy experiments. A fresh allocation hash can change the variant for a particular person. Compare exclusions, exposure timing, event sources, late arrivals and per-arm counts before comparing statistical methods.

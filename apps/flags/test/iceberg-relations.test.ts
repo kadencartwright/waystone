@@ -11,7 +11,7 @@ const prefix = (...names: string[]) =>
 // Use the real sink contracts and compare against the independent ingestion
 // readers. The standalone SQL examples cover all projects.
 function expected(db: DatabaseSync, relation: "events" | "facts") {
-  const sql = readFileSync(new URL(`../../ingest/sql/resolved_${relation}.sql`, import.meta.url), "utf8")
+  const sql = readFileSync(new URL(`../../../packages/alchemy-product/test/compat/sql/resolved_${relation}.sql`, import.meta.url), "utf8")
   return db
     .prepare(sql)
     .all()

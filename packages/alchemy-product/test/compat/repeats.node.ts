@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { repeatFields } from "@waystone/protocol/contract";
-import { MAX_ROWS } from "../src/basin.ts";
-import { findRepeats, listed } from "../src/repeats.ts";
+import { MAX_ROWS } from "./basin.ts";
+import { findRepeats, listed } from "./repeats.ts";
 import { lake } from "./lake.ts";
-import { demo, local, signed } from "./local.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -151,92 +150,4 @@ test("a project without events has nothing to vouch for, and a long pause is cau
   // The copies fell into different steps. Looking twice does no harm.
   assert.deepEqual([...new Set(seen)], ["server:a"]);
   await assert.rejects(findRepeats(db.query, { project: "x' OR 1=1 --", now }));
-});
-
-// Marks in the order they were sent.
-const marks = (sink: Awaited<ReturnType<typeof local>>["sink"]) =>
-  sink.repeats.filter((r) => r.kind === "mark").map((r) => r.through_ms);
-
-test("a mark is sent only after the rows it vouches for can be read", async (t) => {
-  const { admin, sink, lake, dispose } = await local();
-  t.after(dispose);
-  const now = Date.now();
-  deliver(lake, "a", now - 3 * HOUR);
-  deliver(lake, "a", now - 2 * HOUR);
-  assert.equal((await admin("repeats")).state, "started");
-  assert.deepEqual(marks(sink), [0]);
-  sink.held.add("repeats");
-  const found = await admin("repeats");
-  assert.equal(found.state, "listed");
-  assert.equal(found.repeats, 1);
-  assert.deepEqual(await admin("repeats"), {
-    state: "waiting",
-    seen: 0,
-    expected: 1,
-  });
-  // Waiting sends nothing again and vouches for nothing.
-  assert.equal(sink.repeats.length, 2);
-  assert.equal((await admin("status")).settled, null);
-  sink.release();
-  // The rows are visible, so this marks them and looks for more.
-  const next = await admin("repeats");
-  assert.equal(next.state, "listed");
-  assert.equal(next.repeats, 0);
-  assert.deepEqual(marks(sink), [0, found.through, next.through]);
-  assert.ok((next.through as number) >= (found.through as number));
-  const status = await admin("status");
-  assert.equal(status.settled, next.through);
-  assert.equal(status.listing, null);
-  for (const row of sink.repeats)
-    assert.deepEqual(Object.keys(row).sort(), Object.keys(repeatFields).sort());
-  // The fold has its own progress.
-  assert.equal(status.run, null);
-  assert.equal(sink.identities.length, 0);
-});
-
-test("nothing is marked while there are more repeats than one page holds", async (t) => {
-  const { admin, sink, lake, dispose } = await local();
-  t.after(dispose);
-  const at = Date.now() - 3 * HOUR;
-  lake.db.exec("BEGIN");
-  for (let i = 0; i < MAX_ROWS + 5; i++)
-    for (let copy = 0; copy < 2; copy++) deliver(lake, "e" + i, at + copy);
-  lake.db.exec("COMMIT");
-  await admin("repeats");
-  assert.equal((await admin("repeats")).repeats, MAX_ROWS);
-  const rest = await admin("repeats");
-  assert.equal(rest.repeats, 5);
-  assert.deepEqual(marks(sink), [0]);
-  const last = await admin("repeats");
-  assert.deepEqual(marks(sink), [0, rest.through, last.through]);
-});
-
-test("rows that could not be sent are sent next time, before any mark", async (t) => {
-  const { admin, sink, lake, dispose } = await local();
-  t.after(dispose);
-  const now = Date.now();
-  deliver(lake, "a", now - 3 * HOUR);
-  deliver(lake, "a", now - 2 * HOUR);
-  await admin("repeats");
-  sink.offline = true;
-  await assert.rejects(admin("repeats"));
-  sink.offline = false;
-  assert.equal(sink.repeats.length, 1);
-  await admin("repeats");
-  assert.deepEqual(
-    sink.repeats.map((r) => r.kind),
-    ["mark", "event", "mark", "mark"],
-  );
-  assert.equal((await admin("status")).unsent, 0);
-});
-
-test("the hourly schedule lists repeats for every project, whatever the fold does", async (t) => {
-  const { mf, sink, dispose } = await local();
-  t.after(dispose);
-  const worker = await mf.getWorker();
-  await worker.scheduled({ cron: "0 * * * *" });
-  assert.deepEqual(sink.repeats.map((r) => r.project_id).sort(), [
-    demo.id,
-    signed.id,
-  ]);
 });

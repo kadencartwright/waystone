@@ -2,7 +2,7 @@
 
 Cost and latency figures in this repository are modeled unless they cite a trial run. This app deploys a disposable copy of the product, tries to break it, writes down what happened and deletes it again.
 
-The stack in `alchemy.run.ts` uses the production declarations for the lake and both Workers. It adds a probe Worker, which measures from inside Cloudflare. Nothing is protected, and the bucket deletes its contents on destroy. Alchemy's state stays in this directory, so the trial adds no state Worker and touches no shared state store.
+The stack in `alchemy.run.ts` uses the production declarations for the lake and flags Worker. It adds a probe Worker, which measures from inside Cloudflare. Nothing is protected, and the bucket deletes its contents on destroy. Alchemy's state stays in this directory, so the trial adds no state Worker and touches no shared state store.
 
 ## Run it
 
@@ -24,7 +24,7 @@ pnpm --filter @waystone/trial trial run later --live --run <id>   # After an hou
 pnpm --filter @waystone/trial trial down --live
 ```
 
-`ALCHEMY_PROFILE` chooses the account. It needs the Workers Paid plan and room for six more streams, sinks and pipelines. Cloudflare allows 20 of each per account. The login also needs permission to create account API tokens, because the stack makes two: one that writes the catalog and R2 storage, and one that reads SQL, catalog and storage. They go when the stack is destroyed, and expire four days after the last `up` if it never is. If your login cannot create tokens, put your own in `.local/trial.env` as `BASIN_CATALOG_TOKEN` and `BASIN_SQL_TOKEN`, and revoke them afterwards.
+`ALCHEMY_PROFILE` chooses the account. It needs the Workers Paid plan and room for two more streams, sinks and pipelines. Cloudflare allows 20 of each per account. The login also needs permission to create account API tokens, because the stack makes two: one that writes the catalog and R2 storage, and one that reads SQL, catalog and storage. They go when the stack is destroyed, and expire four days after the last `up` if it never is. If your login cannot create tokens, put your own in `.local/trial.env` as `BASIN_CATALOG_TOKEN` and `BASIN_SQL_TOKEN`, and revoke them afterwards.
 
 If a destroy leaves the bucket behind, use another stage for the next deployment, such as `TRIAL_STAGE=trial2`. The old bucket keeps its table definitions, and new sinks refuse to write to them.
 
@@ -36,11 +36,11 @@ Each phase answers a question that a local test cannot. They run in this order. 
 
 | Phase      | Question                                                                                                | Fails when                                                                                                                                  |
 | ---------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `smoke`    | Can flags reach ingestion? Do the tables exist before their first row?                                  | Any step of sign-in, targeting, bridging or the first commit does not work                                                                  |
+| `smoke`    | Can flags publish captures? Do the tables exist before their first row?                                  | Any step of sign-in, targeting, bridging or the first commit does not work                                                                  |
 | `commit`   | How soon can a report see an event?                                                                     | p95 is over 7 minutes, or a row is lost or doubled. Cloudflare promises exactly-once delivery                                               |
 | `latency`  | What does an object cost a flag when it is awake, asleep for up to a day, new, or on another continent? | p95 is over 20 ms awake, 100 ms after up to 15 minutes, 150 ms after an hour or a day. A stored trait adds more than 30 ms to an evaluation |
 | `queries`  | Does Basin SQL accept every statement?                                                                  | One is refused, or differs from SQLite on the same rows                                                                                     |
-| `fold`     | Do many small runs, each waiting for the last, give the same people as one pass?                        | A fact is missed or decided twice, a device changes owner, or flags and reports disagree about a trait                                      |
+| `fold`     | Do successive captures resolve to the same owners as a single fold?                        | A fact is missed or decided twice, a device changes owner, or flags and reports disagree about a trait                                      |
 | `faults`   | Do races, retries and cut connections lose or double anything?                                          | Reports count an event other than once                                                                                                      |
 | `privacy`  | How long does an opt-out take?                                                                          | Capture accepts the person after 65 s, or a report ever shows what slipped through                                                          |
 | `replicas` | How fast is a flag check on each continent, and how far behind is it? What if D1 is overloaded?         | p95 is over 100 ms in any region, a change or erasure takes over 1 s to show everywhere, or a burst loses someone's traits                  |
@@ -66,7 +66,7 @@ Each phase answers a question that a local test cannot. They run in this order. 
 
 - A Cloudflare outage, or the bridge being down for hours. The local suites cover queueing and retries.
 - A full month of data. `scale` stops at about a fifth of a month of events. A refusal beyond that is possible.
-- Warehouse datasets. They use the same kind of stream as the six tables here.
+- Warehouse datasets. They use the same kind of stream as the two core channels here.
 - The invoice. Compare the account's billing page with the report after a day.
 
 ## Results

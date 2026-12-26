@@ -4,11 +4,10 @@ import { AlchemyContext } from "alchemy/AlchemyContext";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { rollingSeconds, schemas } from "../Contracts.ts";
+import { channels } from "./Channels.ts";
 
 type ProviderLayers =
-  | ReturnType<typeof CF.providers>
-  | ReturnType<typeof DomainCloudflare.providers>;
+  ReturnType<typeof CF.providers> | ReturnType<typeof DomainCloudflare.providers>;
 export const providers = (): Layer.Layer<
   Layer.Success<ProviderLayers>,
   Layer.Error<ProviderLayers>,
@@ -84,20 +83,7 @@ export const stackProps = (
       compaction: { state: "enabled" },
       snapshotExpiration: { state: "enabled" },
     });
-    const events = yield* CF.Basin.Channel("Events", schemas.events_v1, {
-      name: "events_v1",
-      namespace: "product",
-      intervalSeconds: rollingSeconds,
-      token,
-      catalog,
-    });
-    const changes = yield* CF.Basin.Channel("Changes", schemas.changes_v1, {
-      name: "changes_v1",
-      namespace: "product",
-      intervalSeconds: rollingSeconds,
-      token,
-      catalog,
-    });
+    const { events, changes } = yield* channels(catalog, token);
     return {
       ...base,
       env: {

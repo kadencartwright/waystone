@@ -3,21 +3,19 @@ import { Console, Effect, FileSystem, Option, Schedule, Stream } from "effect"
 import * as ChildProcess from "effect/process/ChildProcess"
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
-import { fileURLToPath } from "node:url"
+import { describe } from "@alchemy.run/cloudflare/Basin/Local"
+import { schemas as product } from "@waystone/alchemy-product/Contracts"
+import { productSql } from "../src/worker/productSql.ts"
+import { lakeQueries } from "./lake-queries.ts"
 import { compileIceberg, icebergFunctions } from "../src/worker/icebergSql.ts"
 import { sqlPlan } from "@waystone/core/studioSql"
 
-const script = fileURLToPath(new URL("../../../scripts/local-basin.py", import.meta.url))
+import { icebergScript as script } from "@alchemy.run/cloudflare/Basin/Local"
 const token = randomUUID()
-const schemas = Object.fromEntries(
-  ["events", "facts", "identity_facts", "identities", "links", "denials", "repeats", "datasets"].map((table) => [
-    table,
-    { project_id: "string", n: "int64", doc: "string" },
-  ]),
-)
+const schemas = { ...describe(product), events: { project_id: "string", n: "int64", doc: "string" } }
 
 const start = Effect.fn("LocalBasin.test")(function* (cwd: string) {
-  const process = yield* ChildProcess.make("uv", ["run", "--no-project", script], {
+  const process = yield* ChildProcess.make("uv", ["run", "--offline", "--script", script], {
     cwd,
     env: { TOKEN: token, WAREHOUSE: "test", SCHEMAS: JSON.stringify(schemas), COMMIT_DELAY_MS: "3000" },
     extendEnv: true,
@@ -48,13 +46,13 @@ const start = Effect.fn("LocalBasin.test")(function* (cwd: string) {
       assert(typeof arg !== "string")
       return "'" + arg.literal.replaceAll("'", "''") + "'"
     })
-    const query = "WITH events AS (SELECT * FROM waymark.events) SELECT * FROM (" + body + ") AS report"
+    const query = "WITH events AS (SELECT * FROM product.events) SELECT * FROM (" + body + ") AS report"
     const response = yield* post("/query", JSON.stringify({ warehouse: "test", query }))
     assert.equal(response.status, 200, sql)
     const payload = yield* Effect.tryPromise(() => response.json())
     return (payload as { result: { rows: Record<string, unknown>[] } }).result.rows
   })
-  return { query, append: (body: string) => post("/append/events", body) }
+  return { post, query, append: (body: string) => post("/append/events", body) }
 })
 
 // Keep an executable example of every function the Worker accepts. DataFusion
@@ -127,7 +125,7 @@ const test = Effect.gen(function* () {
       assert.deepEqual(yield* query("SELECT n FROM events"), [])
     }),
   )
-  const { append, query } = yield* start(cwd)
+  const { append, query, post } = yield* start(cwd)
   const ready = query("SELECT count(*) AS n FROM events").pipe(
     Effect.repeat({ while: ([row]) => row.n === 0, schedule: Schedule.spaced("100 millis"), times: 100 }),
   )
@@ -175,6 +173,11 @@ const test = Effect.gen(function* () {
   assert.match(String(clock.t), /T\d\d:\d\d:\d\d\.\d\d0000000$/)
   assert.deepEqual(new Set(samples.map((s) => s.split("(")[0])), icebergFunctions)
   for (const sample of samples) yield* query("SELECT " + sample + " AS answer FROM events")
+  const statements = yield* Effect.promise(() => lakeQueries("test", Date.now()))
+  for (const [name, sql] of statements) {
+    const result = yield* post("/query", JSON.stringify({ warehouse: "test", query: productSql(sql) }))
+    assert.equal(result.status, 200, name)
+  }
   const empty = JSON.stringify([{ ...batch[0], doc: "" }])
   const full = JSON.stringify([{ ...batch[0], doc: "x".repeat(5_000_000 - Buffer.byteLength(empty)) }])
   assert.equal((yield* append(full)).status, 204)

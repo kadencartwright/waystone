@@ -1,5 +1,5 @@
-// A disposable copy of the paired deployment: the production declarations for
-// the lake and both Workers, plus a probe Worker that measures from inside
+// A disposable copy of the application deployment: the production declarations for
+// the lake and application, plus a probe Worker that measures from inside
 // Cloudflare. `alchemy dev` builds the same thing on this machine.
 //
 // Nothing here is protected and the bucket deletes its contents, so one
@@ -8,7 +8,7 @@ import * as Cloudflare from "@alchemy.run/cloudflare"
 import * as Alchemy from "alchemy"
 import * as Command from "alchemy/Command"
 import * as Output from "alchemy/Output"
-import { ingestion, ingestionWorker } from "@waystone/infra/ingestion"
+import { ingestion, preflight } from "@waystone/infra/ingestion"
 import { Config, Effect, Layer, Redacted } from "effect"
 import { application } from "../flags/infra-app.ts"
 import localProvider, { localLake } from "../flags/infra-local-basin.ts"
@@ -16,7 +16,6 @@ import { localCollector, localWarehouse } from "../flags/src/worker/localTargets
 import { projects, trialKeys } from "./src/keys.ts"
 
 const flags = "../flags"
-const ingest = "../ingest"
 
 // A token from .local/trial.env, or one this stack makes and destroys. The
 // expiry is for the case where a destroy never happens.
@@ -46,45 +45,12 @@ const token = Effect.fn("Token")(function* (
 export const trialResources = Effect.gen(function* () {
   const { dev } = yield* Alchemy.AlchemyContext
   const keys = trialKeys(Redacted.value(yield* Config.Redacted("TRIAL_SECRET")))
-  // A new value gives ingestion a new version. The load phase uses that to
-  // deploy while traffic is running.
-  const revision = yield* Config.String("TRIAL_REVISION").pipe(Config.withDefault(""))
-  const registry = Redacted.make(
-    JSON.stringify([...projects, ...(revision ? ["revision-" + revision] : [])].map(keys.project)),
-  )
-
   const lake = dev
     ? yield* Effect.gen(function* () {
         const sqlToken = Redacted.make(keys.localSql)
-        const { sql, stream } = yield* localLake({ warehouse: localWarehouse, token: sqlToken, root: flags })
-        const events = stream("events")
-        const identities = stream("identities")
-        const identityFacts = stream("identity_facts")
-        const repeats = stream("repeats")
-        const { worker, profiles } = yield* ingestionWorker({
-          root: ingest,
-          projects: registry,
-          events,
-          identityFacts,
-          identities,
-          links: stream("links"),
-          denials: stream("denials"),
-          repeats,
-          facts: stream("facts"),
-          warehouse: localWarehouse,
-          sqlToken,
-          sql,
-        })
         return {
-          worker,
-          profiles,
-          sql,
-          sqlToken,
-          warehouse: localWarehouse,
-          events,
-          identities,
-          identityFacts,
-          repeats,
+          ...(yield* localLake({ warehouse: localWarehouse, token: sqlToken, root: flags })),
+          routes: undefined,
         }
       })
     : yield* Effect.gen(function* () {
@@ -93,27 +59,14 @@ export const trialResources = Effect.gen(function* () {
           "Workers R2 Data Catalog Read",
           "Workers R2 Storage Read",
         ])
-        const { worker, profiles, catalog, tables } = yield* ingestion({
-          root: ingest,
-          projects: registry,
+        const lake = yield* ingestion({
           catalogToken: yield* token("BASIN_CATALOG_TOKEN", [
             "Workers R2 Data Catalog Write",
             "Workers R2 Storage Write",
           ]),
-          sqlToken,
           forceDestroy: true,
         })
-        return {
-          worker,
-          profiles,
-          sql: undefined,
-          sqlToken,
-          warehouse: catalog.name,
-          events: tables.events.stream,
-          identities: tables.identities.stream,
-          identityFacts: tables.identityFacts.stream,
-          repeats: tables.repeats.stream,
-        }
+        return { ...lake, sql: undefined, sqlToken }
       })
 
   const bridges = Object.fromEntries(
@@ -127,7 +80,7 @@ export const trialResources = Effect.gen(function* () {
     root: flags,
     admin: Redacted.make(keys.admin),
     unit: Redacted.make(keys.unit),
-    ingest: { worker: lake.worker.workerName, profiles: lake.profiles },
+    product: lake,
     sql: lake.sql,
     bridges: Redacted.make(JSON.stringify(bridges)),
     lake: Output.map(
@@ -156,12 +109,11 @@ export const trialResources = Effect.gen(function* () {
     env: {
       TOKEN: Redacted.make(keys.probe),
       FLAGS: app.worker,
-      PROFILES: Cloudflare.DurableObject("Profile", { scriptName: lake.worker.workerName }),
+      PRODUCT_DB: app.productDB!,
+      ADMIN: Redacted.make(keys.admin),
       RUNNER: Cloudflare.DurableObject("Runner", { storage: "sqlite" }),
       EVENTS: lake.events,
-      IDENTITIES: lake.identities,
-      IDENTITY_FACTS: lake.identityFacts,
-      REPEATS: lake.repeats,
+      CHANGES: lake.changes,
     },
   })
 
@@ -171,7 +123,6 @@ export const trialResources = Effect.gen(function* () {
     memo: false,
     env: {
       TRIAL_MODE: dev ? "local" : "live",
-      TRIAL_INGEST: lake.worker.url.as<string>(),
       TRIAL_FLAGS: app.url,
       TRIAL_PROBE: probe.url.as<string>(),
       TRIAL_WAREHOUSE: lake.warehouse,
@@ -179,7 +130,7 @@ export const trialResources = Effect.gen(function* () {
       TRIAL_SQL_TOKEN: lake.sqlToken,
     },
   })
-  return { ingest: lake.worker.url, flags: app.url, probe: probe.url }
+  return { flags: app.url, probe: probe.url }
 })
 
 export default Alchemy.Stack(
@@ -190,5 +141,8 @@ export default Alchemy.Stack(
     // be one more Worker to clean up.
     state: Alchemy.localState(),
   },
-  trialResources,
+  Effect.gen(function* () {
+    if (!(yield* Alchemy.AlchemyContext).dev) yield* preflight(false)
+    return yield* trialResources
+  }),
 )

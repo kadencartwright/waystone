@@ -6,7 +6,9 @@ import { ingestionRelations } from "../src/worker/icebergRelations.ts"
 import { pullSourceEffect } from "../src/worker/sources.ts"
 
 const tables = ["events", "identities", "facts"]
-const directory = fileURLToPath(new URL("../../ingest/sql/", import.meta.url))
+const directory = fileURLToPath(
+  new URL("../../../packages/alchemy-product/test/compat/sql/", import.meta.url),
+)
 
 // Every statement reports send to Iceberg for one project, by name. The fold's
 // own queries depend on its progress, so callers record those as it runs. The

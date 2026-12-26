@@ -8,7 +8,7 @@ import {
   MAX_LINKS,
   ordered,
   type FoldedRow,
-} from "../src/fold.ts";
+} from "./fold.ts";
 import {
   capture,
   compare,

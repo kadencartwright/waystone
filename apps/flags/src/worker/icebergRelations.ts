@@ -54,7 +54,7 @@ export function icebergTables(datasets: Record<string, { columns: Columns }>): T
   return tables
 }
 
-// These implement the ingestion readers in apps/ingest/sql. Scope every
+// These implement the ingestion readers in the compatibility SQL fixtures. Scope every
 // physical read before ranking. Report filters apply only to resolved rows.
 export interface ConsentInterval {
   id: string

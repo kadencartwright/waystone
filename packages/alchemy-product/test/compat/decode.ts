@@ -1,3 +1,4 @@
+import { BoundedUpload } from "@alchemy.run/cloudflare/Workers/BoundedUpload";
 import { Effect } from "effect";
 import {
   DecodeError,
@@ -86,24 +87,6 @@ export function read(
       );
     },
   );
-}
-
-function expand(bytes: Uint8Array, method: "gzip" | "deflate") {
-  return Effect.try({
-    try: () => {
-      // Feed small chunks, so one write cannot inflate the entire compressed body.
-      let offset = 0;
-      const stream = new ReadableStream<Uint8Array>({
-        pull(controller) {
-          if (offset >= bytes.length) return controller.close();
-          controller.enqueue(bytes.slice(offset, offset + 4096));
-          offset += 4096;
-        },
-      });
-      return stream.pipeThrough(new DecompressionStream(method));
-    },
-    catch: malformed,
-  }).pipe(Effect.flatMap((stream) => read(stream)));
 }
 
 function parameters(params: URLSearchParams) {
@@ -248,23 +231,15 @@ export function decode(request: Request, now: number) {
     const rawBody = yield* read(request.body, {
       declaredLength: Number(request.headers.get("content-length")),
     });
-    let bytes = rawBody;
-    if (
-      encoding === "gzip-js" ||
-      encoding === "gzip" ||
-      (!encoding && rawBody[0] === 31 && rawBody[1] === 139)
-    ) {
-      bytes = yield* expand(rawBody, "gzip");
-    } else if (encoding === "deflate") {
-      bytes = yield* expand(rawBody, "deflate");
-    } else if (encoding && encoding !== "identity" && encoding !== "base64") {
-      return yield* new DecodeError({
-        message: "Unsupported compression",
-        status: 415,
-      });
-    }
+    const method = encoding === "gzip-js" || (!encoding && rawBody[0] === 31 && rawBody[1] === 139)
+      ? "gzip" : encoding === "base64" || !encoding ? "identity" : encoding;
+    if (!["gzip", "deflate", "identity"].includes(method))
+      return yield* new DecodeError({message:"Unsupported compression",status:415});
+    const wire = yield* BoundedUpload(new Request(request.url, {
+      method:"POST", body:rawBody.slice(), headers:{"content-encoding":method}
+    })).pipe(Effect.mapError(e => e.status === 413 ? oversized() : malformed(e)));
     const parsed = yield* Effect.try({
-      try: () => parse(request, decoder.decode(bytes), url, now),
+      try: () => parse(request, wire, url, now),
       catch: malformed,
     });
     return { ...parsed, rawBody };

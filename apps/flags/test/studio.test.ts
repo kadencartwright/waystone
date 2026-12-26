@@ -229,7 +229,7 @@ it("drains captures and scheduled sources, ignores old rows and keeps direct rea
   await client.capture({ id: "alice" }, body)
   await client.capture({ id: "alice" }, { event: "ancient", timestamp: Date.now() - 95 * 86400000 })
   const pending = await db
-    .prepare("SELECT payload FROM studio_queue WHERE env=? ORDER BY id LIMIT 1")
+    .prepare("SELECT payload FROM studio_pending_rows WHERE env=? ORDER BY id LIMIT 1")
     .bind(env)
     .first("payload")
   const worker = await mf.getWorker()

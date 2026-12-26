@@ -17,9 +17,10 @@ async function digest(input: unknown) {
       ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
       : x,
   );
-  return new Uint8Array(
+  const bytes = new Uint8Array(
     await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stable)),
-  ).toHex();
+  );
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 export interface Scheduler {
   before(now: number): Promise<Statement[]>;
@@ -67,7 +68,13 @@ export function ProfileStore(
     expected: number,
     action: Permission,
     purpose = "analytics",
+    sourceRevision?: number,
   ) {
+    if (
+      sourceRevision !== undefined &&
+      ((await consent(subject, "flags"))?.revision ?? 0) >= sourceRevision
+    )
+      throw new CaptureError({ status: 409 });
     const value = receipt(await consent(subject, purpose), expected, action);
     const id = await digest([key, purpose, subject, value.revision]);
     const denial = change(
@@ -84,6 +91,24 @@ export function ProfileStore(
       },
     );
     await commit([
+      ...(sourceRevision === undefined
+        ? []
+        : [
+            requireRow(
+              "COALESCE((SELECT revision FROM consent_fences WHERE scope=? AND subject=? AND purpose='flags'),0)<?",
+              key,
+              subject,
+              sourceRevision,
+            ),
+            sql(
+              "INSERT OR REPLACE INTO consent_fences VALUES(?,?,?,?,?)",
+              key,
+              subject,
+              "flags",
+              sourceRevision,
+              action,
+            ),
+          ]),
       requireRow(
         "COALESCE((SELECT revision FROM consent_fences WHERE scope=? AND subject=? AND purpose=?),0)=?",
         key,
@@ -225,7 +250,13 @@ export function ProfileStore(
         sql("INSERT OR REPLACE INTO profiles VALUES(?,?,?,?)", key, event.subject, version, traits),
         ...append(
           change(scope, "profile", hash + ":profile", event.subject, version, received, {
-            payload_json: traits,
+            payload_json: JSON.stringify(
+              Object.fromEntries(
+                [...updated]
+                  .filter(([, cell]) => cell.op !== "unset")
+                  .map(([k, cell]) => [k, cell.value]),
+              ),
+            ),
           }),
         ),
       );
@@ -274,5 +305,10 @@ export function ProfileStore(
     }
     return { replay: false };
   }
-  return { capture, permission, consent };
+  async function appendFact(row: ChangeRow) {
+    if (row.kind !== "fact" || row.project_id !== scope.project || row.tenant_id !== scope.tenant)
+      throw new CaptureError({ status: 400 });
+    await commit(append(row));
+  }
+  return { capture, permission, consent, appendFact };
 }

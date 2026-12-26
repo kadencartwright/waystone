@@ -36,6 +36,7 @@ export type LakeRecord = {
   deleted: boolean
 }
 export type LakeEnv = {
+  WAREHOUSE?: string
   BASIN_SQL?: Fetcher
   DB?: D1Database
   WAYSTONE_LAKE?: string

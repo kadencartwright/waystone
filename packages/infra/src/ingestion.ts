@@ -1,214 +1,61 @@
-import * as Cloudflare from "@alchemy.run/cloudflare";
-import { type Input, RemovalPolicy } from "alchemy";
-import * as Output from "alchemy/Output";
-import { Effect, type Redacted } from "effect";
-import {
-  denialFields,
-  eventFields,
-  factFields,
-  identityFactFields,
-  identityFields,
-  linkFields,
-  repeatFields,
-} from "@waystone/protocol/contract";
+import * as CF from "@alchemy.run/cloudflare"
+import { Channel, Router } from "@alchemy.run/cloudflare/Basin/Channel"
+import { quotaPreflight } from "@alchemy.run/cloudflare/Basin/Quota"
+import { channels } from "@waystone/alchemy-product/Cloudflare/Channels"
+import type { Input } from "alchemy"
+import { Effect, Schema as S, type Redacted } from "effect"
 
-type Secret = Input<Redacted.Redacted<string>>;
-type Fields = Readonly<Record<string, "string" | "int64" | "bool" | "float64">>;
+export const Dataset = S.Struct({
+  project_id: S.String,
+  dataset: S.String,
+  generation: S.String,
+  row_key: S.String,
+  payload_json: S.String,
+  ordinal: S.Int,
+  deleted: S.Boolean,
+})
 
-function channel(
-  name: string,
-  columns: Fields,
-  catalog: Cloudflare.Basin.Catalog,
-  token: Secret,
-) {
-  return Effect.gen(function* () {
-    const stream = yield* Cloudflare.Basin.Stream(`${name}Stream`, {
-      http: false,
-      workerBinding: { enabled: true },
-      schema: {
-        fields: Object.entries(columns).map(([field, type]) => ({
-          name: field,
-          type,
-          required: true,
-        })),
-      },
-    });
-
-    // The Iceberg sink owns table creation. A separately created table would
-    // cause Cloudflare to reject the sink.
-    const sink = yield* Cloudflare.Basin.Sink(`${name}Sink`, {
-      type: "basin_catalog",
-      catalog,
-      token,
-      table: { namespace: "waymark", name },
-      format: { type: "parquet", compression: "zstd" },
-      rollingPolicy: { intervalSeconds: 300 },
-    });
-    const pipeline = yield* Cloudflare.Basin.Pipeline(`${name}Pipeline`, {
-      sql: Output.interpolate`INSERT INTO ${sink.name} SELECT * FROM ${stream.name}`,
-    });
-
-    return { stream, pipeline };
-  });
+// Keep provider I/O separate from graph construction for offline plans and tests.
+export const preflight = (datasets: boolean) => {
+  const n = datasets ? 3 : 2
+  return quotaPreflight(
+    { streams: n, sinks: n, pipelines: n },
+    { streams: 20, sinks: 20, pipelines: 20 },
+  ).pipe(Effect.provide(CF.CloudflareApiLive()), Effect.orDie)
 }
 
-// The lake and the Worker in front of it. Production protects these. The trial
-// stack in apps/trial deploys the same declarations and deletes them again.
 export const ingestion = Effect.fn("Ingestion")(function* ({
-  projects,
-  catalogToken,
-  sqlToken,
+  catalogToken: token,
   forceDestroy = false,
-  root,
+  datasets = false,
 }: {
-  projects: Secret;
-  catalogToken: Secret;
-  sqlToken: Secret;
-  // Lets a destroy delete a bucket that still holds data.
-  forceDestroy?: boolean;
-  root?: string;
+  catalogToken: Input<Redacted.Redacted<string>>
+  forceDestroy?: boolean
+  datasets?: boolean
 }) {
-  const bucket = yield* Cloudflare.R2.Bucket("Lake", { forceDestroy });
-  const catalog = yield* Cloudflare.Basin.Catalog("Catalog", {
+  const bucket = yield* CF.R2.Bucket("Lake", { forceDestroy })
+  const catalog = yield* CF.Basin.Catalog("Catalog", {
     bucket,
-    token: catalogToken,
+    token,
     compaction: { state: "enabled" },
     snapshotExpiration: { state: "enabled" },
-  });
-
-  const table = (name: string, fields: Fields) =>
-    channel(name, fields, catalog, catalogToken);
-  const events = yield* table("events", eventFields);
-  const facts = yield* table("facts", factFields);
-  const identityFacts = yield* table("identity_facts", identityFactFields);
-  const identities = yield* table("identities", identityFields);
-  const links = yield* table("links", linkFields);
-  const denials = yield* table("denials", denialFields);
-  const repeats = yield* table("repeats", repeatFields);
-  const { worker, profiles } = yield* ingestionWorker({
-    root,
-    projects,
-    events: events.stream,
-    identityFacts: identityFacts.stream,
-    identities: identities.stream,
-    links: links.stream,
-    denials: denials.stream,
-    repeats: repeats.stream,
-    facts: facts.stream,
-    warehouse: catalog.name,
-    sqlToken,
-    // Make the first deploy wait for every SQL route without burning Worker tag slots.
-    tags: [
-      Output.interpolate`waymark:${events.pipeline.pipelineId}:${identityFacts.pipeline.pipelineId}:${identities.pipeline.pipelineId}:${links.pipeline.pipelineId}:${denials.pipeline.pipelineId}:${repeats.pipeline.pipelineId}:${facts.pipeline.pipelineId}`,
-    ],
-  });
+  })
+  const { events, changes } = yield* channels(catalog, token)
+  const dataset = datasets
+    ? yield* Channel("Datasets", Dataset, {
+        name: "datasets_v1",
+        namespace: "product",
+        catalog,
+        token,
+      })
+    : undefined
   return {
-    worker,
-    profiles,
     bucket,
     catalog,
-    tables: { events, identityFacts, identities, links, denials, repeats, facts },
-  };
-});
-
-export function resources(
-  projects: Secret,
-  catalogToken: Secret,
-  sqlToken: Secret,
-) {
-  return Effect.gen(function* () {
-    const { worker, profiles, bucket, catalog, tables } = yield* ingestion({
-      projects,
-      catalogToken,
-      sqlToken,
-    });
-    return {
-      url: worker.url,
-      // The flags Worker binds this script to deliver captures, and this
-      // database to read the traits it targets.
-      worker: worker.workerName,
-      database: profiles.databaseName,
-      bucket: bucket.bucketName,
-      catalogUri: catalog.catalogUri,
-      warehouse: catalog.name,
-      eventsPipeline: tables.events.pipeline.name,
-      identityFactsPipeline: tables.identityFacts.pipeline.name,
-      identitiesPipeline: tables.identities.pipeline.name,
-      linksPipeline: tables.links.pipeline.name,
-      denialsPipeline: tables.denials.pipeline.name,
-      repeatsPipeline: tables.repeats.pipeline.name,
-      factsPipeline: tables.facts.pipeline.name,
-    };
-  }).pipe(RemovalPolicy.protect());
-}
-
-type StreamBinding =
-  Cloudflare.Basin.Stream | Cloudflare.WorkerEntrypointBinding;
-
-export const ingestionWorker = Effect.fn("IngestionWorker")(function* ({
-  projects,
-  events,
-  identityFacts,
-  identities,
-  links,
-  denials,
-  repeats,
-  facts,
-  warehouse,
-  sqlToken,
-  sql,
-  tags,
-  root = ".",
-}: {
-  projects: Secret;
-  events: StreamBinding;
-  identityFacts: StreamBinding;
-  identities: StreamBinding;
-  links: StreamBinding;
-  denials: StreamBinding;
-  repeats: StreamBinding;
-  facts: StreamBinding;
-  warehouse: string | Output.Output<string>;
-  sqlToken: Secret;
-  // Local development answers Basin SQL from this Worker.
-  sql?: Cloudflare.Worker;
-  tags?: Output.Output<string>[];
-  root?: string;
-}) {
-  // Flag checks anywhere read traits from the nearest replica.
-  const profiles = yield* Cloudflare.D1.Database("Profiles", {
-    migrations: `${root}/migrations`,
-    readReplication: { mode: "auto" },
-  });
-  const worker = yield* Cloudflare.Worker("Ingest", {
-    main: `${root}/src/worker.ts`,
-    compatibility: { date: "2026-11-01" },
-    dev: { host: "127.0.0.1", port: 1338 },
-    assets: { directory: `${root}/public` },
-    workersDev: { enabled: true, previewsEnabled: false },
-    // Folds new identity facts and lists events that were stored twice.
-    crons: ["17 * * * *"],
-    observability: {
-      enabled: true,
-      logs: { enabled: true, invocationLogs: false },
-    },
-    tags,
-    env: {
-      PROJECTS: projects,
-      PROFILES: Cloudflare.DurableObject("Profile", { storage: "sqlite" }),
-      DB: profiles,
-      CONTROL: Cloudflare.DurableObject("Control", { storage: "sqlite" }),
-      EVENTS: events,
-      IDENTITY_FACTS: identityFacts,
-      IDENTITIES: identities,
-      LINKS: links,
-      DENIALS: denials,
-      REPEATS: repeats,
-      FACTS: facts,
-      WAREHOUSE: warehouse,
-      BASIN_SQL_TOKEN: sqlToken,
-      ...(sql ? { BASIN_SQL: sql } : {}),
-    },
-  });
-  return { worker, profiles };
-});
+    events: events.stream,
+    changes: changes.stream,
+    datasets: dataset?.stream,
+    routes: Router(events, changes, ...(dataset ? [dataset] : [])),
+    warehouse: catalog.name,
+  }
+})

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { deflateSync, gzipSync } from "node:zlib";
 import { Cause, Effect, Exit } from "effect";
-import { decode, read } from "../src/decode.ts";
+import { decode, read } from "./decode.ts";
 
 const now = Date.parse("2026-03-20T03:00:00Z");
 const event = { event: "Played", distinct_id: "user-6" };
@@ -16,7 +16,7 @@ function capture(
     method: "POST",
     headers,
     body:
-      typeof body === "string" || body instanceof Uint8Array
+      body instanceof Uint8Array ? body.slice() : typeof body === "string"
         ? body
         : JSON.stringify(body),
   });

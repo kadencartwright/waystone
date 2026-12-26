@@ -338,7 +338,7 @@ it("samples a complete projection while new captures keep arriving and still rej
       `CREATE TRIGGER next_capture AFTER DELETE ON studio_queue WHEN OLD.env='safety'
     BEGIN
       INSERT INTO studio_queue(env,payload)
-      VALUES (OLD.env,json_set(OLD.payload,'$.uuid',CAST(OLD.id AS TEXT)));
+      VALUES (OLD.env,json_set(coalesce((SELECT payload FROM exports WHERE id=OLD.export_id),OLD.payload),'$.uuid',CAST(OLD.id AS TEXT)));
     END`,
     )
     .run()

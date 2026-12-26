@@ -19,6 +19,7 @@ export async function replicas(t: Trial) {
       phase,
       known.slice(at, at + 20).map((id) => t.event("$set", id, { $set: { plan: "pro" } })),
     )
+  await t.flush(phase)
   await sleep(2_000)
 
   const ask = (region: DurableObjectLocationHint, ids: string[], fresh = false) =>

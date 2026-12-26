@@ -1,8 +1,5 @@
 import { strict as assert } from "node:assert"
 import { randomUUID } from "node:crypto"
-import { mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { studioDemo, studioEvents } from "../apps/flags/examples/studio.ts"
 import { reduceShadow } from "./shadow.mjs"
@@ -10,7 +7,7 @@ import share from "@waystone/core/examples/share.json" with { type: "json" }
 import { createClient, renderedFlags } from "@waystone/server"
 import { analyze } from "@waystone/core/stats"
 
-// Two local workerd deployments. The only substitute is the final Basin sink.
+// One local application with D1-backed product delivery.
 const directory = (path) => fileURLToPath(new URL(path, import.meta.url))
 const original = process.cwd()
 const admin = randomUUID(),
@@ -21,31 +18,17 @@ const admin = randomUUID(),
     adminKey: randomUUID(),
     requireSignedIdentity: true,
   }
-const registry = await mkdtemp(join(tmpdir(), "waystone-registry-"))
-let ingest, flags
+let flags
 try {
-  process.chdir(directory("../apps/ingest"))
-  const { local: collector, eventually } = await import("../apps/ingest/tests/local.ts")
-  ingest = await collector([project], undefined, registry)
   process.chdir(directory("../apps/flags"))
   const { local } = await import("../apps/flags/scripts/local.ts")
   flags = await local({
-    registry,
+    product: true,
     admin,
     secret: randomUUID(),
     bridges: { pilot: { origin: "https://ingest.invalid", key: project.bridgeKey } },
-    outboundService: {
-      type: "fetcher",
-      handler: async (req) => {
-        assert.equal(new URL(req.url).origin, "https://ingest.invalid")
-        return ingest.mf.dispatchFetch(req.url, {
-          headers: Object.fromEntries(req.headers),
-          method: req.method,
-          body: await req.text(),
-        })
-      },
-    },
   })
+  const product = await flags.getD1Database("PRODUCT_DB")
   const { origin } = await flags.ready
   async function manage(route, body, method = body ? "POST" : "GET") {
     const response = await fetch(origin + "/v1/pilot/" + route, {
@@ -134,22 +117,24 @@ try {
   }
   console.log("Experiment:", (await manage("experiments/share-v1")).pending, "pending units after retries")
   // Verify that a sink outage keeps facts retryable and does not stop evaluation.
-  ingest.sink.offline = true
+  await product
+    .prepare("CREATE TRIGGER offline BEFORE INSERT ON append_log BEGIN SELECT RAISE(ABORT,'offline'); END")
+    .run()
   const paused = await manage("exports", { op: "flush" })
   assert(paused.lanes.some((l) => l.lane === "facts" && l.pending > 0))
   assert.equal((await api.evaluate(users[0])).version, 1)
-  ingest.sink.offline = false
+  await product.prepare("DROP TRIGGER offline").run()
   const final = await manage("exports", { op: "retry" })
   assert.deepEqual(final.lanes, [])
-  await eventually(
-    () => ingest.sink.events.length === users.length * 6 && ingest.sink.facts.length === users.length * 2 + 1,
+  const log = (await product.prepare("SELECT body FROM append_log ORDER BY seq").all()).results.map((r) =>
+    JSON.parse(r.body),
   )
-  // Devices join their accounts at the next hourly fold.
-  await ingest.fold(project)
-  assert(
-    ingest.sink.identities.some((i) => i.distinct_id === "device-member-0" && i.person_id === "member-0"),
-  )
-  const { facts } = ingest.sink
+  const events = log.filter((r) => r.event)
+  const identities = log.filter((r) => r.kind === "link")
+  const facts = log.filter((r) => r.kind === "fact").map((r) => JSON.parse(r.payload_json))
+  assert.equal(events.length, users.length * 6)
+  assert.equal(facts.length, users.length * 2 + 1)
+  assert(identities.some((i) => i.distinct_id === "device-member-0" && i.person_id === "member-0"))
   assert.equal(facts.filter((f) => f.kind === "release").length, 1)
   assert.equal(new Set(facts.map((f) => f.fact_id)).size, facts.length)
   // Advance only the synthetic reporting clock, after all events have landed.
@@ -169,7 +154,7 @@ try {
   const replay = reduceShadow({
     design: share,
     project: "pilot",
-    events: ingest.sink.events,
+    events: events,
     cutoff: Date.now() + 90_000_000,
     verified: true,
     native,
@@ -180,9 +165,9 @@ try {
   assert.equal(activity.events.flatMap((row) => row.accepted).length, 2)
   console.log(
     "Recovered delivery:",
-    ingest.sink.events.length,
+    events.length,
     "events,",
-    ingest.sink.identities.length,
+    identities.length,
     "identity rows,",
     facts.length,
     "facts",
@@ -290,6 +275,5 @@ try {
   )
 } finally {
   process.chdir(original)
-  await Promise.all([flags?.dispose(), ingest?.dispose()])
-  await rm(registry, { recursive: true, force: true })
+  await flags?.dispose()
 }

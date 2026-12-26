@@ -12,10 +12,9 @@ export class WarehouseReadError extends Data.TaggedError("WarehouseReadError")<{
 type Budget = { bytes: number }
 
 // Only retry an idempotent read before consuming any of its response.
-export const readWarehouseText = Effect.fn("Warehouse.readText")(function* (
+export const warehouseResponse = Effect.fn("Warehouse.readText")(function* (
   url: URL,
   init: RequestInit,
-  budget: Budget,
   options: { binding?: Fetcher; retry?: boolean } = {},
 ) {
   const response = yield* Effect.tryPromise({
@@ -39,7 +38,17 @@ export const readWarehouseText = Effect.fn("Warehouse.readText")(function* (
     Effect.retry({ times: options.retry ? 1 : 0, while: (error) => error.retryable === true }),
   )
   if (!response.body) return yield* Effect.fail(new WarehouseReadError({ reason: "empty" }))
-  return yield* readText(response.body, budget).pipe(
+  return response
+})
+
+export const readWarehouseText = Effect.fn("Warehouse.readText")(function* (
+  url: URL,
+  init: RequestInit,
+  budget: Budget,
+  options: { binding?: Fetcher; retry?: boolean } = {},
+) {
+  const response = yield* warehouseResponse(url, init, options)
+  return yield* readText(response.body!, budget).pipe(
     Effect.mapError((reason) => new WarehouseReadError({ reason })),
   )
 })

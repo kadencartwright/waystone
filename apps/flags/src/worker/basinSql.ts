@@ -1,11 +1,12 @@
+import { productSql } from "./productSql.js"
 import { localWarehouse } from "./localTargets.js"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import type { Row } from "@waystone/core/studio"
 import { logBasinUsage } from "./basinUsage.js"
-import { object } from "@waystone/core/studioSql"
-import { readWarehouseText, WarehouseReadError } from "./warehouseRead.js"
+import { makeSql } from "@alchemy.run/cloudflare/Basin/Sql"
+import { warehouseResponse, WarehouseReadError } from "./warehouseRead.js"
 
 type Connection = { warehouse: string; token: string; logUsage?: boolean }
 
@@ -22,7 +23,7 @@ export class BasinSql extends Context.Service<
 
 // Local development supplies a service binding. All callers still send the
 // production request and consume the same bounded, complete Basin response.
-export const basinLayer = (binding?: Fetcher) =>
+export const basinLayer = (binding?: Fetcher, productWarehouse?: string) =>
   Layer.succeed(BasinSql, {
     query: Effect.fn("BasinSql.query")(function* (connection, sql, options) {
       const { warehouse, token } = connection
@@ -32,35 +33,48 @@ export const basinLayer = (binding?: Fetcher) =>
       const url = new URL(
         `https://api.sql.cloudflarestorage.com/api/v1/accounts/${account}/basin-sql/query/${bucket.join("_")}`,
       )
-      const text = yield* readWarehouseText(
-        url,
-        {
-          method: "POST",
-          headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-          body: JSON.stringify({ warehouse, query: sql }),
-        },
-        { bytes: 4 * 1024 * 1024 },
-        { binding, retry: options?.retry },
-      ).pipe(
-        Effect.timeoutOrElse({
-          duration: "25 seconds",
-          orElse: () => Effect.fail(new WarehouseReadError({ reason: "timeout" })),
-        }),
+      let failure: WarehouseReadError | undefined
+      const client = makeSql(
+        { accountId: account, bucketName: bucket.join("_"), name: warehouse },
+        (_, query, signal) =>
+          Effect.runPromise(
+            warehouseResponse(
+              url,
+              {
+                method: "POST",
+                headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+                body: JSON.stringify({ warehouse, query }),
+              },
+              { binding, retry: options?.retry },
+            ).pipe(
+              Effect.tapError((error) =>
+                Effect.sync(() => {
+                  failure = error
+                }),
+              ),
+            ),
+            { signal },
+          ),
       )
-      const payload = yield* Effect.try({
-        try: (): unknown => JSON.parse(text),
-        catch: () => new WarehouseReadError({ reason: "decode" }),
-      })
-      if (connection.logUsage) logBasinUsage(payload)
-      if (
-        !object(payload) ||
-        payload.success !== true ||
-        !object(payload.result) ||
-        !Array.isArray(payload.result.rows) ||
-        !payload.result.rows.every(object) ||
-        payload.result.truncated === true
-      )
-        return yield* Effect.fail(new WarehouseReadError({ reason: "incomplete" }))
-      return payload.result.rows as Row[]
+      const result = yield* client
+        .queryBounded(warehouse === productWarehouse ? productSql(sql) : sql, {
+          maxRows: 10000,
+          onUsage: connection.logUsage ? logBasinUsage : undefined,
+        })
+        .pipe(
+          Effect.mapError(
+            ({ reason }) =>
+              failure ??
+              new WarehouseReadError({
+                reason:
+                  reason === "overflow"
+                    ? "oversized"
+                    : reason === "bounds" || reason === "decode"
+                      ? "incomplete"
+                      : reason,
+              }),
+          ),
+        )
+      return result.rows as Row[]
     }),
   })

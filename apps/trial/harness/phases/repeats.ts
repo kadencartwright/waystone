@@ -3,7 +3,7 @@
 // thousand, lists them with the production queries and asks the same questions
 // with and without the list.
 import { ingestionRelations } from "../../../flags/src/worker/icebergRelations.ts"
-import { findRepeats, listed } from "../../../ingest/src/repeats.ts"
+import { findRepeats, listed } from "../../../../packages/alchemy-product/test/compat/repeats.ts"
 import { COPY_EVERY } from "../../src/synthetic.ts"
 import type { Answer, Trial } from "../context.ts"
 import type { RunState } from "../state.ts"
@@ -88,7 +88,11 @@ export async function repeats(t: Trial, state: RunState) {
     const since = String(rows.now - days * DAY)
     const window = { where: `"occurred_at_ms" >= ${since}`, since: [since] }
     const needsLinks = !select.startsWith("event")
-    const ask = (reading: { settled?: number; links?: boolean; denials?: { erased: string[]; consent: [] } }) =>
+    const ask = (reading: {
+      settled?: number
+      links?: boolean
+      denials?: { erased: string[]; consent: [] }
+    }) =>
       t.sql(
         `WITH ${ingestionRelations(project, new Set(["events"]), { window, people: false, ...reading }).join(",")}
          SELECT ${select} FROM events WHERE "timestamp" >= ${since}${
@@ -127,46 +131,21 @@ export async function repeats(t: Trial, state: RunState) {
   // Compare 30-day distinct-people query against old waymark.identities links join.
   const since30 = String(rows.now - 30 * DAY)
   const window30 = { where: `"occurred_at_ms" >= ${since30}`, since: [since30] }
-  const oldSql =
-    `WITH ${ingestionRelations(project, new Set(["events"]), { window: window30, people: false, settled })
-      .join(",")
-      .replace(
-        /FROM waymark\.links l WHERE l\.project_id = '[^']+' AND l\.distinct_id <> ''/,
-        `FROM waymark.identities l WHERE l.project_id = '${project}' AND l.kind = 'link'`,
-      )} SELECT COUNT(DISTINCT person_id) AS n FROM events WHERE "timestamp" >= ${since30}`
+  const oldSql = `WITH ${ingestionRelations(project, new Set(["events"]), {
+    window: window30,
+    people: false,
+    settled,
+  })
+    .join(",")
+    .replace(
+      /FROM waymark\.links l WHERE l\.project_id = '[^']+' AND l\.distinct_id <> ''/,
+      `FROM waymark.identities l WHERE l.project_id = '${project}' AND l.kind = 'link'`,
+    )} SELECT COUNT(DISTINCT person_id) AS n FROM events WHERE "timestamp" >= ${since30}`
   const oldTimes: Answer[] = []
   for (let round = 0; round < (t.live ? 3 : 1); round++) oldTimes.push(await t.sql(oldSql))
   report.measure(phase, "people, 30 days: old identities join vs waymark.links", {
     oldIdentitiesJoin: oldTimes.map(brief),
     fastest: round1(Math.min(...oldTimes.filter((a) => a.ok).map((a) => a.ms))),
   })
-  if (t.live && process.env.TRIAL_SKIP_JOB !== "1") await job(t)
-  else report.skip(phase, "the job itself on Cloudflare", "Skipped or local run.")
 }
 const round1 = (ms: number) => (Number.isFinite(ms) ? round(ms / 1_000) : null)
-
-// The deployed job, on the copies that `faults` provoked through capture.
-async function job(t: Trial) {
-  const { report } = t
-  const count = `SELECT COUNT(*) AS n FROM (SELECT source, uuid FROM waymark.events
-    WHERE project_id = 'faults' GROUP BY source, uuid HAVING COUNT(*) > 1) copied`
-  const start = Date.now()
-  const states: unknown[] = []
-  const settled = await t.until(
-    60,
-    async () => {
-      const { state } = await t.admin("faults", "repeats")
-      if (states.at(-1) !== state) states.push(state)
-      const status = await t.admin("faults", "status")
-      return Number(status.settled) > start && Number(status.settled)
-    },
-    MINUTE,
-  )
-  report.check(phase, "the deployed job reaches the present", !!settled, "within an hour", states)
-  const [{ n: copied }] = await t.rows(count)
-  const [{ n }] = await t.rows(
-    `SELECT COUNT(*) AS n FROM (SELECT DISTINCT source, uuid FROM waymark.repeats
-     WHERE project_id = 'faults' AND kind = 'event') l`,
-  )
-  report.check(phase, "it lists what capture stored twice", Number(n) === Number(copied), String(copied), n)
-}

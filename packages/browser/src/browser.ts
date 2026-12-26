@@ -321,3 +321,4 @@ export function createBrowserClient(options: BrowserOptions) {
   }
 }
 export type BrowserClient = ReturnType<typeof createBrowserClient>
+export { browser } from "@waystone/alchemy-product/Browser"

@@ -4,6 +4,8 @@ import type { CaptureRow } from "@waystone/protocol"
 import type { Change, Applied } from "@waystone/protocol/profile"
 import { profileName, type TraitChange } from "@waystone/protocol/traits"
 import { dbCall, fault, type Env, type Reads } from "./common.js"
+import { scopeKey } from "@waystone/alchemy-product/Contracts"
+import type { Cell } from "@waystone/alchemy-product/Identity"
 import { bridges } from "./ingestion.js"
 
 // One object per user owns the traits that flags target and copies them to D1,
@@ -22,10 +24,8 @@ const isConnected = (env: Env, name: string) => bridges(env).pipe(Effect.map((ta
 
 const open = Effect.fn("Profiles.open")(function* (env: Env, name: string) {
   const connected = yield* isConnected(env, name)
-  const objects = connected ? env.INGEST_PROFILES : env.PROFILES
-  // Evaluating without traits would silently move people between variants.
-  if (!objects || (connected && !env.INGEST_DB))
-    return yield* fault(503, connected ? "Bind the profiles of the ingestion Worker" : "Storage unavailable")
+  const objects = env.PROFILES
+  if (!objects || (connected && !env.PRODUCT_DB)) return yield* fault(503, "Storage unavailable")
   return { objects, connected }
 })
 
@@ -71,7 +71,19 @@ export const storedTraits = Effect.fn("Profiles.read")(function* (
   reads: Reads,
 ) {
   const { objects, connected } = yield* open(env, name)
-  const db = connected ? reads.INGEST_DB! : reads.DB
+  if (connected) {
+    const stored = yield* dbCall(() =>
+      reads
+        .PRODUCT_DB!.prepare("SELECT traits FROM profiles WHERE scope=? AND subject=?")
+        .bind(scopeKey({ project: name, tenant: name }), id)
+        .first<string>("traits"),
+    )
+    const cells: [string, Cell][] = JSON.parse(stored ?? "[]")
+    return Object.fromEntries(
+      cells.filter(([, cell]) => cell.op !== "unset").map(([k, cell]) => [k, cell.value as Json]),
+    )
+  }
+  const db = reads.DB
   // Working out the ID is local. The object itself stays asleep.
   const object = objects.idFromName(profileName(name, id)).toString()
   const stored = yield* dbCall(() =>

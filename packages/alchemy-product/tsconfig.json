@@ -2,6 +2,6 @@
   "extends": "../../tsconfig.base.json",
   "include": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts"],
   "compilerOptions": {
-    "types": ["bun", "node"]
+    "types": ["bun", "node", "@cloudflare/workers-types"]
   }
 }

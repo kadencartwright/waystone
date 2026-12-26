@@ -2,7 +2,7 @@ import { estimate as flags } from "../apps/flags/scripts/cost.ts";
 import {
   estimate as ingest,
   standard,
-} from "../apps/ingest/scripts/pricing.ts";
+} from "./pricing.ts";
 
 const minutes = 30 * 24 * 60;
 const million = 1_000_000;

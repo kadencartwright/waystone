@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Identities, type FoldedRow } from "../src/fold.ts";
-import { foldRun, members, visible } from "../src/foldRun.ts";
+import { Identities, type FoldedRow } from "./fold.ts";
+import { foldRun, members, visible } from "./foldRun.ts";
 import { lake } from "./lake.ts";
 import {
   capture,

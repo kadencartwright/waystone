@@ -1,3 +1,6 @@
+import { makeSql, counter } from "@alchemy.run/cloudflare/Basin/Sql"
+import { Effect } from "effect"
+import { productSql } from "../../flags/src/worker/productSql.ts"
 import { createHmac, randomUUID } from "node:crypto"
 import type { Config } from "@waystone/core/types"
 import { ingestionRelations } from "../../flags/src/worker/icebergRelations.ts"
@@ -10,7 +13,6 @@ import { sleep } from "./stats.ts"
 
 export type Target = {
   mode: "local" | "live"
-  ingest: string
   flags: string
   probe: string
   warehouse: string
@@ -60,45 +62,34 @@ export class Trial {
     return { uuid: randomUUID(), event, distinct_id, timestamp: new Date(at).toISOString(), properties }
   }
 
-  // Signs like an application backend would, so the project accepts identity.
   async send(
     project: ProjectName,
     events: Event[],
-    { signed = true, signal, v1 = false }: { signed?: boolean; signal?: AbortSignal; v1?: boolean } = {},
+    { signed = true, signal }: { signed?: boolean; signal?: AbortSignal } = {},
   ) {
-    const { id, key, adminKey } = this.keys.project(project)
-    const body = JSON.stringify(v1 ? { batch: events } : events)
-    const sent = String(Date.now())
-    this.meter.add({
-      workerRequests: 1,
-      streamBytes: body.length + 300 * events.length,
-      objectRequests: 2 * new Set(events.filter((e) => e.properties.$set).map((e) => e.distinct_id)).size,
-    })
     const start = performance.now()
+    const key = signed
+      ? "fs_" +
+        createHmac("sha256", this.keys.admin)
+          .update(JSON.stringify(["sdk-v1", project]))
+          .digest("hex")
+      : this.keys.project(project).key
     try {
-      const response = await fetch(this.target.ingest + (v1 ? "/i/v1/analytics/events" : "/batch/"), {
-        method: "POST",
-        signal: signal ?? AbortSignal.timeout(30_000),
-        headers: {
-          "Content-Type": "application/json",
-          ...(v1 ? { Authorization: "Bearer " + key } : { "X-Project-Key": key }),
-          ...(signed
-            ? {
-                "X-Waymark-Timestamp": sent,
-                "X-Waymark-Signature": createHmac("sha256", adminKey)
-                  .update(`waymark-v1\n${id}\n${sent}\n`)
-                  .update(body)
-                  .digest("hex"),
-              }
-            : {}),
-        },
-        body,
-      })
-      const text = await response.text()
-      return { status: response.status, ms: performance.now() - start, text }
+      let text = ""
+      for (const { distinct_id, timestamp, ...event } of events) {
+        this.meter.add({ workerRequests: 1, streamBytes: JSON.stringify(event).length + 300 })
+        const response = await fetch(this.target.flags + "/v1/" + project + "/capture", {
+          method: "POST",
+          signal: signal ?? AbortSignal.timeout(30000),
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+          body: JSON.stringify({ ...event, context: { id: distinct_id }, timestamp: Date.parse(timestamp) }),
+        })
+        text = await response.text()
+        if (!response.ok) return { status: response.status, text, ms: performance.now() - start }
+      }
+      return { status: 200, text, ms: performance.now() - start }
     } catch (error) {
-      // No answer. The events may or may not have been stored.
-      return { status: 0, ms: performance.now() - start, text: String(error) }
+      return { status: 0, text: String(error), ms: performance.now() - start }
     }
   }
 
@@ -125,28 +116,39 @@ export class Trial {
       ...rest,
     })
     let result: Answer
-    try {
-      const response = await fetch(url, {
-        method: "POST",
-        signal: AbortSignal.timeout(120_000),
-        headers: { Authorization: "Bearer " + this.sqlToken, "Content-Type": "application/json" },
-        body: JSON.stringify({ warehouse, query: statement }),
-      })
-      const text = await response.text()
-      if (!response.ok) result = answer(response.status, { error: text.slice(0, 400) })
-      else {
-        const { success, result: body } = JSON.parse(text)
-        const complete = success === true && Array.isArray(body?.rows) && body.truncated !== true
-        result = answer(response.status, {
-          ok: complete,
-          rows: body?.rows ?? [],
-          bytes: body?.metrics?.bytes_scanned ?? null,
-          files: body?.metrics?.files_scanned ?? null,
-          error: complete ? "" : "Incomplete result",
+    let status = 0,
+      files: number | null = null
+    const client = makeSql(
+      { accountId: account, bucketName: bucket.join("_"), name: warehouse },
+      async (_, query, signal) => {
+        const response = await fetch(url, {
+          method: "POST",
+          signal,
+          redirect: "error",
+          headers: { Authorization: "Bearer " + this.sqlToken, "Content-Type": "application/json" },
+          body: JSON.stringify({ warehouse, query }),
         })
-      }
+        status = response.status
+        return response
+      },
+    )
+    try {
+      const { rows, usage } = await Effect.runPromise(
+        client.queryBounded(productSql(statement), {
+          maxRows: 10000,
+          timeout: 120000,
+          onUsage: (payload) => {
+            files =
+              counter(
+                (payload as { result: { metrics?: { files_scanned?: number } } }).result.metrics
+                  ?.files_scanned,
+              ) ?? null
+          },
+        }),
+      )
+      result = answer(status, { ok: true, rows, bytes: usage.bytesScanned ?? null, files })
     } catch (error) {
-      result = answer(0, { error: String(error) })
+      result = answer(status, { error: String(error) })
     }
     // Failed queries are not billed.
     if (result.ok) this.meter.query(result.bytes)
@@ -185,14 +187,9 @@ export class Trial {
     return body as T
   }
 
-  async admin(project: ProjectName, operation: "status" | "fold" | "repeats") {
-    const response = await fetch(`${this.target.ingest}/admin/${operation}`, {
-      method: operation === "status" ? "GET" : "POST",
-      signal: AbortSignal.timeout(120_000),
-      headers: { Authorization: "Bearer " + this.keys.project(project).adminKey },
-    })
-    if (!response.ok) throw new Error(`Admin ${operation} answered ${response.status}`)
-    return (await response.json()) as Row
+  async flush(project: ProjectName) {
+    const result = await this.flags<{ lanes: unknown[] }>(project, "exports", { op: "flush" })
+    return result.status === 200 && !result.body.lanes.length
   }
 
   // Management routes take the owner's key. Product routes take an SDK key.
@@ -260,6 +257,7 @@ export class Trial {
 
   // Waits until a table holds this many different values of a column.
   async arrived(table: string, project: ProjectName, count: number, where = "TRUE", column = "uuid") {
+    await this.flush(project)
     const sql = `SELECT COUNT(*) AS n FROM (SELECT DISTINCT ${column} FROM waymark.${table}
       WHERE project_id = '${project}' AND ${where}) seen`
     let n = 0
@@ -271,20 +269,13 @@ export class Trial {
     return n
   }
 
-  // Runs the fold until it has decided every fact that is visible. It asks far
-  // more often than rows can land, so a run that does not wait for the one
-  // before it folds the same facts twice.
   async fold(project: ProjectName) {
     const states: string[] = []
-    const finished = await this.until(
-      this.sizes.foldMinutes,
-      async () => {
-        const { state } = await this.admin(project, "fold")
-        if (states.at(-1) !== state) states.push(String(state))
-        return state === "idle"
-      },
-      this.sizes.pollMs / 10,
-    )
+    const finished = await this.until(this.sizes.foldMinutes, async () => {
+      const drained = await this.flush(project)
+      states.push(drained ? "idle" : "pending")
+      return drained
+    })
     return { finished: !!finished, states }
   }
 }

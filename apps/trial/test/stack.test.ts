@@ -6,7 +6,7 @@ import { Exec } from "alchemy/Command"
 import { upstreamAny } from "alchemy/Output"
 import * as Provider from "alchemy/Provider"
 import { ConfigProvider, Effect } from "effect"
-import { resources } from "@waystone/infra/ingestion"
+import { ingestion } from "@waystone/infra/ingestion"
 import { Redacted } from "effect"
 import { LocalBasin } from "../../flags/infra-local-basin.ts"
 import { trialResources } from "../alchemy.run.ts"
@@ -62,10 +62,10 @@ test("everything in a live trial can be destroyed", async () => {
   assert.equal(buckets.length, 1)
 })
 
-test("a live trial deploys the production lake and ingestion Worker", async () => {
+test("a live trial deploys the two production channels", async () => {
   const trial = await register(false)
   const secret = Redacted.make("offline")
-  const production = await register(false, resources(secret, secret, secret))
+  const production = await register(false, ingestion({ catalogToken: secret }))
   for (const [name, resource] of Object.entries(production.resources)) {
     assert.equal(trial.resources[name]?.Type, resource.Type, name)
     if (/Stream$/.test(name)) assert.deepEqual(trial.resources[name].Props, resource.Props)
@@ -81,13 +81,12 @@ test("a live trial deploys the production lake and ingestion Worker", async () =
       )
     }
   }
-  const { crons, compatibility, observability } = production.resources.Ingest.Props
-  assert.deepEqual(trial.resources.Ingest.Props.crons, crons)
-  assert.deepEqual(trial.resources.Ingest.Props.compatibility, compatibility)
-  assert.deepEqual(trial.resources.Ingest.Props.observability, observability)
+  assert.equal(trial.resources.Ingest, undefined)
   assert.deepEqual(
-    Object.keys(bindings(trial, "Ingest")).sort(),
-    Object.keys(bindings(production, "Ingest")).sort(),
+    Object.keys(trial.resources)
+      .filter((k) => k.endsWith("Pipeline"))
+      .sort(),
+    ["ChangesPipeline", "EventsPipeline"],
   )
 })
 
@@ -102,17 +101,16 @@ test("a local trial declares nothing that needs an account", async () => {
   ])
 })
 
-test("flags and the probe reach ingestion through bindings, and no secret is plain text", async () => {
+test("flags and the probe share product storage, and no secret is plain text", async () => {
   for (const dev of [true, false]) {
     const stack = await register(dev)
     const flags = bindings(stack, "Waystone")
-    assert.equal(flags.INGEST.type, "service")
-    assert.deepEqual(Object.keys(upstreamAny(flags.INGEST)), ["Ingest"])
-    assert.deepEqual(Object.keys(upstreamAny(flags.INGEST_DB)), ["Profiles"])
+    assert.equal(flags.INGEST, undefined)
+    assert.deepEqual(Object.keys(upstreamAny(flags.PRODUCT_DB)), ["ProductDB"])
     const probe = bindings(stack, "Probe")
     assert.equal(probe.TOKEN.type, "secret_text")
-    assert.equal(probe.PROFILES.className, "Profile")
-    assert.deepEqual(Object.keys(upstreamAny(probe.PROFILES.scriptName)), ["Ingest"])
+    assert.equal(probe.ADMIN.type, "secret_text")
+    assert.deepEqual(Object.keys(upstreamAny(probe.PRODUCT_DB)), ["ProductDB"])
     for (const name of ["BRIDGES", "ADMIN_TOKEN", "UNIT_SECRET"])
       assert.equal(flags[name].type, "secret_text")
   }
@@ -140,7 +138,7 @@ test("a live trial makes the tokens it was not given, limited and expiring", asy
   )
   // Each consumer must wait for its own token.
   const sources = (value: unknown) => Object.keys(upstreamAny(value))
-  assert.deepEqual(sources(stack.resources.eventsSink.Props.token), ["BASIN_CATALOG_TOKEN"])
+  assert.deepEqual(sources(stack.resources.EventsSink.Props.token), ["BASIN_CATALOG_TOKEN"])
   assert.deepEqual(sources(stack.resources.Target.Props.env.TRIAL_SQL_TOKEN), ["BASIN_SQL_TOKEN"])
 
   const given = await register(false)

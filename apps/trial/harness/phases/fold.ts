@@ -1,7 +1,4 @@
-// Does the fold reach the right answer when its input arrives in pieces, twice
-// and out of order, and each run must wait for the one before it?
-import { fold as replay, Identities, ordered, type FoldedRow } from "../../../ingest/src/fold.ts"
-import type { IdentityFact } from "@waystone/protocol/contract"
+import { foldLinks } from "@waystone/alchemy-product/Identity"
 import type { Event, Row, Trial } from "../context.ts"
 import { pooled } from "../stats.ts"
 
@@ -25,14 +22,11 @@ async function everything(t: Trial, table: string, key: string) {
   }
 }
 
-const truthy = (value: unknown) => value === true || Number(value) === 1
-
 export async function fold(t: Trial) {
   const { report } = t
   const { users, waves } = t.sizes.fold
   const person = (n: number) => t.id("person-" + n)
   const device = (n: number, w: number) => t.id(`device-${n}-${w}`)
-  const expectedFacts = new Set<string>()
   const owner = new Map<string, string>()
   let conflicts = 0
 
@@ -54,11 +48,6 @@ export async function fold(t: Trial) {
       if (w > 0 && n % 4 === 0)
         request.push(t.event("Synced", person(n), { $set: { wave: -1 } }, at - 3_600_000))
       if (n % 7 === 0) request.push(t.event("Cleared", person(n), { $unset: ["plan"] }, at + 1))
-      for (const e of request) {
-        if (e.event === "$identify") expectedFacts.add("signed:" + e.uuid)
-        if (e.event === "$identify" || e.event === "Cleared")
-          expectedFacts.add("signed:" + e.uuid + ":traits")
-      }
       owner.set(device(n, w), person(n))
       requests.push(request)
     }
@@ -74,21 +63,14 @@ export async function fold(t: Trial) {
       t.event("$identify", person((n * 10 + 1) % users), { $anon_distinct_id: device(n * 10, w) }),
     ).filter((e) => owner.get(String(e.properties.$anon_distinct_id)) !== e.distinct_id)
     await pooled(claims, 20, (e) => t.accepted(phase, [e]))
-    for (const e of claims) expectedFacts.add("signed:" + e.uuid)
     conflicts += claims.length
 
-    const count = await t.arrived(
-      "identity_facts",
-      phase,
-      expectedFacts.size,
-      `distinct_id LIKE '${t.run}-%'`,
-      "fact_id",
-    )
+    const count = await t.arrived("links", phase, owner.size, `distinct_id LIKE '${t.run}-%'`, "distinct_id")
     report.check(
       phase,
-      `wave ${w + 1}: every fact arrives once deduplicated`,
-      count === expectedFacts.size,
-      String(expectedFacts.size),
+      `wave ${w + 1}: each member is linked once`,
+      count === owner.size,
+      String(owner.size),
       count,
     )
     const { finished, states } = await t.fold(phase)
@@ -97,81 +79,26 @@ export async function fold(t: Trial) {
   }
   report.measure(phase, "states seen per wave", { runs })
 
-  const facts = new Map(
-    ordered((await everything(t, "identity_facts", "fact_id")) as unknown as IdentityFact[]).map((f) => [
-      f.fact_id,
-      f,
-    ]),
+  const rows = await everything(t, "identities", "version")
+  const actual = foldLinks(
+    rows
+      .filter((r) => r.kind === "link")
+      .map((r) => ({
+        member: String(r.distinct_id),
+        owner: String(r.person_id),
+        seq: Number(r.version),
+      })),
   )
-  const rows = (await everything(t, "identities", "version")).map(
-    (row) =>
-      ({
-        ...row,
-        is_identified: truthy(row.is_identified),
-        version: Number(row.version),
-      }) as unknown as FoldedRow,
-  )
-  const missing = [...expectedFacts].filter((id) => !facts.has(id))
-  const extra = [...facts.keys()].filter((id) => !expectedFacts.has(id))
-  report.check(
-    phase,
-    "facts are exactly the ones sent",
-    !missing.length && !extra.length,
-    "none missing or extra",
-    {
-      missing: missing.length,
-      extra: extra.length,
-    },
-  )
-
-  const decisions = new Map<string, Set<number>>()
-  const statuses: Record<string, number> = {}
-  for (const row of rows) {
-    if (row.kind !== "decision") continue
-    const seen = decisions.get(row.fact_id)
-    if (seen) seen.add(row.version)
-    else {
-      decisions.set(row.fact_id, new Set([row.version]))
-      statuses[row.status] = (statuses[row.status] ?? 0) + 1
-    }
-  }
-  const undecided = [...facts.keys()].filter((id) => !decisions.has(id)).length
-  const twice = [...decisions.values()].filter((versions) => versions.size > 1).length
-  report.check(phase, "each fact is decided exactly once", !undecided && !twice, "none missing or repeated", {
-    undecided,
-    twice,
+  const stolen = [...owner].filter(([id, who]) => actual.get(id) !== who)
+  report.check(phase, "every device belongs to its first owner", !stolen.length, "0 wrong", {
+    stolen: stolen.length,
+    conflicts,
   })
-  report.check(
-    phase,
-    "false claims are refused",
-    (statuses.conflict ?? 0) === conflicts,
-    String(conflicts),
-    statuses,
+  const profiles = new Map(
+    rows
+      .filter((r) => r.kind === "profile")
+      .map((r) => [String(r.distinct_id), JSON.parse(String(r.properties_json))]),
   )
-
-  // Fold everything again in one pass, in the order the live runs chose.
-  const order = [...decisions]
-    .map(([id, versions]) => [Math.min(...versions), id] as const)
-    .sort((a, b) => a[0] - b[0])
-  const inOrder = order.flatMap(([, id]) => facts.get(id) ?? [])
-  const once = new Identities()
-  replay(once, inOrder)
-  const many = Identities.from(rows)
-  const wrong = [
-    ...new Set([...facts.values()].flatMap((f) => [f.distinct_id, f.source_id]).filter(Boolean)),
-  ].filter((id) => JSON.stringify(sorted(once.resolve(id))) !== JSON.stringify(sorted(many.resolve(id))))
-  report.check(
-    phase,
-    "many runs give the same people as one pass",
-    !wrong.length,
-    "0 different",
-    wrong.slice(0, 5),
-  )
-  const stolen = [...owner].filter(([id, who]) => many.resolve(id).person_id !== who).length
-  report.check(phase, "every device belongs to its first owner", !stolen, "0 wrong", stolen)
-
-  // Two independent copies of a person's traits: the object flags read, and
-  // the folded profile reports read.
   const { traits } = await t.probe<{ traits: Record<string, Row> }>({
     op: "read",
     project: phase,
@@ -179,7 +106,7 @@ export async function fold(t: Trial) {
     concurrency: 10,
   })
   const differ = Object.entries(traits).filter(
-    ([id, stored]) => JSON.stringify(sorted(stored)) !== JSON.stringify(sorted(many.resolve(id).properties)),
+    ([id, stored]) => JSON.stringify(sorted(stored)) !== JSON.stringify(sorted(profiles.get(id) ?? {})),
   )
   report.check(
     phase,
@@ -192,10 +119,6 @@ export async function fold(t: Trial) {
     (stored) => stored.wave !== waves - 1 || stored.first_wave !== 0,
   ).length
   report.check(phase, "late events do not overwrite newer traits", !stale, "0 stale", stale)
-  let swapped = 0
-  for (let i = 1; i < inOrder.length; i++)
-    if (inOrder[i].received_at_ms < inOrder[i - 1].received_at_ms) swapped++
-  report.measure(phase, "facts folded after a later one", { swapped, facts: inOrder.length })
 }
 
 function sorted(value: object): unknown {

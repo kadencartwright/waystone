@@ -2,7 +2,6 @@
 // the memory of a window function before running it and answers 400 when it
 // wants too much. Its documentation does not say where that point is. Both the
 // fold and every report over events use window functions.
-import { foldRun, members } from "../../../ingest/src/foldRun.ts"
 import { ingestionRelations } from "../../../flags/src/worker/icebergRelations.ts"
 import { eventRow } from "../../src/synthetic.ts"
 import type { Answer, Trial } from "../context.ts"
@@ -70,41 +69,14 @@ async function ask(t: Trial, size: { events: number; identities: number }, when:
   const since = clock - DAY
   const relations = (names: string[]) => `WITH ${ingestionRelations(project, new Set(names)).join(",")}`
 
-  const steps: Answer[] = []
-  const start = Date.now()
-  let facts = 0
-  try {
-    const result = await foldRun(
-      async (sql) => {
-        const answer = await t.sql(sql)
-        steps.push(answer)
-        if (!answer.ok) throw new Error(`Basin SQL answered ${answer.status}`)
-        return answer.rows
-      },
-      { project, now: clock },
-    )
-    facts = result.facts.length
-  } catch {
-    // The failed statement is in `steps`.
-  }
-  const scanned = steps.every((step) => step.bytes !== null)
-    ? steps.reduce((sum, step) => sum + step.bytes!, 0) / 1e9
-    : null
-  report.measure(phase, `${when}: one fold run`, {
-    ...size,
-    facts,
-    seconds: round((Date.now() - start) / 1_000),
-    scannedGB: scanned === null ? null : round(scanned),
-    usdPerMonthHourly: scanned === null ? null : round(scanned * 720 * 0.0025),
-    statements: steps.map(brief),
-  })
-  const worked = steps.every((step) => step.ok) && facts === PENDING
+  const receipts = await t.sql(`SELECT COUNT(DISTINCT logical_id) AS n FROM product.changes_v1
+    WHERE project_id='${project}' AND tenant_id=project_id AND kind='receipt' AND logical_id LIKE 'public:pending-%'`)
   report.check(
     phase,
-    `${when}: the fold can run`,
-    worked,
-    `${PENDING} facts folded`,
-    worked ? facts : steps.map(brief),
+    `${when}: pending receipts are visible`,
+    Number(receipts.rows[0]?.n) === PENDING,
+    String(PENDING),
+    brief(receipts),
   )
 
   const daily = await t.sql(
@@ -137,16 +109,11 @@ async function ask(t: Trial, size: { events: number; identities: number }, when:
   )
   report.measure(phase, `${when}: the same day from the raw table`, brief(floor))
 
-  const erasure: Answer[] = []
-  await members(
-    async (sql) => {
-      const answer = await t.sql(sql)
-      erasure.push(answer)
-      return answer.rows
-    },
-    project,
-    "user-5",
-  )
+  const erasure = [
+    await t.sql(
+      `SELECT distinct_id FROM waymark.links WHERE project_id='${project}' AND person_id='user-5' LIMIT 513`,
+    ),
+  ]
   report.check(
     phase,
     `${when}: an erasure can find someone's devices`,
@@ -180,8 +147,7 @@ export async function scale(t: Trial, state: RunState) {
     const sent = (Date.now() - start) / 1_000
     const want = {
       events: step.events,
-      identities: step.identities * 2,
-      identity_facts: step.identities + PENDING,
+      identities: step.identities,
     }
     const seen: Record<string, number> = {}
     await t.until(t.sizes.commitMinutes, async () => {

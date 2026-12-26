@@ -26,3 +26,5 @@ export type Fact = {
   occurred_at_ms: number
   value: number
 }
+export { schemas, scopeKey, change } from "@waystone/alchemy-product/Contracts"
+export { foldLinks, reduceTraits, Identity } from "@waystone/alchemy-product/Identity"

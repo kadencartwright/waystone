@@ -8,7 +8,6 @@ await writeFile(
   JSON.stringify(
     {
       mode: read("TRIAL_MODE"),
-      ingest: new URL(read("TRIAL_INGEST")).origin,
       flags: new URL(read("TRIAL_FLAGS")).origin,
       probe: new URL(read("TRIAL_PROBE")).origin,
       warehouse: read("TRIAL_WAREHOUSE"),

@@ -3,16 +3,9 @@ import { CommandExecutor, CommandExecutorLive } from "alchemy/Command"
 import * as LocalProvider from "alchemy/Local/LocalProvider"
 import * as Cloudflare from "@alchemy.run/cloudflare"
 import { Config, Data, Effect, Layer, Option, Schema, Stream, type Redacted } from "effect"
-import {
-  denialFields,
-  eventFields,
-  factFields,
-  identityFactFields,
-  identityFields,
-  linkFields,
-  repeatFields,
-} from "@waystone/protocol/contract"
-import { datasetFields } from "./infra-lake.ts"
+import { describe, icebergScript } from "@alchemy.run/cloudflare/Basin/Local"
+import { schemas as product } from "@waystone/alchemy-product/Contracts"
+import { Dataset } from "@waystone/infra/ingestion"
 
 type Properties = {
   warehouse: string
@@ -36,7 +29,7 @@ export default LocalProvider.make(
     return {
       start: Effect.fn("LocalBasin.start")(function* ({ news, invalidate }) {
         const child = yield* spawn({
-          command: "uv run --no-project ../../scripts/local-basin.py",
+          command: `uv run --script "${icebergScript}"`,
           env: {
             WAREHOUSE: news.warehouse,
             TOKEN: news.token,
@@ -67,16 +60,8 @@ export default LocalProvider.make(
   }),
 ).pipe(Layer.provide(CommandExecutorLive()))
 
-const schemas = {
-  events: eventFields,
-  identity_facts: identityFactFields,
-  identities: identityFields,
-  links: linkFields,
-  denials: denialFields,
-  repeats: repeatFields,
-  facts: factFields,
-  datasets: datasetFields,
-}
+const tables = { ...product, datasets_v1: Dataset }
+const schemas = describe(tables)
 
 // The streams and the SQL endpoint of a lake that exists only on this machine.
 export const localLake = Effect.fn("LocalLake")(function* ({
@@ -99,7 +84,14 @@ export const localLake = Effect.fn("LocalLake")(function* ({
     dev: { host: "127.0.0.1", port: 1339 },
     env: { TOKEN: token, ORIGIN: service.origin },
   })
-  const stream = (table: keyof typeof schemas) =>
+  const stream = (table: keyof typeof tables) =>
     Cloudflare.WorkerEntrypoint(sql, { entrypoint: "Stream", props: { table } })
-  return { sql, stream }
+  return {
+    sql,
+    events: stream("events_v1"),
+    changes: stream("changes_v1"),
+    datasets: stream("datasets_v1"),
+    warehouse,
+    sqlToken: token,
+  }
 })

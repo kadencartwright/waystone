@@ -27,7 +27,7 @@ export interface Environment {
   SQL_TOKEN: string;
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
-export const primary = (env: Environment): AtomicDatabase => ({
+export const primary = (env: Pick<Environment, "PRODUCT_DB">): AtomicDatabase => ({
   async batch(statements) {
     const session = env.PRODUCT_DB.withSession("first-primary");
     const replies = await session.batch(
@@ -39,7 +39,13 @@ export const primary = (env: Environment): AtomicDatabase => ({
   },
 });
 /** Dev receives only an isolated D1 SQLite lake. No production bindings or tokens are requested. */
-export function bindings(env: Environment): Lake {
+export function bindings(
+  env: Pick<
+    Environment,
+    "LOCAL_LAKE" | "ACCOUNT" | "BUCKET" | "WAREHOUSE" | "SQL_TOKEN" | "events_v1" | "changes_v1"
+  >,
+  transport?: Parameters<typeof makeSql>[1],
+): Lake {
   const local = env.LOCAL_LAKE;
   if (!local && (!env.ACCOUNT || !env.BUCKET || !env.WAREHOUSE || !env.SQL_TOKEN))
     throw new Error("Missing lake binding");
@@ -53,7 +59,7 @@ export function bindings(env: Environment): Lake {
       })
     : makeSql(
         { accountId: env.ACCOUNT, bucketName: env.BUCKET, name: env.WAREHOUSE },
-        sqlHttpTransport(Redacted.make(env.SQL_TOKEN)),
+        transport ?? sqlHttpTransport(Redacted.make(env.SQL_TOKEN)),
       );
   return {
     sql,

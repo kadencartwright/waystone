@@ -54,3 +54,6 @@ overrides:
 # incompatible optional tarballs as directories during frozen installs.
 ignoredOptionalDependencies:
   - '@alchemy.run/symbolic-*'
+
+patchedDependencies:
+  "@alchemy.run/cloudflare@2.0.0-beta.88": patches/basin-host.patch

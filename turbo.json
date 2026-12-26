@@ -70,8 +70,8 @@
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/apps/ingest/sql/**",
-        "$TURBO_ROOT$/scripts/local-basin.py"
+        "$TURBO_ROOT$/packages/alchemy-product/test/compat/sql/**",
+        "$TURBO_ROOT$/vendor/alchemy/alchemy.run-cloudflare-*.tgz"
       ]
     },
     "@waystone/mcp#test": {

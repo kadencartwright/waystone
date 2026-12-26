@@ -2,20 +2,19 @@
 // laptop are mostly the laptop's network. These are not.
 import { DurableObject } from "cloudflare:workers"
 import type { SubtleCrypto as WorkerCrypto } from "@cloudflare/workers-types"
-import type { Change, Profile } from "@waystone/protocol/profile"
-import { profileName } from "@waystone/protocol/traits"
+import { change, scopeKey } from "@waystone/alchemy-product/Contracts"
+import type { Cell } from "@waystone/alchemy-product/Identity"
 import { copyRow, eventRow, factRow, identityRows } from "./synthetic.ts"
 
 type Send = { send(rows: unknown[]): Promise<void> }
 interface Env {
   TOKEN: string
   FLAGS: Fetcher
-  PROFILES: DurableObjectNamespace<Profile>
+  PRODUCT_DB: D1Database
+  ADMIN: string
   RUNNER: DurableObjectNamespace<Runner>
   EVENTS: Send
-  IDENTITIES: Send
-  IDENTITY_FACTS: Send
-  REPEATS: Send
+  CHANGES: Send
 }
 
 type Ids = { project: string; ids: string[]; concurrency: number }
@@ -84,13 +83,7 @@ const MAX_SEND = 4_000_000 // A stream accepts 5 MB per request.
 
 async function write(env: Env, input: Extract<ProbeRequest, { op: "rows" }>) {
   const { table, project, from, count, users, now, bytes } = input
-  const target = {
-    events: env.EVENTS,
-    copies: env.EVENTS,
-    identities: env.IDENTITIES,
-    facts: env.IDENTITY_FACTS,
-    pending: env.IDENTITY_FACTS,
-  }[table]
+  const target = table === "events" || table === "copies" ? env.EVENTS : env.CHANGES
   let batch: unknown[] = []
   let size = 0
   let sent = 0
@@ -112,7 +105,29 @@ async function write(env: Env, input: Extract<ProbeRequest, { op: "rows" }>) {
           : table === "identities"
             ? identityRows(project, n, now)
             : [factRow(project, n, now, table === "pending")]
-    for (const row of rows) {
+    for (const original of rows) {
+      const row =
+        "uuid" in original
+          ? {
+              ...original,
+              tenant_id: project,
+              subject: original.distinct_id,
+              wire_rev: 1,
+              payload_digest: original.uuid,
+            }
+          : {
+              ...change(
+                { project, tenant: project },
+                "kind" in original && original.kind === "profile" ? "profile" : "receipt",
+                original.fact_id + ("kind" in original ? ":" + original.kind : ""),
+                original.distinct_id,
+                n + 1,
+                original.occurred_at_ms,
+              ),
+              payload_json:
+                "properties_json" in original ? original.properties_json : JSON.stringify(original),
+            }
+
       const length = JSON.stringify(row).length + 1
       if (size + length > MAX_SEND) await flush()
       batch.push(row)
@@ -123,20 +138,24 @@ async function write(env: Env, input: Extract<ProbeRequest, { op: "rows" }>) {
   return { rows: sent, bytes: total }
 }
 
-async function subscribe(profile: DurableObjectStub<Profile>, id: string) {
-  const change: Change = {
-    id: "trial:" + id,
-    seq: 0,
-    event: "$set",
-    identified: true,
-    at: Date.now(),
-    set: { plan: "pro" },
-    setOnce: {},
-    unset: [],
-    explicit: true,
+async function update(env: Env, project: string, id: string, erase = false) {
+  const request = async (path: string, body?: unknown, key = env.ADMIN) => {
+    const response = await env.FLAGS.fetch(`https://flags.invalid/v1/${project}/${path}`, {
+      method: body ? "POST" : "GET",
+      headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    })
+    if (!response.ok) throw Error("Profile request failed")
+    return response.json<{ key: string }>()
   }
-  await profile.apply([change])
-  await profile.confirm([change.id])
+  if (erase) return request("privacy", { op: "erase", id, confirmed: true })
+  const { key } = await request("key")
+  await request(
+    "capture",
+    { context: { id }, event: "$set", uuid: crypto.randomUUID(), properties: { $set: { plan: "pro" } } },
+    key,
+  )
+  await request("exports", { op: "flush" })
 }
 
 type Check = { project: string; key: string; fresh?: boolean }
@@ -191,16 +210,18 @@ async function run(request: Request, env: Env): Promise<unknown> {
       return { colo: request.cf?.colo ?? "local" }
     case "create":
       return timed(input.ids, input.concurrency, async (id) => {
-        const profile = env.PROFILES.getByName(
-          profileName(input.project, id),
-          input.region ? { locationHint: input.region } : undefined,
-        )
-        await subscribe(profile, id)
+        await update(env, input.project, id)
       })
     case "read": {
       const traits: Record<string, unknown> = {}
       const result = await timed(input.ids, input.concurrency, async (id) => {
-        traits[id] = await env.PROFILES.getByName(profileName(input.project, id)).read()
+        const raw = await env.PRODUCT_DB.prepare("SELECT traits FROM profiles WHERE scope=? AND subject=?")
+          .bind(scopeKey({ project: input.project, tenant: input.project }), id)
+          .first<string>("traits")
+        const cells: [string, Cell][] = JSON.parse(raw ?? "[]")
+        traits[id] = Object.fromEntries(
+          cells.filter(([, cell]) => cell.op !== "unset").map(([k, cell]) => [k, cell.value]),
+        )
       })
       return { ...result, traits }
     }
@@ -208,15 +229,14 @@ async function run(request: Request, env: Env): Promise<unknown> {
       return input.region ? runner(input.region).evaluate(input) : evaluations(env, input)
     case "reach": {
       const { project, key, id, change, regions } = input
-      const profile = env.PROFILES.getByName(profileName(project, id))
-      if (change === "erase") await subscribe(profile, id)
+      if (change === "erase") await update(env, project, id)
       const [from, to] = change === "set" ? ["off", "on"] : ["on", "off"]
       const seen = regions.map((region) => runner(region).sees({ project, key }, id, from, to))
       // Let every region start asking before anything changes.
       await scheduler.wait(1_500)
       const start = Date.now()
-      if (change === "set") await subscribe(profile, id)
-      else await profile.erase()
+      if (change === "set") await update(env, project, id)
+      else await update(env, project, id, true)
       const done = Date.now()
       const at = await Promise.all(seen)
       return {
@@ -229,10 +249,21 @@ async function run(request: Request, env: Env): Promise<unknown> {
     case "repeats": {
       const { project: project_id, batch, rows } = input
       for (let i = 0; i < rows.length; i += 5_000)
-        await env.REPEATS.send(
+        await env.CHANGES.send(
           rows
             .slice(i, i + 5_000)
-            .map((row) => ({ project_id, kind: "event", ...row, through_ms: 0, batch })),
+            .map((row) => ({
+              ...change(
+                { project: project_id, tenant: project_id },
+                "repeat",
+                JSON.stringify([row.source, row.uuid]),
+                "",
+                batch,
+                0,
+              ),
+              repeat_source: row.source,
+              repeat_uuid: row.uuid,
+            })),
         )
       return { rows: rows.length }
     }
