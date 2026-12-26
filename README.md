@@ -10,7 +10,25 @@ Open the [interactive architecture walkthrough](docs/architecture.html) locally 
 
 ## Run locally
 
-Install Node 24.11.1 or newer in the Node 24 series, pnpm 11.20.0 and `uv`. From the repository root, run
+Install Node 24.11.1 or newer in the Node 24 series, pnpm 11.20.0, Bun and `uv`. This branch uses local Alchemy tarballs. Generate them before the first install and whenever the [manifest](vendor/alchemy/MANIFEST.json) changes.
+
+Use a separate Alchemy checkout at the manifest’s `upstreamBase`. If you already have the patched, built checkout, skip the subshell. Run from Waystone’s root with `ALCHEMY_SOURCE` pointing to the checkout.
+
+```sh
+patch="$PWD/patches/alchemy-primitives.patch"
+(
+  set -e
+  cd "$ALCHEMY_SOURCE"
+  git submodule update --init --checkout -- submodules/distilled
+  git apply "$patch"
+  pnpm install --frozen-lockfile
+  pnpm build:pkg
+  pnpm ensure:built
+)
+node scripts/vendor-alchemy.mjs --source "$ALCHEMY_SOURCE"
+```
+
+Then run
 
 ```sh
 pnpm install --frozen-lockfile
@@ -19,7 +37,7 @@ pnpm dev
 
 `pnpm dev` builds the console and starts [one Alchemy stack](apps/flags/alchemy.dev.ts) for the flags Worker, ingestion Worker, D1, Durable Objects, R2 and [local Iceberg](docs/iceberg.md#run-iceberg-locally). Alchemy starts and stops the warehouse process. On first use, `uv` can download Python 3.12 and the pinned packages. The pilot needs no cloud account or deployment credentials. Use synthetic data only.
 
-For an offline run after installing dependencies and warming the Python cache, use `UV_OFFLINE=1 pnpm dev`. pnpm checks for a matching install before running scripts. The [pinned Alchemy patch](patches/alchemy-disable-version-check.patch) lets local development and the local Alchemy tests disable the CLI’s npm version check. The Workers use loopback services and local storage. To rebuild the console while editing, run `pnpm --filter @waystone/console build --watch` in a second terminal.
+For an offline run after installing dependencies and warming the Python cache, use `UV_OFFLINE=1 pnpm dev`. pnpm checks for a matching install before running scripts. The [pinned Alchemy patch](patches/alchemy-primitives.patch) lets local development and the local Alchemy tests disable the CLI’s npm version check. The Workers use loopback services and local storage. To rebuild the console while editing, run `pnpm --filter @waystone/console build --watch` in a second terminal.
 
 Open the **console** URL from Alchemy with the **pilot** environment selected. In a private editor, open `apps/flags/.local/secrets.env` and copy just the value of `FLAGSTONE_LOCAL_ADMIN` into the sign-in form. Keep the file out of commits, terminal logs and screenshots.
 

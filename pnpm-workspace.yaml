@@ -1,6 +1,7 @@
 packages:
   - apps/*
   - packages/*
+  - examples/*
 
 # Never run an implicit install when starting a local service.
 verifyDepsBeforeRun: error
@@ -16,7 +17,35 @@ minimumReleaseAgeExclude:
 # Alchemy's runtime allows newer prereleases, but its Cloudflare preset pins rc.24.
 overrides:
   '@alchemy.run/cloudflare-runtime>unenv': 2.0.0-rc.24
-
-# This CLI release checks the npm registry even with telemetry disabled.
-patchedDependencies:
-  alchemy@2.0.0-beta.88: patches/alchemy-disable-version-check.patch
+  effect: 4.2.1
+  '@cloudflare/workers-types': 5.20261216.1
+  workerd: 1.20261216.1
+  miniflare: 5.20261216.0
+  '@alchemy.run/acme': file:vendor/alchemy/alchemy.run-acme-2.0.0-beta.88.tgz
+  '@alchemy.run/better-auth': file:vendor/alchemy/alchemy.run-better-auth-2.0.0-beta.88.tgz
+  '@alchemy.run/cloudflare': file:vendor/alchemy/alchemy.run-cloudflare-2.0.0-beta.88.tgz
+  '@alchemy.run/cloudflare-runtime': file:vendor/alchemy/alchemy.run-cloudflare-runtime-2.0.0-beta.88.tgz
+  '@alchemy.run/docker': file:vendor/alchemy/alchemy.run-docker-2.0.0-beta.88.tgz
+  '@alchemy.run/domain': file:vendor/alchemy/alchemy.run-domain-2.0.0-beta.88.tgz
+  '@alchemy.run/node-utils': file:vendor/alchemy/alchemy.run-node-utils-2.0.0-beta.88.tgz
+  '@alchemy.run/ontology': file:vendor/alchemy/alchemy.run-ontology-2.0.0-beta.88.tgz
+  '@alchemy.run/sigil': file:vendor/alchemy/alchemy.run-sigil-0.1.0-alpha.6.tgz
+  '@alchemy.run/sql': file:vendor/alchemy/alchemy.run-sql-2.0.0-beta.88.tgz
+  '@alchemy.run/stripe': file:vendor/alchemy/alchemy.run-stripe-2.0.0-beta.88.tgz
+  '@alchemy.run/symbolic': file:vendor/alchemy/alchemy.run-symbolic-2.0.0-beta.88.tgz
+  '@alchemy.run/symbolic-darwin-arm64': file:vendor/alchemy/alchemy.run-symbolic-darwin-arm64-2.0.0-beta.88.tgz
+  '@alchemy.run/symbolic-darwin-x64': file:vendor/alchemy/alchemy.run-symbolic-darwin-x64-2.0.0-beta.88.tgz
+  '@alchemy.run/symbolic-linux-arm64': file:vendor/alchemy/alchemy.run-symbolic-linux-arm64-2.0.0-beta.88.tgz
+  '@alchemy.run/symbolic-linux-x64': file:vendor/alchemy/alchemy.run-symbolic-linux-x64-2.0.0-beta.88.tgz
+  '@alchemy.run/symbolic-win32-x64': file:vendor/alchemy/alchemy.run-symbolic-win32-x64-2.0.0-beta.88.tgz
+  '@alchemy.run/test': file:vendor/alchemy/alchemy.run-test-2.0.0-beta.88.tgz
+  '@distilled.cloud/acme': file:vendor/alchemy/distilled.cloud-acme-1.0.0-rc.24.tgz
+  '@distilled.cloud/aws': file:vendor/alchemy/distilled.cloud-aws-1.0.0-rc.24.tgz
+  '@distilled.cloud/aws4signer': file:vendor/alchemy/distilled.cloud-aws4signer-1.0.0-rc.24.tgz
+  '@distilled.cloud/cloudflare': file:vendor/alchemy/distilled.cloud-cloudflare-1.0.0-rc.24.tgz
+  '@distilled.cloud/core': file:vendor/alchemy/distilled.cloud-core-1.0.0-rc.24.tgz
+  '@distilled.cloud/iceberg': file:vendor/alchemy/distilled.cloud-iceberg-1.0.0-rc.24.tgz
+  '@distilled.cloud/s3': file:vendor/alchemy/distilled.cloud-s3-1.0.0-rc.24.tgz
+  '@distilled.cloud/stripe': file:vendor/alchemy/distilled.cloud-stripe-1.0.0-rc.24.tgz
+  '@distilled.cloud/upload': file:vendor/alchemy/distilled.cloud-upload-1.0.0-rc.24.tgz
+  'alchemy': file:vendor/alchemy/alchemy-2.0.0-beta.88.tgz

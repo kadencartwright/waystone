@@ -35,7 +35,7 @@
   "devDependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.88",
     "@alchemy.run/sql": "2.0.0-beta.88",
-    "@cloudflare/workers-types": "5.20261210.1",
+    "@cloudflare/workers-types": "5.20261216.1",
     "@effect/platform-bun": "4.2.1",
     "@effect/platform-node": "4.2.1",
     "@openfeature/server-sdk": "1.23.0",
@@ -46,7 +46,7 @@
     "@waystone/server": "workspace:*",
     "alchemy": "2.0.0-beta.88",
     "esbuild": "0.28.2",
-    "miniflare": "5.20261208.1",
+    "miniflare": "5.20261216.0",
     "playwright": "1.66.0",
     "prettier": "3.10.2",
     "tsx": "4.23.16",

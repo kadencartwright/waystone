@@ -1,0 +1,146 @@
+{
+  "upstreamBase": "06c177dc828fb85995b1c682dd35c66d392c6150",
+  "patchSha256": "1bfb74332d62be8acc01bd47c9907e07148d9e76106117835eb600ebe6539f89",
+  "tarballs": [
+    {
+      "name": "@alchemy.run/acme",
+      "filename": "alchemy.run-acme-2.0.0-beta.88.tgz",
+      "sha256": "ae0e994f65c27b8a2e5c181c5abd7c505e827d263728f02ea40379eec8e8b8d3"
+    },
+    {
+      "name": "@alchemy.run/better-auth",
+      "filename": "alchemy.run-better-auth-2.0.0-beta.88.tgz",
+      "sha256": "5b49a8246e670c603afeeccae3a753c47bf0469269b672338d785fd9ffc11966"
+    },
+    {
+      "name": "@alchemy.run/cloudflare",
+      "filename": "alchemy.run-cloudflare-2.0.0-beta.88.tgz",
+      "sha256": "99697ea197299d47de8142335e9106458dcacaa6e3df56de5da0953329712339"
+    },
+    {
+      "name": "@alchemy.run/cloudflare-runtime",
+      "filename": "alchemy.run-cloudflare-runtime-2.0.0-beta.88.tgz",
+      "sha256": "f898d8235e1c7c7bb79da4826af1f65ba4c2eddc0e73acfd09b6db661bd574c7"
+    },
+    {
+      "name": "@alchemy.run/docker",
+      "filename": "alchemy.run-docker-2.0.0-beta.88.tgz",
+      "sha256": "c1916aa30bdef2f490045e96f2fbbbcfeb62feeed35eb588016b358ddaf94d07"
+    },
+    {
+      "name": "@alchemy.run/domain",
+      "filename": "alchemy.run-domain-2.0.0-beta.88.tgz",
+      "sha256": "2da22300fba9dc90f544ed289514241a1a6c1fb63f0c5969709fec18e99d1113"
+    },
+    {
+      "name": "@alchemy.run/node-utils",
+      "filename": "alchemy.run-node-utils-2.0.0-beta.88.tgz",
+      "sha256": "624908f5fd0302ff0ccd7cfed4efa52cbf6f19970d6dc911e1fa986953a28804"
+    },
+    {
+      "name": "@alchemy.run/ontology",
+      "filename": "alchemy.run-ontology-2.0.0-beta.88.tgz",
+      "sha256": "79f99581f2061aacb9bd9d6b8a4211529cccb37793b86a8836179656a8ec1842"
+    },
+    {
+      "name": "@alchemy.run/sigil",
+      "filename": "alchemy.run-sigil-0.1.0-alpha.6.tgz",
+      "sha256": "637fa668653bcab1dd1735e44a6d20ce612f2bdab9e6fdf08589a05063350e04"
+    },
+    {
+      "name": "@alchemy.run/sql",
+      "filename": "alchemy.run-sql-2.0.0-beta.88.tgz",
+      "sha256": "cf57c6566059733c5cf5057cc5566333943a4d87402a0c4ebe71815fd7e4f70b"
+    },
+    {
+      "name": "@alchemy.run/stripe",
+      "filename": "alchemy.run-stripe-2.0.0-beta.88.tgz",
+      "sha256": "acd7c1a28837cccda817e677f911c7a519a49989a5994e7ec41311cc39e6ef46"
+    },
+    {
+      "name": "@alchemy.run/symbolic",
+      "filename": "alchemy.run-symbolic-2.0.0-beta.88.tgz",
+      "sha256": "e5ee07e2f271041621597fa495d4952fc201326e8620e2595138e6c7e415b95d"
+    },
+    {
+      "name": "@alchemy.run/symbolic-darwin-arm64",
+      "filename": "alchemy.run-symbolic-darwin-arm64-2.0.0-beta.88.tgz",
+      "sha256": "9ae9c169490bd1a417ef7d5d03acf4fe49717dac0656f038dd9773021d2d51bd"
+    },
+    {
+      "name": "@alchemy.run/symbolic-darwin-x64",
+      "filename": "alchemy.run-symbolic-darwin-x64-2.0.0-beta.88.tgz",
+      "sha256": "605fff965f4c2f7f65cf8511c78e1135703170239bfd6f5f7196909d7c1c5085"
+    },
+    {
+      "name": "@alchemy.run/symbolic-linux-arm64",
+      "filename": "alchemy.run-symbolic-linux-arm64-2.0.0-beta.88.tgz",
+      "sha256": "1e0c658683346750b02b9e878c6fb9e69dec6c4bf554b5f36cca28640e349c12"
+    },
+    {
+      "name": "@alchemy.run/symbolic-linux-x64",
+      "filename": "alchemy.run-symbolic-linux-x64-2.0.0-beta.88.tgz",
+      "sha256": "a7d961e9573280fdab49c7e50486f9e63fa452ab08816bc9215db89e9779a1a5"
+    },
+    {
+      "name": "@alchemy.run/symbolic-win32-x64",
+      "filename": "alchemy.run-symbolic-win32-x64-2.0.0-beta.88.tgz",
+      "sha256": "10038c1fc6779348ef3cb0f1c030b5ef75449f4d9afae5c9bf82af54adb28f16"
+    },
+    {
+      "name": "@alchemy.run/test",
+      "filename": "alchemy.run-test-2.0.0-beta.88.tgz",
+      "sha256": "36501d6d4e3f3679bb1c139edd6bf17f3857b2e804fc9e8db16c4bb9b2a44133"
+    },
+    {
+      "name": "@distilled.cloud/acme",
+      "filename": "distilled.cloud-acme-1.0.0-rc.24.tgz",
+      "sha256": "7032e6c2ed9a8f303e7a3b19dbeeee83bce6a6a091cb62fa189c00f2171759e1"
+    },
+    {
+      "name": "@distilled.cloud/aws",
+      "filename": "distilled.cloud-aws-1.0.0-rc.24.tgz",
+      "sha256": "3bcd3ebf231f128e523a50510046603ba5b6ae428868cdfe2e8b429362c60f3d"
+    },
+    {
+      "name": "@distilled.cloud/aws4signer",
+      "filename": "distilled.cloud-aws4signer-1.0.0-rc.24.tgz",
+      "sha256": "5d68f3d0a931d83f05043336d5f5ec5e05d1bf341c82876bced10eb810cc5703"
+    },
+    {
+      "name": "@distilled.cloud/cloudflare",
+      "filename": "distilled.cloud-cloudflare-1.0.0-rc.24.tgz",
+      "sha256": "6289d6fb8c47d754ea6332b321cb8c11315fff10c60e50f5077be6d0069a5d91"
+    },
+    {
+      "name": "@distilled.cloud/core",
+      "filename": "distilled.cloud-core-1.0.0-rc.24.tgz",
+      "sha256": "b8cb55a7b636de0606a88eb48a2d9d1ef939266a04ed78c30f0ff3ea8919e95a"
+    },
+    {
+      "name": "@distilled.cloud/iceberg",
+      "filename": "distilled.cloud-iceberg-1.0.0-rc.24.tgz",
+      "sha256": "2cdc0fa352b5f7f5ba57683da457c1bb9278d334703d67e4f21e8ab52e661d04"
+    },
+    {
+      "name": "@distilled.cloud/s3",
+      "filename": "distilled.cloud-s3-1.0.0-rc.24.tgz",
+      "sha256": "662dfc2d51802f3af9d1e2e841d788a927dc25a4b12b3aa4056dc4790b2ef15e"
+    },
+    {
+      "name": "@distilled.cloud/stripe",
+      "filename": "distilled.cloud-stripe-1.0.0-rc.24.tgz",
+      "sha256": "e5a92502e2ffbf0d8cac394ed2f83d5a6960d2385aac9751a72564a0d740b430"
+    },
+    {
+      "name": "@distilled.cloud/upload",
+      "filename": "distilled.cloud-upload-1.0.0-rc.24.tgz",
+      "sha256": "fa53e49e9058231c062fcfceb0343564ce2ab752c789c36711e94689385bc55d"
+    },
+    {
+      "name": "alchemy",
+      "filename": "alchemy-2.0.0-beta.88.tgz",
+      "sha256": "102a6c635b37d2d9c62f07ec36a6d3331dac8c88e561e3c954fff33bddc4e713"
+    }
+  ]
+}

@@ -1,0 +1,1791 @@
+diff --git a/packages/alchemy-test/src/LocalFaults.ts b/packages/alchemy-test/src/LocalFaults.ts
+new file mode 100644
+index 00000000..0ffa7fec
+--- /dev/null
++++ b/packages/alchemy-test/src/LocalFaults.ts
+@@ -0,0 +1,43 @@
++import * as Context from "effect/Context";
++import * as Layer from "effect/Layer";
++
++/** Per-test deterministic failures, with no global clock or fetch patch. */
++export function localFaults(start = 0) {
++  let time = start;
++  const faults = new Set<"busy" | "reset" | "interrupted">();
++  return {
++    now: () => time,
++    advance(ms: number) {
++      if (ms < 0 || !Number.isSafeInteger(ms)) throw new RangeError();
++      time += ms;
++    },
++    inject: (kind: "busy" | "reset" | "interrupted") => {
++      faults.add(kind);
++    },
++    async batch<T>(run: () => Promise<T>) {
++      if (faults.delete("busy")) throw new Error("SQLITE_BUSY");
++      return run();
++    },
++    checkpoint() {
++      if (faults.delete("reset")) throw new Error("Object reset");
++    },
++    response(text: string) {
++      if (!faults.delete("interrupted")) return new Response(text);
++      return new Response(
++        new ReadableStream({
++          start(c) {
++            c.enqueue(new TextEncoder().encode(text.slice(0, 5)));
++          },
++          pull(c) {
++            c.error(new Error("Interrupted"));
++          },
++        }),
++      );
++    },
++  };
++}
++export class LocalFaults extends Context.Service<LocalFaults, ReturnType<typeof localFaults>>()(
++  "alchemy/test/LocalFaults",
++) {
++  static layer = (start = 0) => Layer.sync(LocalFaults, () => localFaults(start));
++}
+diff --git a/packages/alchemy-test/src/index.ts b/packages/alchemy-test/src/index.ts
+index e4ef66ca..02d0d523 100644
+--- a/packages/alchemy-test/src/index.ts
++++ b/packages/alchemy-test/src/index.ts
+@@ -56,3 +56,4 @@ export type {
+   TestBody,
+   TestCase,
+ } from "./Model.ts";
++export * from "./LocalFaults.ts";
+diff --git a/packages/alchemy/src/Cli/checkVersion.ts b/packages/alchemy/src/Cli/checkVersion.ts
+index b2430891..4734f564 100644
+--- a/packages/alchemy/src/Cli/checkVersion.ts
++++ b/packages/alchemy/src/Cli/checkVersion.ts
+@@ -104,6 +104,7 @@ const refreshDistTags = Effect.fn(function* (cachePath: string) {
+  * {@link SYNC_WAIT}. Best-effort: every failure is swallowed silently.
+  */
+ export const checkLatestVersion = Effect.gen(function* () {
++  if (process.env.ALCHEMY_DISABLE_VERSION_CHECK === "1") return;
+   const path = yield* Path.Path;
+   const { dotAlchemy } = yield* AlchemyContext;
+   const cachePath = path.join(dotAlchemy, CACHE_FILE);
+diff --git a/packages/alchemy/src/Workers/Workerd/D1.ts b/packages/alchemy/src/Workers/Workerd/D1.ts
+index ca2d81bc..6c5c18b8 100644
+--- a/packages/alchemy/src/Workers/Workerd/D1.ts
++++ b/packages/alchemy/src/Workers/Workerd/D1.ts
+@@ -6,6 +6,7 @@
+  * @internal
+  */
+ import type * as runtime from "@cloudflare/workers-types";
++import * as Data from "effect/Data";
+ import * as Effect from "effect/Effect";
+ import type { RuntimeContext } from "../../RuntimeContext.ts";
+ 
+@@ -22,7 +23,7 @@ export class PreparedStatement {
+   constructor(
+     private readonly query: string,
+     private readonly binds: ReadonlyArray<unknown>,
+-    private readonly rawEff: Effect.Effect<runtime.D1Database>,
++    private readonly rawEff: Effect.Effect<Pick<runtime.D1Database, "prepare">>,
+   ) {}
+ 
+   /**
+@@ -73,7 +74,7 @@ export class PreparedStatement {
+    *
+    * @internal
+    */
+-  _build(raw: runtime.D1Database): runtime.D1PreparedStatement {
++  _build(raw: Pick<runtime.D1Database, "prepare">): runtime.D1PreparedStatement {
+     const stmt = raw.prepare(this.query);
+     return this.binds.length > 0 ? stmt.bind(...this.binds) : stmt;
+   }
+@@ -87,7 +88,49 @@ export class PreparedStatement {
+   }
+ }
+ 
++export interface SessionBookmark {
++  readonly handle: symbol;
++  readonly value: string;
++}
++export interface QuerySession extends Pick<QueryDatabaseClient, "prepare" | "batch"> {
++  getBookmark(): SessionBookmark | null;
++}
++
++export class D1SessionError extends Data.TaggedError("D1SessionError")<{
++  reason: "bookmark" | "unavailable" | "session";
++}> {}
++export function sessionFactory(raw: Effect.Effect<runtime.D1Database>) {
++  const handle = Symbol("D1");
++  return (
++    bookmark?: SessionBookmark | "first-primary" | "first-unconstrained",
++  ): Effect.Effect<QuerySession, D1SessionError, RuntimeContext> =>
++    Effect.flatMap(raw, (db) =>
++      Effect.try({
++        try: () => {
++          if (typeof bookmark === "object" && bookmark.handle !== handle)
++            throw new D1SessionError({ reason: "bookmark" });
++          if (!db.withSession) throw new D1SessionError({ reason: "unavailable" });
++          const session = db.withSession(
++            typeof bookmark === "object" ? bookmark.value : (bookmark ?? "first-primary"),
++          );
++          return {
++            prepare: (sql: string) => new PreparedStatement(sql, [], Effect.succeed(session)),
++            batch: <T = unknown>(stmts: PreparedStatement[]) =>
++              Effect.promise(() => session.batch<T>(stmts.map((s) => s._build(session)))),
++            getBookmark: () => {
++              const value = session.getBookmark();
++              return value ? { handle, value } : null;
++            },
++          };
++        },
++        catch: (cause) =>
++          cause instanceof D1SessionError ? cause : new D1SessionError({ reason: "session" }),
++      }),
++    );
++}
++
+ export interface QueryDatabaseClient {
++  withSession: ReturnType<typeof sessionFactory>;
+   /**
+    * An Effect that resolves to the raw underlying Cloudflare D1Database binding.
+    * Use this when you need direct access for libraries like Better Auth.
+@@ -118,6 +161,7 @@ export const makeD1Client = (env: Record<string, any>, name: string): QueryDatab
+   const rawEff = Effect.sync(() => (env as Record<string, runtime.D1Database>)[name]!);
+   return {
+     raw: rawEff,
++    withSession: sessionFactory(rawEff),
+     prepare: (query: string) => new PreparedStatement(query, [], rawEff),
+     exec: (query: string) => Effect.flatMap(rawEff, (raw) => Effect.promise(() => raw.exec(query))),
+     batch: <T = unknown>(statements: PreparedStatement[]) =>
+diff --git a/packages/cloudflare/package.json b/packages/cloudflare/package.json
+index a3587338..dd5e7e7b 100644
+--- a/packages/cloudflare/package.json
++++ b/packages/cloudflare/package.json
+@@ -22,6 +22,7 @@
+     "directory": "packages/cloudflare"
+   },
+   "files": [
++    "scripts/local-basin.py",
+     "lib",
+     "src"
+   ],
+diff --git a/packages/cloudflare/scripts/local-basin.py b/packages/cloudflare/scripts/local-basin.py
+new file mode 100644
+index 00000000..ad7792a6
+--- /dev/null
++++ b/packages/cloudflare/scripts/local-basin.py
+@@ -0,0 +1,372 @@
++# /// script
++# requires-python = "==3.12.*"
++# dependencies = [
++#   "pyiceberg[pyarrow,sql-sqlite]==0.12.0",
++#   "pyarrow==26.0.1",
++#   "datafusion==55.0.0",
++# ]
++# ///
++"""Local bindings for Basin streams and SQL. Started by the Alchemy dev stack."""
++
++import hmac
++import json
++import math
++import os
++import re
++import sqlite3
++import sys
++import time
++from datetime import date, datetime, timezone
++from http.server import BaseHTTPRequestHandler, HTTPServer
++from pathlib import Path
++
++import pyarrow as pa
++import pyarrow.compute as pc
++from datafusion import SQLOptions, SessionConfig, SessionContext, udf
++from pyiceberg.catalog.sql import SqlCatalog
++
++
++ARRIVED = "__ingest_ts"
++TYPES = {
++    "bool": pa.bool_(),
++    "int64": pa.int64(),
++    "float64": pa.float64(),
++    "string": pa.large_string(),
++}
++READ_ONLY = SQLOptions().with_allow_ddl(False).with_allow_dml(False).with_allow_statements(False)
++
++
++def unique_object(pairs):
++    obj = dict(pairs)
++    if len(obj) != len(pairs):
++        raise ValueError("Duplicate JSON key")
++    return obj
++
++
++def valid(kind, value):
++    if kind == "int64":
++        return type(value) is int and abs(value) < 2**53
++    if kind == "float64":
++        return type(value) in (int, float) and math.isfinite(value)
++    if kind == "bool":
++        return type(value) is bool
++    return type(value) is str
++
++
++# Match the Basin JSON extension's scalar union. Nested containers stay encoded
++# so they can be returned as cells or passed to a subsequent JSON accessor.
++JSON_TYPES = {
++    "null": pa.null(), "bool": pa.bool_(), "int": pa.int64(), "float": pa.float64(),
++    "str": pa.string(), "array": pa.string(), "object": pa.string(),
++}
++JSON_UNION = pa.sparse_union([pa.field(name, kind) for name, kind in JSON_TYPES.items()])
++JSON_FUNCTIONS = {
++    "json_get": JSON_UNION,
++    "json_get_json": pa.string(),
++    "json_contains": pa.bool_(),
++    "json_as_text": pa.string(),
++    **{"json_get_" + name: JSON_TYPES[name] for name in ("str", "int", "float", "bool")},
++}
++MISSING = object()
++
++
++def lookup(payload, path):
++    try:
++        value = json.loads(payload)
++        for key in path:
++            if isinstance(value, dict):
++                value = value[key]
++            elif isinstance(value, list) and re.fullmatch(r"-?[0-9]+", key):
++                value = value[int(key)]
++            else:
++                return MISSING
++        return value
++    except (LookupError, ValueError, RecursionError):
++        return MISSING
++
++
++def extract(name, payload, *path):
++    if payload is None or None in path:
++        return None
++    value = lookup(payload, path)
++    if name == "json_contains":
++        return value is not MISSING
++    if value is MISSING or value is None:
++        return None
++    if name == "json_get_int":
++        if type(value) is float and value.is_integer():
++            value = int(value)
++        return value if type(value) is int and -(2**63) <= value < 2**63 else None
++    if name == "json_get_float":
++        return value if valid("float64", value) else None
++    if name == "json_get_bool":
++        return value if type(value) is bool else None
++    if name == "json_get_str":
++        return value if type(value) is str else None
++    if name == "json_get_json" or (name == "json_as_text" and type(value) is not str):
++        return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
++    return value
++
++
++def json_union(values):
++    kinds = {type(None): 0, bool: 1, int: 2, float: 3, str: 4, list: 5, dict: 6}
++    ids = [kinds[type(value)] for value in values]
++    columns = [[None] * len(values) for _ in JSON_TYPES]
++    for i, (value, tag) in enumerate(zip(values, ids, strict=True)):
++        columns[tag][i] = json.dumps(value, separators=(",", ":")) if tag >= 5 else value
++    return pa.UnionArray.from_sparse(
++        pa.array(ids, type=pa.int8()),
++        [pa.array(col, type=kind) for col, kind in zip(columns, JSON_TYPES.values(), strict=True)],
++        list(JSON_TYPES),
++    )
++
++
++def json_getter(name, arity, alias):
++    result = JSON_FUNCTIONS[name]
++
++    def evaluate(*arrays):
++        rows = zip(*(a.to_pylist() for a in arrays), strict=True)
++        values = [extract(name, *row) for row in rows]
++        return json_union(values) if name == "json_get" else pa.array(values, type=result)
++
++    return udf(evaluate, [pa.string()] * arity, result, "immutable", alias)
++
++
++# The Python DataFusion API requires one fixed input signature per UDF name.
++# Specialize by argument count using the already-scoped, generated SQL. Ignore
++# delimiters inside quoted identifiers/literals and calls nested in arguments.
++TOKENS = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|\b\w+\b(?=\s*\()|[(),]""")
++
++
++def register_json(context, sql):
++    stack = []
++    functions = {}
++    replacements = {}
++    candidate = None
++    for match in TOKENS.finditer(sql):
++        token = match[0].lower()
++        if token == "(":
++            stack.append([candidate, 1])
++        elif token == "," and stack:
++            stack[-1][1] += 1
++        elif token == ")" and stack:
++            call, arity = stack.pop()
++            if call:
++                name = call[0].lower()
++                # A nested get is another JSON accessor's input. Pass the raw
++                # document instead of implicitly casting Arrow's union to text.
++                if name == "json_get" and stack and stack[-1][0] and stack[-1][1] == 1:
++                    name = "json_get_json"
++                alias = name if arity == 2 else f"{name}_{arity}"
++                functions[alias] = (name, arity)
++                replacements[call.start()] = alias
++        candidate = match if token in JSON_FUNCTIONS else None
++    for alias, (name, arity) in functions.items():
++        context.register_udf(json_getter(name, arity, alias))
++    return TOKENS.sub(lambda m: replacements.get(m.start(), m[0]), sql)
++
++
++def result_rows(table):
++    # Arrow's Python datetime conversion cannot represent nanosecond values.
++    # String formatting in Arrow itself retains all nine digits without pandas.
++    for i, field in enumerate(table.schema):
++        if pa.types.is_timestamp(field.type) and field.type.unit == "ns":
++            column = pc.replace_substring(table.column(i).cast(pa.string()), " ", "T")
++            table = table.set_column(i, field.name, column)
++    return table.to_pylist()
++
++
++class Warehouse:
++    def __init__(self, root, schemas, delay_ms):
++        if not isinstance(schemas, dict) or not schemas:
++            raise ValueError("Invalid local stream list")
++        self.schemas = {}
++        for table, fields in schemas.items():
++            if not isinstance(fields, dict) or not re.fullmatch("[a-z][a-z0-9_]*", table):
++                raise ValueError("Invalid table")
++            if any(
++                not re.fullmatch("[a-z][a-z0-9_]*", name) or kind.rstrip("?") not in TYPES
++                for name, kind in fields.items()
++            ):
++                raise ValueError("Invalid stream field")
++            self.schemas[table] = pa.schema(
++                [pa.field(name, TYPES[kind.rstrip("?")], nullable=kind.endswith("?")) for name, kind in fields.items()]
++                # Cloudflare adds the arrival time to every row it stores, so
++                # two deliveries of one row are never identical.
++                + [pa.field(ARRIVED, pa.timestamp("us", tz="UTC"))]
++            )
++        self.fields = schemas
++        root.mkdir(mode=0o700, parents=True, exist_ok=True)
++        # SQLite tracks Iceberg metadata pointers. Iceberg commits the actual rows to Parquet.
++        self.catalog = SqlCatalog(
++            "local", uri=f"sqlite:///{root}/catalog.db", warehouse=root.as_uri()
++        )
++        self.catalog.create_namespace_if_not_exists("product")
++        for table, schema in self.schemas.items():
++            current = self.catalog.create_table_if_not_exists(("product", table), schema=schema)
++            if ARRIVED not in current.schema().column_names:
++                with current.update_schema() as update:
++                    update.union_by_name(schema)
++            if not schema.equals(current.schema().as_arrow()):
++                raise ValueError(f"Existing local Iceberg schema differs for {table}")
++
++        # Keep acknowledged sends across Alchemy restarts. Replaying a crash
++        # between an Iceberg append and queue deletion is at-least-once.
++        self.delay_ms = delay_ms
++        self.queue = sqlite3.connect(root / "pending.db")
++        self.queue.execute("CREATE TABLE IF NOT EXISTS pending (due INTEGER, stream TEXT, body BLOB)")
++
++    def accept(self, table, rows, body):
++        if not isinstance(rows, list) or not rows:
++            raise ValueError("Expected a nonempty stream batch")
++        due = time.time_ns() // 1_000_000 + self.delay_ms
++        with self.queue:
++            self.queue.execute("INSERT INTO pending VALUES (?, ?, ?)", (due, table, body))
++
++    def commit_ready(self):
++        now = time.time_ns() // 1_000_000
++        for key, table, body in self.queue.execute(
++            "SELECT rowid, stream, body FROM pending WHERE due <= ? ORDER BY rowid LIMIT 16", (now,)
++        ):
++            fields = self.fields[table]
++            rows = json.loads(body)
++            # Schema rejection happens after acceptance, independently per row.
++            valid_rows = [
++                row for row in rows if isinstance(row, dict) and row.keys() == fields.keys()
++                and all(((kind.endswith("?") and row[name] is None) or valid(kind.rstrip("?"), row[name])) for name, kind in fields.items())
++            ]
++            if dropped := len(rows) - len(valid_rows):
++                print(f"Local Basin rejected {dropped} invalid {table} rows", file=sys.stderr)
++            if valid_rows:
++                arrived = datetime.now(timezone.utc)
++                valid_rows = [{**row, ARRIVED: arrived} for row in valid_rows]
++                batch = pa.Table.from_pylist(valid_rows, schema=self.schemas[table])
++                self.catalog.load_table(("product", table)).append(batch)
++            with self.queue:
++                self.queue.execute("DELETE FROM pending WHERE rowid = ?", (key,))
++
++    def query(self, sql):
++        if not isinstance(sql, str) or not re.match(r"\s*(SELECT|WITH)\b", sql, re.I):
++            raise ValueError("Expected a read query")
++        context = SessionContext(SessionConfig().with_information_schema(False))
++        context.sql("CREATE SCHEMA product").collect()
++        sql = register_json(context, sql)
++        # Basin's clock is fixed per query and quantized to 10 ms.
++        instant = pa.array([time.time_ns() // 10_000_000 * 10_000_000], type=pa.timestamp("ns"))
++        context.register_udf(udf(lambda: instant, [], instant.type, "stable", "now"))
++        # Bind the latest committed snapshots for each query, including schema-only tables.
++        for name in self.schemas:
++            table = self.catalog.load_table(("product", name))
++            data = table.scan().to_arrow()
++            batches = data.to_batches() or [pa.RecordBatch.from_pylist([], schema=data.schema)]
++            context.register_record_batches("product." + name, [batches])
++        return result_rows(context.sql(sql, options=READ_ONLY).to_arrow_table())
++
++
++def encode_scalar(value):
++    if isinstance(value, date):
++        return value.isoformat()
++    raise ValueError("Unsupported SQL result")
++
++
++class BasinServer(HTTPServer):
++    def service_actions(self):
++        # Serve requests and commit on one thread so each query sees snapshots.
++        try:
++            self.lake.commit_ready()
++        except Exception:
++            # Keep the send queued and never log SQL or row contents.
++            print("Local Basin commit failed, retrying", file=sys.stderr)
++
++
++class Handler(BaseHTTPRequestHandler):
++    timeout = 30
++
++    def log_message(self, *_):
++        # Request URLs, headers and bodies may contain local credentials or user data.
++        pass
++
++    def respond(self, status, body=b""):
++        self.send_response(status)
++        self.send_header("Content-Type", "application/json")
++        self.send_header("Content-Length", str(len(body)))
++        self.end_headers()
++        self.wfile.write(body)
++
++    def do_POST(self):
++        authorization = self.headers.get_all("Authorization", [])
++        if len(authorization) != 1 or not hmac.compare_digest(
++            authorization[0].encode(), self.server.bearer
++        ):
++            return self.respond(403)
++        # Compare the original request target, before http.server normalizes leading slashes.
++        target = self.requestline.split()[1]
++        if target.startswith("/head/") and target[6:] in self.server.lake.schemas:
++            snapshot = self.server.lake.catalog.load_table(("product", target[6:])).current_snapshot()
++            return self.respond(200, json.dumps({"head": str(snapshot.snapshot_id) if snapshot else "0"}).encode())
++        if target != "/query" and target not in self.server.streams:
++            return self.respond(404)
++        lengths = self.headers.get_all("Content-Length", [])
++        if (
++            self.headers.get_content_type() != "application/json"
++            or "Transfer-Encoding" in self.headers
++            or len(lengths) != 1
++            or not re.fullmatch(r"[0-9]{1,8}", lengths[0])
++            or int(lengths[0]) <= 0
++        ):
++            return self.respond(400)
++        length = int(lengths[0])
++        if length > 16 * 1024 * 1024:
++            return self.respond(413)
++        try:
++            # Drain the bounded request before responding, otherwise the client
++            # can see a broken pipe instead of a stream limit error.
++            body = self.rfile.read(length)
++            if len(body) != length:
++                return self.respond(400)
++            if target in self.server.streams and length > 5_000_000:
++                return self.respond(413)
++            payload = json.loads(body.decode("utf-8"), object_pairs_hook=unique_object)
++            if target in self.server.streams:
++                self.server.lake.accept(self.server.streams[target], payload, body)
++                return self.respond(204)
++            if (
++                not isinstance(payload, dict)
++                or payload.keys() != {"warehouse", "query"}
++                or payload["warehouse"] != self.server.warehouse
++            ):
++                return self.respond(400)
++            rows = self.server.lake.query(payload["query"])
++            reply = json.dumps(
++                {"success": True, "result": {"rows": rows}},
++                default=encode_scalar,
++                allow_nan=False,
++                separators=(",", ":"),
++            ).encode()
++        except (ValueError, OverflowError, RecursionError):
++            return self.respond(400)
++        except Exception:
++            # Never relay SQL, catalog paths or row contents in errors.
++            return self.respond(500)
++        self.respond(200, reply)
++
++
++def main():
++    token = os.environ["TOKEN"]
++    warehouse = os.environ.get("WAREHOUSE", "00000000000000000000000000000000_local-local")
++    if not re.fullmatch(r"[!-~]+", token) or not warehouse.strip():
++        raise ValueError("Missing local Basin credentials")
++    fields = json.loads(os.environ["SCHEMAS"], object_pairs_hook=unique_object)
++    lake = Warehouse(Path(".local/iceberg").resolve(), fields, int(os.environ["COMMIT_DELAY_MS"]))
++    # Serialize local writes and snapshot selection. Never listen outside loopback.
++    with BasinServer(("127.0.0.1", 0), Handler) as server:
++        server.lake = lake
++        server.warehouse = warehouse
++        server.streams = {"/append/" + name: name for name in fields}
++        server.bearer = ("Bearer " + token).encode()
++        print(f"http://127.0.0.1:{server.server_port}", flush=True)
++        server.serve_forever()
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/packages/cloudflare/src/Basin/CatalogHead.ts b/packages/cloudflare/src/Basin/CatalogHead.ts
+new file mode 100644
+index 00000000..a2680633
+--- /dev/null
++++ b/packages/cloudflare/src/Basin/CatalogHead.ts
+@@ -0,0 +1,13 @@
++import * as Iceberg from "@distilled.cloud/iceberg";
++import * as Effect from "effect/Effect";
++
++/** An optimization hint. A snapshot never certifies the presence of a batch. */
++export const CatalogHead = (namespace: string, table: string) =>
++  Iceberg.loadTable({ namespace, table }).pipe(
++    Effect.map(({ metadata, metadata_location }) => ({
++      snapshotId: metadata.current_snapshot_id,
++      timestampMs: metadata.snapshots?.find((s) => s.snapshot_id === metadata.current_snapshot_id)
++        ?.timestamp_ms,
++      metadataLocation: metadata_location,
++    })),
++  );
+diff --git a/packages/cloudflare/src/Basin/Channel.ts b/packages/cloudflare/src/Basin/Channel.ts
+new file mode 100644
+index 00000000..6ccb9be3
+--- /dev/null
++++ b/packages/cloudflare/src/Basin/Channel.ts
+@@ -0,0 +1,76 @@
++import type { Input } from "alchemy";
++import * as Output from "alchemy/Output";
++import * as Effect from "effect/Effect";
++import type * as Redacted from "effect/Redacted";
++import type * as Schema from "effect/Schema";
++import { Pipeline } from "../Pipelines/Pipeline.ts";
++import { Sink } from "../Pipelines/Sink.ts";
++import { Stream } from "../Pipelines/Stream.ts";
++import { streamFieldsFromSchema } from "../Pipelines/StreamSchema.ts";
++import type { DataCatalog } from "../R2/DataCatalog.ts";
++import { toTableSchema } from "./internal/schema.ts";
++import type { TableSchemaInput } from "./Table.ts";
++
++/** A channel only projects flat scalar records. The sink owns table creation. */
++export function checkChannel(schema: Schema.Schema<unknown>, table: TableSchemaInput = schema) {
++  const fields = streamFieldsFromSchema(schema);
++  const columns = toTableSchema(table).fields;
++  const types: Record<string, string> = {
++    string: "string",
++    bool: "boolean",
++    int32: "int",
++    int64: "long",
++    float32: "float",
++    float64: "double",
++    binary: "binary",
++  };
++  if (
++    columns.length !== fields.length ||
++    fields.some((field, i) => {
++      const col = columns[i];
++      return (
++        col.name !== field.name ||
++        types[field.type] !== col.type ||
++        !!field.required !== !!col.required
++      );
++    })
++  )
++    throw new Error("Stream and Iceberg column types, order or nullability differ");
++  return fields;
++}
++export interface ChannelOptions {
++  name: string;
++  namespace: string;
++  catalog: DataCatalog;
++  token: Input<Redacted.Redacted<string>>;
++  intervalSeconds?: number;
++  destination?: TableSchemaInput;
++}
++export const Channel = <S extends Schema.Schema<unknown>>(
++  id: string,
++  schema: S,
++  opts: ChannelOptions,
++) =>
++  Effect.gen(function* () {
++    checkChannel(schema, opts.destination);
++    const stream = yield* Stream(id + "Stream", {
++      http: false,
++      workerBinding: { enabled: true },
++      schema,
++    });
++    const sink = yield* Sink(id + "Sink", {
++      type: "basin_catalog",
++      catalog: opts.catalog,
++      token: opts.token,
++      table: { namespace: opts.namespace, name: opts.name },
++      format: { type: "parquet", compression: "zstd" },
++      rollingPolicy: { intervalSeconds: opts.intervalSeconds ?? 300 },
++    });
++    const pipeline = yield* Pipeline(id + "Pipeline", {
++      sql: Output.interpolate`INSERT INTO ${sink.name} SELECT * FROM ${stream.name}`,
++    });
++    return { stream, sink, pipeline };
++  });
++/** Resolve all pipeline IDs before exposing a producer to the host. */
++export const Router = (...routes: readonly { pipeline: Pipeline }[]) =>
++  Output.all(...routes.map((r) => r.pipeline.pipelineId));
+diff --git a/packages/cloudflare/src/Basin/CommitBarrier.ts b/packages/cloudflare/src/Basin/CommitBarrier.ts
+new file mode 100644
+index 00000000..e3a66dc8
+--- /dev/null
++++ b/packages/cloudflare/src/Basin/CommitBarrier.ts
+@@ -0,0 +1,90 @@
++import { AppendOutbox, type AtomicDatabase, type LogRow } from "../D1/AppendOutbox.ts";
++
++export interface BarrierSink {
++  send(rows: readonly LogRow[]): Promise<void>;
++  visible(rows: readonly LogRow[]): Promise<readonly string[]>;
++  head?(): Promise<string | undefined>;
++  /** Wait for a rolling sink to publish its files before paying for verification or resending. */
++  visibilityDelayMs?: number;
++  batchLimit?: number;
++}
++export const complete = (expected: readonly string[], visible: readonly string[]) => {
++  const found = new Set(visible);
++  return expected.every((id) => found.has(id));
++};
++
++/** The cursor is the durable checkpoint. Recheck visibility before resending after a crash. */
++export async function CommitBarrier(
++  db: AtomicDatabase,
++  scope: string,
++  lane: string,
++  consumer: string,
++  sink: BarrierSink,
++  now: number,
++) {
++  const box = AppendOutbox(scope, lane);
++  const limit = sink.batchLimit ?? 100;
++  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("Invalid batch limit");
++  let [page] = await db.batch([box.page(consumer, limit)]);
++  if (!page.length) return { pending: false };
++  const first = page[0],
++    after = Number(first.ack_seq);
++  if (Number(first.lease_until) > now) return { pending: true, retryAt: Number(first.lease_until) };
++  if (first.manifest !== null && typeof first.manifest !== "string")
++    throw new Error("Invalid manifest");
++  const previous = first.manifest ? JSON.parse(first.manifest) : undefined;
++  // A smaller limit applies only to new batches. Finish an existing lease intact.
++  if (previous?.count > limit) {
++    [page] = await db.batch([box.page(consumer, previous.count)]);
++  }
++  const rows = page.slice(0, previous?.count) as unknown as LogRow[];
++  if (rows.some((row, i) => row.seq !== after + i + 1)) throw new Error("Noncontiguous outbox");
++  const active = rows.filter((row) => row.kind !== "redacted");
++  const expected = active.map((r) => r.logical_id);
++  const digest = Array.from(
++    new Uint8Array(
++      await crypto.subtle.digest(
++        "SHA-256",
++        new TextEncoder().encode(
++          JSON.stringify(rows.map((r) => [r.seq, r.logical_id, r.epoch, r.body])),
++        ),
++      ),
++    ),
++  ).join(".");
++  if (previous && previous.digest !== digest) throw new Error("Outbox changed under manifest");
++  const attempt = (previous?.attempt ?? 0) + 1;
++  const delay = sink.visibilityDelayMs ?? 0;
++  if (!Number.isSafeInteger(delay) || delay < 0) throw new Error("Invalid visibility delay");
++  const retryAt = now + Math.max(delay, Math.min(60000, 1000 * 2 ** Math.min(attempt, 6)));
++  const head = await sink.head?.();
++  const manifest = JSON.stringify({
++    scope,
++    lane,
++    count: rows.length,
++    expected,
++    digest,
++    attempt,
++    head,
++    lease: crypto.randomUUID(),
++  });
++  const [claim] = await db.batch([box.claim(consumer, after, manifest, now, retryAt)]);
++  if (!claim.length) return { pending: true, retryAt };
++  // Bound the hint's influence even if metadata is stale or the send never happened.
++  if (!delay && previous && head !== undefined && previous.head === head && attempt % 4 !== 0)
++    return { pending: true, retryAt };
++  if (active.length) {
++    const visible = previous ? new Set(await sink.visible(active)) : new Set<string>();
++    const missing = active.filter((row) => !visible.has(row.logical_id));
++    if (missing.length) {
++      await sink.send(missing);
++      if (delay) return { pending: true, retryAt };
++      if (!complete(expected, await sink.visible(active))) return { pending: true, retryAt };
++    }
++  }
++  const [acked, , pending] = await db.batch([
++    box.ack(consumer, after, rows.at(-1)!.seq, manifest),
++    box.compact(),
++    box.pending(consumer),
++  ]);
++  return { pending: !acked.length || !!pending.length };
++}
+diff --git a/packages/cloudflare/src/Basin/Local.ts b/packages/cloudflare/src/Basin/Local.ts
+new file mode 100644
+index 00000000..5a3ecf76
+--- /dev/null
++++ b/packages/cloudflare/src/Basin/Local.ts
+@@ -0,0 +1,202 @@
++/** Bun-only offline Basin implementation. No ambient provider, network token or remote stream fallback. */
++import { Database } from "bun:sqlite";
++import * as Config from "effect/Config";
++import * as SecureRandom from "effect/crypto/SecureRandom";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++import * as Schema from "effect/Schema";
++import { streamFieldsFromSchema } from "../Pipelines/StreamSchema.ts";
++import { makeSql, type SqlRow, type SqlTransport } from "./Sql.ts";
++
++type Tables = Record<string, Schema.Codec<unknown, unknown>>;
++export interface LocalOptions {
++  schemas: Tables;
++  delay?: number;
++  now?: () => number;
++  directory?: string;
++}
++const catalog = { accountId: "local", bucketName: "local", name: "local" };
++function describe(schemas: Tables) {
++  return Object.fromEntries(
++    Object.entries(schemas).map(([name, schema]) => {
++      if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error("Invalid local table");
++      return [
++        name,
++        Object.fromEntries(
++          streamFieldsFromSchema(schema).map((field) => {
++            if (
++              !/^[a-z][a-z0-9_]*$/.test(field.name) ||
++              !["bool", "int64", "string", "float64"].includes(field.type)
++            )
++              throw new Error("Unsupported local column");
++            return [field.name, field.type + (field.required ? "" : "?")];
++          }),
++        ),
++      ];
++    }),
++  );
++}
++function records(schemas: Tables, table: string, rows: readonly unknown[]) {
++  if (!Object.hasOwn(schemas, table)) throw new Error("Unknown table");
++  const encode = Schema.encodeUnknownOption(Schema.toCodecJson(schemas[table]));
++  return rows.map((r) => Option.getOrThrow(encode(r)) as SqlRow);
++}
++/** SQLite subset for deterministic local tests. Queries run on a separate lake-only database. */
++export function BasinProviderLocal({
++  schemas,
++  delay = 0,
++  now = Date.now,
++  directory,
++}: LocalOptions) {
++  const db = new Database(directory ? directory + "/lake.sqlite" : ":memory:");
++  db.run("ATTACH DATABASE ? AS product", [directory ? directory + "/product.sqlite" : ":memory:"]);
++  const fields = describe(schemas);
++  for (const [table, cols] of Object.entries(fields)) {
++    db.run(
++      `CREATE TABLE IF NOT EXISTS product."${table}" (${Object.keys(cols)
++        .map((f) => `"${f}"`)
++        .join(",")})`,
++    );
++  }
++  db.run(
++    "CREATE TABLE IF NOT EXISTS queued(id INTEGER PRIMARY KEY,stream TEXT,due INTEGER,body TEXT)",
++  );
++  const flush = db.transaction(() => {
++    for (const item of db
++      .query<{ id: number; stream: string; body: string }, [number]>(
++        "SELECT * FROM queued WHERE due<=? ORDER BY id",
++      )
++      .all(now())) {
++      const cols = Object.keys(fields[item.stream]);
++      const insert = db.prepare(
++        `INSERT INTO product."${item.stream}" VALUES (${cols.map(() => "?").join(",")})`,
++      );
++      for (const row of JSON.parse(item.body))
++        insert.run(...cols.map((c) => (typeof row[c] === "boolean" ? Number(row[c]) : row[c])));
++      db.run("DELETE FROM queued WHERE id=?", [item.id]);
++    }
++  });
++  let scans = 0;
++  const transport: SqlTransport = async (_, query) => {
++    flush();
++    scans++;
++    if (
++      !/^\s*select\b/i.test(query) ||
++      /;|\b(?:pragma|attach|detach|load_extension|json_get\w*|ilike|returning|insert|delete|update)\b|::/i.test(
++        query.replace(/'(?:''|[^'])*'/g, ""),
++      )
++    )
++      throw new Error("Unsupported local SQL");
++    db.run("PRAGMA query_only=ON");
++    try {
++      return Response.json({ success: true, result: { rows: db.query(query).all() } });
++    } finally {
++      db.run("PRAGMA query_only=OFF");
++    }
++  };
++  return {
++    sql: makeSql(catalog, transport),
++    transport,
++    get scans() {
++      return scans;
++    },
++    async send(table: string, rows: readonly unknown[]) {
++      const encoded = records(schemas, table, rows);
++      db.run("INSERT INTO queued(stream,due,body) VALUES(?,?,?)", [
++        table,
++        now() + delay,
++        JSON.stringify(encoded),
++      ]);
++    },
++    async head(table: string) {
++      if (!Object.hasOwn(fields, table)) throw new Error("Unknown table");
++      flush();
++      return String(db.query(`SELECT MAX(rowid) AS n FROM product."${table}"`).values()[0][0] ?? 0);
++    },
++    close: () => db.close(),
++  };
++}
++
++/** Optional persistent DataFusion profile. The scoped process can only listen on loopback. */
++export const icebergLocal = (options: LocalOptions & { directory: string }) =>
++  Effect.acquireRelease(
++    Effect.gen(function* () {
++      const path = yield* Config.String("PATH");
++      const home = yield* Config.String("HOME");
++      const token = yield* SecureRandom.SecureRandom.pipe(
++        Effect.flatMap((random) => random.uuidV4()),
++        Effect.provide(SecureRandom.layerWebCrypto),
++      );
++      return yield* Effect.promise(async () => {
++        const child = Bun.spawn(
++          [
++            "uv",
++            "run",
++            "--offline",
++            "--script",
++            new URL("../../scripts/local-basin.py", import.meta.url).pathname,
++          ],
++          {
++            cwd: options.directory,
++            env: {
++              PATH: path,
++              HOME: home,
++              TOKEN: token,
++              WAREHOUSE: catalog.name,
++              SCHEMAS: JSON.stringify(describe(options.schemas)),
++              COMMIT_DELAY_MS: String(options.delay ?? 0),
++            },
++            stdout: "pipe",
++            stderr: "inherit",
++          },
++        );
++        try {
++          const url = (
++            await new Response(
++              child.stdout.pipeThrough(
++                new TransformStream<Uint8Array, Uint8Array>({
++                  transform(chunk, c) {
++                    c.enqueue(chunk);
++                    if (chunk.includes(10)) c.terminate();
++                  },
++                }),
++              ),
++            ).text()
++          ).trim();
++          if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url))
++            throw new Error("Local Iceberg did not start");
++          const post = async (path: string, body: unknown, signal?: AbortSignal) => {
++            const response = await fetch(url + path, {
++              method: "POST",
++              body: JSON.stringify(body),
++              redirect: "error",
++              signal,
++              headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
++            });
++            if (!response.ok) throw new Error("Local Iceberg request failed");
++            return response;
++          };
++          const transport: SqlTransport = (_, query, signal) =>
++            post("/query", { warehouse: catalog.name, query }, signal);
++          return {
++            sql: makeSql(catalog, transport),
++            transport,
++            async send(table: string, rows: readonly unknown[]) {
++              await post("/append/" + table, records(options.schemas, table, rows));
++            },
++            async head(table: string) {
++              return ((await (await post("/head/" + table, {})).json()) as { head: string }).head;
++            },
++            close: async () => {
++              child.kill();
++              await child.exited;
++            },
++          };
++        } catch (error) {
++          child.kill();
++          throw error;
++        }
++      });
++    }),
++    (client) => Effect.promise(client.close),
++  );
+diff --git a/packages/cloudflare/src/Basin/Quota.ts b/packages/cloudflare/src/Basin/Quota.ts
+new file mode 100644
+index 00000000..51744e5f
+--- /dev/null
++++ b/packages/cloudflare/src/Basin/Quota.ts
+@@ -0,0 +1,30 @@
++import * as pipelines from "@distilled.cloud/cloudflare/pipelines";
++import * as Effect from "effect/Effect";
++import * as Stream from "effect/Stream";
++import { CloudflareEnvironment } from "../CloudflareEnvironment.ts";
++
++export type RouteCounts = { streams: number; sinks: number; pipelines: number };
++/** Reserve capacity for simultaneous creations, including replacements before teardown. */
++export function checkQuota(used: RouteCounts, peak: RouteCounts, limits: RouteCounts) {
++  for (const k of ["streams", "sinks", "pipelines"] as const) {
++    if (
++      ![used[k], peak[k], limits[k]].every((n) => Number.isSafeInteger(n) && n >= 0) ||
++      used[k] + peak[k] > limits[k]
++    )
++      throw new Error("Insufficient Basin " + k + " headroom");
++  }
++}
++export const quotaPreflight = (peak: RouteCounts, limits: RouteCounts) =>
++  Effect.gen(function* () {
++    const { accountId } = yield* yield* CloudflareEnvironment;
++    const count = <A, E, R>(stream: Stream.Stream<A, E, R>) =>
++      Stream.runFold(
++        stream,
++        () => 0,
++        (n) => n + 1,
++      );
++    const streams = yield* count(pipelines.listStreams.items({ accountId }));
++    const sinks = yield* count(pipelines.listSinks.items({ accountId }));
++    const routes = yield* count(pipelines.listPipelines.items({ accountId }));
++    checkQuota({ streams, sinks, pipelines: routes }, peak, limits);
++  });
+diff --git a/packages/cloudflare/src/Basin/Sql.ts b/packages/cloudflare/src/Basin/Sql.ts
+new file mode 100644
+index 00000000..98f1775d
+--- /dev/null
++++ b/packages/cloudflare/src/Basin/Sql.ts
+@@ -0,0 +1,145 @@
++import * as Binding from "alchemy/Binding";
++import * as Data from "effect/Data";
++import * as Effect from "effect/Effect";
++import * as Layer from "effect/Layer";
++import * as Redacted from "effect/Redacted";
++
++export interface SqlCatalog {
++  accountId: string;
++  bucketName: string;
++  name: string;
++}
++export interface SqlBounds {
++  maxRows: number;
++  maxBytes?: number;
++  timeout?: number;
++  orderBy?: ReadonlyArray<{ column: string; direction?: "asc" | "desc" }>;
++}
++export interface BasinSqlUsage {
++  bytesScanned?: number;
++  rowsRead?: number;
++}
++export type SqlRow = Record<string, unknown>;
++export class BasinSqlError extends Data.TaggedError("BasinSqlError")<{
++  reason: "bounds" | "transport" | "decode" | "overflow" | "incomplete" | "timeout";
++}> {}
++export type SqlTransport = (
++  catalog: SqlCatalog,
++  query: string,
++  signal: AbortSignal,
++) => Promise<Response>;
++const object = (v: unknown): v is SqlRow =>
++  v !== null && typeof v === "object" && !Array.isArray(v);
++const counter = (v: unknown) =>
++  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
++
++/** Transport shared by the HTTP and isolated development clients. SQL must be a trusted SELECT. */
++export function makeSql(catalog: SqlCatalog, send: SqlTransport) {
++  function execute<T extends "sample" | "complete">(
++    kind: T,
++    sql: string,
++    { maxRows, maxBytes = 4194304, timeout = 25000, orderBy = [] }: SqlBounds,
++  ) {
++    const fail = (reason: BasinSqlError["reason"]) => new BasinSqlError({ reason });
++    if (
++      ![maxRows, maxBytes, timeout].every((n) => Number.isSafeInteger(n) && n > 0) ||
++      maxRows >= Number.MAX_SAFE_INTEGER
++    )
++      return Effect.fail(fail("bounds"));
++    if (
++      orderBy.some(
++        ({ column, direction }) =>
++          !/^[a-z_][a-z0-9_]*$/i.test(column) ||
++          (direction !== undefined && direction !== "asc" && direction !== "desc"),
++      )
++    )
++      return Effect.fail(fail("bounds"));
++    const order = orderBy.length
++      ? " ORDER BY " +
++        orderBy.map(({ column, direction }) => `"${column}" ${direction ?? "asc"}`).join(", ")
++      : "";
++    const query = `SELECT * FROM (\n${sql.trim().replace(/;$/, "")}\n) AS bounded_query${order} LIMIT ${maxRows + 1}`;
++    return Effect.tryPromise({
++      try: async (signal) => {
++        const res = await send(catalog, query, signal);
++        if (!res.ok || !res.body) {
++          void res.body?.cancel().catch(() => {});
++          throw fail("transport");
++        }
++        const reader = res.body.getReader();
++        const cancel = () => {
++          void reader.cancel().catch(() => {});
++        };
++        signal.addEventListener("abort", cancel, { once: true });
++        let bytes = 0,
++          text = "";
++        try {
++          const decoder = new TextDecoder("utf-8", { fatal: true });
++          for (;;) {
++            const { done, value } = await reader.read();
++            if (done) break;
++            if ((bytes += value.length) > maxBytes) throw fail("overflow");
++            text += decoder.decode(value, { stream: true });
++          }
++          const payload: unknown = JSON.parse(text + decoder.decode());
++          if (!object(payload) || payload.success !== true || !object(payload.result))
++            throw fail("decode");
++          const { rows, truncated, metrics } = payload.result;
++          if (
++            !Array.isArray(rows) ||
++            !rows.every(object) ||
++            (truncated !== undefined && typeof truncated !== "boolean")
++          )
++            throw fail("decode");
++          // A silent service cap is indistinguishable from an exact page of 500.
++          if (kind === "complete" && (truncated || rows.length > maxRows || rows.length === 500))
++            throw fail("incomplete");
++          const usage: BasinSqlUsage = {
++            bytesScanned: counter(object(metrics) ? metrics.bytes_scanned : null),
++            rowsRead: counter(object(metrics) ? metrics.rows_read : null),
++          };
++          return { kind, rows: rows.slice(0, maxRows) as SqlRow[], usage };
++        } finally {
++          signal.removeEventListener("abort", cancel);
++          cancel();
++          reader.releaseLock();
++        }
++      },
++      catch: (e) =>
++        e instanceof BasinSqlError ? e : fail(e instanceof SyntaxError ? "decode" : "transport"),
++    }).pipe(
++      Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.fail(fail("timeout")) }),
++    );
++  }
++  return {
++    queryBounded: (sql: string, options: SqlBounds) => execute("complete", sql, options),
++    sample: (sql: string, options: SqlBounds) => execute("sample", sql, options),
++  };
++}
++export type SqlClient = ReturnType<typeof makeSql>;
++export interface Sql extends Binding.Service<
++  Sql,
++  "Cloudflare.Basin.Sql",
++  (catalog: SqlCatalog) => Effect.Effect<SqlClient>
++> {}
++/** Bind a resolved Basin catalog to a bounded reader. Credentials belong to the transport layer. */
++export const Sql = Binding.Service<Sql>("Cloudflare.Basin.Sql");
++export const SqlTest = (send: SqlTransport) =>
++  Layer.succeed(Sql, (catalog: SqlCatalog) => Effect.succeed(makeSql(catalog, send)));
++export const sqlHttpTransport =
++  (token: Redacted.Redacted<string>): SqlTransport =>
++  async ({ accountId, bucketName, name }, query, signal) =>
++    fetch(
++      `https://api.sql.cloudflarestorage.com/api/v1/accounts/${encodeURIComponent(accountId)}/basin-sql/query/${encodeURIComponent(bucketName)}`,
++      {
++        method: "POST",
++        redirect: "error",
++        signal,
++        headers: {
++          Authorization: `Bearer ${Redacted.value(token)}`,
++          "Content-Type": "application/json",
++        },
++        body: JSON.stringify({ warehouse: name, query }),
++      },
++    );
++export const SqlHttp = (token: Redacted.Redacted<string>) => token.pipe(sqlHttpTransport, SqlTest);
+diff --git a/packages/cloudflare/src/Basin/index.ts b/packages/cloudflare/src/Basin/index.ts
+index 98ab3b75..68e75ca6 100644
+--- a/packages/cloudflare/src/Basin/index.ts
++++ b/packages/cloudflare/src/Basin/index.ts
+@@ -22,3 +22,8 @@ export {
+   type DataCatalogAttributes as CatalogAttributes,
+   type DataCatalogProps as CatalogProps,
+ } from "../R2/DataCatalog.ts";
++export * from "./Sql.ts";
++export * from "./CatalogHead.ts";
++export * from "./Channel.ts";
++export * from "./CommitBarrier.ts";
++export * from "./Quota.ts";
+diff --git a/packages/cloudflare/src/D1/AppendOutbox.ts b/packages/cloudflare/src/D1/AppendOutbox.ts
+new file mode 100644
+index 00000000..d6871afe
+--- /dev/null
++++ b/packages/cloudflare/src/D1/AppendOutbox.ts
+@@ -0,0 +1,113 @@
++/** Prepared SQL fragments for composing a single D1 batch with an application's writes. */
++export type Statement = { sql: string; args: (string | number | null)[] };
++export const statement = (sql: string, ...args: Statement["args"]): Statement => ({ sql, args });
++export interface AtomicDatabase {
++  batch(statements: readonly Statement[]): Promise<Record<string, unknown>[][]>;
++}
++export const appendSchema = [
++  `CREATE TABLE IF NOT EXISTS append_seq(scope TEXT,lane TEXT,next_seq INTEGER NOT NULL CHECK(next_seq>0),PRIMARY KEY(scope,lane))`,
++  `CREATE TABLE IF NOT EXISTS append_log(scope TEXT,lane TEXT,seq INTEGER,kind TEXT,logical_id TEXT,body TEXT,epoch INTEGER,PRIMARY KEY(scope,lane,seq))`,
++  `CREATE TABLE IF NOT EXISTS append_cursors(scope TEXT,lane TEXT,consumer TEXT,ack_seq INTEGER,lease_until INTEGER,manifest TEXT,PRIMARY KEY(scope,lane,consumer))`,
++  `CREATE TABLE IF NOT EXISTS append_permits(scope TEXT PRIMARY KEY,epoch TEXT,expires INTEGER)`,
++];
++/** Abort the whole transaction via a CHECK violation. Only use static SQL for the predicate. */
++export const requireRow = (predicate: string, ...args: Statement["args"]) =>
++  statement(
++    `INSERT INTO append_seq SELECT '', '', 0 WHERE NOT COALESCE((${predicate}),0)`,
++    ...args,
++  );
++
++export interface LogRow {
++  seq: number;
++  kind: string;
++  logical_id: string;
++  body: string;
++  epoch: number;
++}
++export function AppendOutbox(scope: string, lane: string) {
++  const bind = (sql: string, ...args: Statement["args"]) => statement(sql, scope, lane, ...args);
++  const key = "scope=? AND lane=?";
++  return {
++    // Register every consumer before the first append. Late subscribers start at the current floor.
++    register: (consumer: string) =>
++      statement(
++        `INSERT OR IGNORE INTO append_cursors SELECT ?,?,?,COALESCE(
++      (SELECT MIN(seq)-1 FROM append_log WHERE ${key}),
++      (SELECT next_seq-1 FROM append_seq WHERE ${key}),0),0,NULL`,
++        scope,
++        lane,
++        consumer,
++        scope,
++        lane,
++        scope,
++        lane,
++      ),
++    append: (kind: string, id: string, body: string, epoch = 0) => [
++      bind(
++        `INSERT INTO append_seq VALUES(?,?,2) ON CONFLICT(scope,lane) DO UPDATE SET next_seq=next_seq+1`,
++      ),
++      statement(
++        `INSERT INTO append_log SELECT scope,lane,next_seq-1,?,?,?,? FROM append_seq WHERE ${key}`,
++        kind,
++        id,
++        body,
++        epoch,
++        scope,
++        lane,
++      ),
++    ],
++    pending: (consumer: string) =>
++      bind(
++        `SELECT 1 FROM append_seq JOIN append_cursors USING(scope,lane) WHERE ${key} AND consumer=? AND next_seq>ack_seq+1`,
++        consumer,
++      ),
++    page: (consumer: string, limit = 100) =>
++      bind(
++        `SELECT seq,kind,logical_id,body,epoch,ack_seq,manifest,lease_until FROM append_log JOIN append_cursors USING(scope,lane)
++      WHERE ${key} AND consumer=? AND seq>ack_seq ORDER BY seq LIMIT ?`,
++        consumer,
++        limit,
++      ),
++    claim: (consumer: string, after: number, manifest: string, now: number, until: number) =>
++      statement(
++        `UPDATE append_cursors SET manifest=?,lease_until=? WHERE ${key} AND consumer=? AND ack_seq=? AND lease_until<=? RETURNING ack_seq`,
++        manifest,
++        until,
++        scope,
++        lane,
++        consumer,
++        after,
++        now,
++      ),
++    ack: (consumer: string, after: number, through: number, manifest: string) =>
++      statement(
++        `UPDATE append_cursors SET ack_seq=?,manifest=NULL,lease_until=0 WHERE ${key} AND consumer=? AND ack_seq=? AND manifest=?
++      AND ?>ack_seq AND (SELECT COUNT(*) FROM append_log WHERE ${key} AND seq>? AND seq<=?)=? RETURNING ack_seq`,
++        through,
++        scope,
++        lane,
++        consumer,
++        after,
++        manifest,
++        through,
++        scope,
++        lane,
++        after,
++        through,
++        through - after,
++      ),
++    compact: () =>
++      bind(
++        `DELETE FROM append_log WHERE ${key} AND seq<=(SELECT MIN(ack_seq) FROM append_cursors WHERE ${key})`,
++        scope,
++        lane,
++      ),
++    redact: (seq: number) => [
++      bind(
++        `UPDATE append_log SET kind='redacted',logical_id='redacted',body='{}',epoch=epoch+1 WHERE ${key} AND seq=?`,
++        seq,
++      ),
++      bind(`UPDATE append_cursors SET manifest=NULL,lease_until=0 WHERE ${key} AND ack_seq<?`, seq),
++    ],
++  };
++}
+diff --git a/packages/cloudflare/src/D1/QueryDatabase.ts b/packages/cloudflare/src/D1/QueryDatabase.ts
+index e24d9a90..bcbc31b9 100644
+--- a/packages/cloudflare/src/D1/QueryDatabase.ts
++++ b/packages/cloudflare/src/D1/QueryDatabase.ts
+@@ -29,4 +29,10 @@ export interface QueryDatabase extends Binding.Service<
+ 
+ export const QueryDatabase = Binding.Service<QueryDatabase>("Cloudflare.D1.QueryDatabase");
+ 
+-export { PreparedStatement, type QueryDatabaseClient } from "alchemy/Workers/Workerd/D1";
++export {
++  D1SessionError,
++  PreparedStatement,
++  type QueryDatabaseClient,
++  type SessionBookmark,
++  type QuerySession,
++} from "alchemy/Workers/Workerd/D1";
+diff --git a/packages/cloudflare/src/D1/QueryDatabaseHttpClient.ts b/packages/cloudflare/src/D1/QueryDatabaseHttpClient.ts
+index ae8e5f81..313d9e34 100644
+--- a/packages/cloudflare/src/D1/QueryDatabaseHttpClient.ts
++++ b/packages/cloudflare/src/D1/QueryDatabaseHttpClient.ts
+@@ -1,5 +1,6 @@
+ import type * as runtime from "@cloudflare/workers-types";
+ import * as d1 from "@distilled.cloud/cloudflare/d1";
++import { sessionFactory } from "alchemy/Workers/Workerd/D1";
+ import * as Effect from "effect/Effect";
+ import type * as HttpClient from "effect/http/HttpClient";
+ import type { Credentials } from "../Credentials.ts";
+@@ -56,6 +57,7 @@ export const makeQueryDatabaseClientFrom = (
+ ): QueryDatabaseClient =>
+   ({
+     raw: rawEff,
++    withSession: sessionFactory(rawEff),
+     prepare: (query: string) => new PreparedStatement(query, [], rawEff),
+     exec: (query: string) => Effect.flatMap(rawEff, (raw) => Effect.promise(() => raw.exec(query))),
+     batch: <T = unknown>(statements: PreparedStatement[]) =>
+diff --git a/packages/cloudflare/src/D1/index.ts b/packages/cloudflare/src/D1/index.ts
+index 1c1a36b5..0d0c0a0a 100644
+--- a/packages/cloudflare/src/D1/index.ts
++++ b/packages/cloudflare/src/D1/index.ts
+@@ -6,3 +6,4 @@ export * from "./ReadD1Metadata.ts";
+ export * from "./ReadD1MetadataHttp.ts";
+ export * from "./WriteD1.ts";
+ export * from "./WriteD1Http.ts";
++export * from "./AppendOutbox.ts";
+diff --git a/packages/cloudflare/src/Local.ts b/packages/cloudflare/src/Local.ts
+index 33108912..06502ca7 100644
+--- a/packages/cloudflare/src/Local.ts
++++ b/packages/cloudflare/src/Local.ts
+@@ -36,3 +36,5 @@ export default Layer.mergeAll(
+   Layer.provide(cloudflareServices),
+   Layer.provide(DockerLive),
+ ) satisfies RpcServer.ProviderLayer;
++
++export { BasinProviderLocal, icebergLocal } from "./Basin/Local.ts";
+diff --git a/packages/cloudflare/src/Pipelines/Batch.ts b/packages/cloudflare/src/Pipelines/Batch.ts
+new file mode 100644
+index 00000000..a363c884
+--- /dev/null
++++ b/packages/cloudflare/src/Pipelines/Batch.ts
+@@ -0,0 +1,30 @@
++/** Cloudflare accepts at most five million bytes, including the array framing. */
++export const MAX_REQUEST_BYTES = 5_000_000 - 2;
++const encoder = new TextEncoder();
++import * as Data from "effect/Data";
++export class RecordTooLarge extends Data.TaggedError("RecordTooLarge")<{ index: number }> {}
++export function packed<A>(records: readonly A[]): A[][] {
++  const batches: A[][] = [];
++  let batch: A[] = [],
++    size = 0;
++  for (const [index, row] of records.entries()) {
++    let text: string | undefined;
++    try {
++      text = JSON.stringify(row);
++    } catch {
++      throw new RecordTooLarge({ index });
++    }
++    if (!text) throw new RecordTooLarge({ index });
++    const bytes = encoder.encode(text).length;
++    if (bytes > MAX_REQUEST_BYTES) throw new RecordTooLarge({ index });
++    if (size + bytes + 1 > MAX_REQUEST_BYTES && batch.length) {
++      batches.push(batch);
++      batch = [];
++      size = 0;
++    }
++    size += bytes + Number(batch.length > 0);
++    batch.push(row);
++  }
++  if (batch.length) batches.push(batch);
++  return batches;
++}
+diff --git a/packages/cloudflare/src/Pipelines/StreamCodec.ts b/packages/cloudflare/src/Pipelines/StreamCodec.ts
+index 16b44677..6b6546de 100644
+--- a/packages/cloudflare/src/Pipelines/StreamCodec.ts
++++ b/packages/cloudflare/src/Pipelines/StreamCodec.ts
+@@ -2,6 +2,7 @@ import type { RuntimeContext } from "alchemy/RuntimeContext";
+ import type { Pipeline, PipelineRecord } from "cloudflare:pipelines";
+ import * as Effect from "effect/Effect";
+ import * as Schema from "effect/Schema";
++import { packed, RecordTooLarge } from "./Batch.ts";
+ import { isLegacyPipeline, type LegacyPipeline } from "./LegacyPipeline.ts";
+ import type { Stream } from "./Stream.ts";
+ import { StreamSendError, type WriteStreamClient } from "./WriteStream.ts";
+@@ -79,7 +80,23 @@ export const makeStreamClient = (options: {
+     raw: options.raw,
+     encode,
+     sendEncoded: options.sendEncoded,
+-    send: (records) => encode(records).pipe(Effect.flatMap(options.sendEncoded)),
++    send: (records) =>
++      encode(records).pipe(
++        Effect.flatMap((encoded) =>
++          Effect.gen(function* () {
++            const batches = yield* Effect.try({
++              try: () => packed(encoded),
++              catch: (error) =>
++                new StreamSendError({
++                  message: "Oversized or unencodable stream record",
++                  index: error instanceof RecordTooLarge ? error.index : undefined,
++                  reason: "InvalidRecord",
++                }),
++            });
++            for (const chunk of batches) yield* options.sendEncoded(chunk);
++          }),
++        ),
++      ),
+   };
+ };
+ 
+diff --git a/packages/cloudflare/src/Pipelines/StreamSinkBatch.ts b/packages/cloudflare/src/Pipelines/StreamSinkBatch.ts
+index eb556066..af24612e 100644
+--- a/packages/cloudflare/src/Pipelines/StreamSinkBatch.ts
++++ b/packages/cloudflare/src/Pipelines/StreamSinkBatch.ts
+@@ -5,6 +5,7 @@ import type { NonEmptyReadonlyArray } from "effect/Array";
+ import * as Effect from "effect/Effect";
+ import * as Layer from "effect/Layer";
+ import * as Sink from "effect/Sink";
++import { MAX_REQUEST_BYTES } from "./Batch.ts";
+ import type { Stream } from "./Stream.ts";
+ import { recordSize } from "./StreamCodec.ts";
+ import { StreamSink, type StreamSinkClient } from "./StreamSink.ts";
+@@ -14,9 +15,7 @@ import { StreamSendError, WriteStream, type WriteStreamClient } from "./WriteStr
+  * Batch packing for {@link StreamSink}. Internal — not exported from the
+  * Pipelines barrel.
+  */
+-
+-/** Pipelines' limit on one ingest request (5 MB), minus the array brackets. */
+-export const MAX_REQUEST_BYTES = 5_000_000 - 2;
++export { MAX_REQUEST_BYTES };
+ 
+ /**
+  * Build the sink over a `WriteStream` client: each chunk is encoded, then
+diff --git a/packages/cloudflare/src/Workers/BoundedUpload.ts b/packages/cloudflare/src/Workers/BoundedUpload.ts
+new file mode 100644
+index 00000000..ec0a0744
+--- /dev/null
++++ b/packages/cloudflare/src/Workers/BoundedUpload.ts
+@@ -0,0 +1,64 @@
++import * as Data from "effect/Data";
++import * as Effect from "effect/Effect";
++
++export class UploadError extends Data.TaggedError("UploadError")<{ status: 400 | 413 }> {}
++
++/** Read and inflate under independent wire and output budgets. Cancellation propagates upstream. */
++export const BoundedUpload = (
++  request: Request,
++  options: { compressed?: number; expanded?: number } = {},
++) =>
++  Effect.suspend(() => {
++    const encoding = request.headers.get("content-encoding")?.trim().toLowerCase() || "identity";
++    const raw = request.body;
++    if (!raw || !["identity", "gzip", "deflate"].includes(encoding))
++      return Effect.fail(new UploadError({ status: 400 }));
++    let wire = 0,
++      expanded = 0,
++      overflow = false;
++    const check = (size: number, cap = 1048576) => {
++      if (!Number.isSafeInteger(cap) || size > cap) {
++        overflow = true;
++        throw new UploadError({ status: 413 });
++      }
++    };
++    return Effect.acquireUseRelease(
++      Effect.try({
++        try: () => {
++          const stream = raw.pipeThrough(
++            new TransformStream<Uint8Array, Uint8Array<ArrayBuffer>>({
++              transform(chunk, c) {
++                check((wire += chunk.length), options.compressed);
++                for (let i = 0; i < chunk.length; i += 4096) c.enqueue(chunk.slice(i, i + 4096));
++              },
++            }),
++          );
++          return (
++            encoding === "identity"
++              ? stream
++              : stream.pipeThrough(new DecompressionStream(encoding as "gzip" | "deflate"))
++          ).getReader();
++        },
++        catch: () => new UploadError({ status: 400 }),
++      }),
++      (reader) =>
++        Effect.tryPromise({
++          try: async () => {
++            const decoder = new TextDecoder("utf-8", { fatal: true });
++            let text = "";
++            for (;;) {
++              const { done, value } = await reader.read();
++              if (done) return text + decoder.decode();
++              check((expanded += value.byteLength), options.expanded);
++              text += decoder.decode(value, { stream: true });
++            }
++          },
++          catch: () => new UploadError({ status: overflow ? 413 : 400 }),
++        }),
++      (reader) =>
++        Effect.sync(() => {
++          void reader.cancel().catch(() => {});
++          reader.releaseLock();
++        }),
++    );
++  });
+diff --git a/packages/cloudflare/src/Workers/DemandScheduler.ts b/packages/cloudflare/src/Workers/DemandScheduler.ts
+new file mode 100644
+index 00000000..4a06fcde
+--- /dev/null
++++ b/packages/cloudflare/src/Workers/DemandScheduler.ts
+@@ -0,0 +1,61 @@
++import { makeWake } from "alchemy/Callback";
++import * as Effect from "effect/Effect";
++import { requireRow, statement, type AtomicDatabase, type Statement } from "../D1/AppendOutbox.ts";
++
++/** Register once per object instance under DurableObjectCallbacks. */
++export const demandWake = <R>(name: string, drain: Effect.Effect<void, never, R>) =>
++  makeWake(name, drain).pipe(
++    Effect.flatMap((wake) =>
++      wake ? Effect.succeed(wake) : Effect.die(new Error("A durable alarm backend is required")),
++    ),
++  );
++
++export type DemandMode = "repairSweep" | "preArmedPermit";
++export function DemandScheduler(
++  db: AtomicDatabase,
++  scope: string,
++  mode: DemandMode,
++  alarm: {
++    /** Must keep the earliest durable wake. */
++    arm: (at: number) => Promise<void>;
++    wake: () => Promise<void>;
++  },
++) {
++  return {
++    async before(now: number): Promise<Statement[]> {
++      if (mode === "repairSweep") return [];
++      const epoch = crypto.randomUUID(),
++        expires = now + 10000;
++      // An alarm must fence the permit before checking the head. Never replace an earlier wake.
++      const [, permits] = await db.batch([
++        statement(
++          `INSERT INTO append_permits VALUES(?,?,?)
++        ON CONFLICT(scope) DO UPDATE SET epoch=excluded.epoch,expires=excluded.expires
++        WHERE append_permits.expires<=?`,
++          scope,
++          epoch,
++          expires,
++          now,
++        ),
++        statement("SELECT epoch,expires FROM append_permits WHERE scope=?", scope),
++      ]);
++      // Each concurrent caller awaits a durable alarm, even if another caller created the permit.
++      await alarm.arm(Number(permits[0].expires));
++      return [
++        requireRow(
++          "EXISTS(SELECT 1 FROM append_permits WHERE scope=? AND epoch=? AND expires>unixepoch()*1000)",
++          scope,
++          String(permits[0].epoch),
++        ),
++      ];
++    },
++    wake: alarm.wake,
++    async repair(heads: Statement[]) {
++      const results = await db.batch([
++        statement("DELETE FROM append_permits WHERE scope=?", scope),
++        ...heads,
++      ]);
++      if (results.slice(1).some((rows) => rows.length)) await alarm.wake();
++    },
++  };
++}
+diff --git a/packages/cloudflare/src/Workers/index.ts b/packages/cloudflare/src/Workers/index.ts
+index d4f37175..805c0a4d 100644
+--- a/packages/cloudflare/src/Workers/index.ts
++++ b/packages/cloudflare/src/Workers/index.ts
+@@ -53,3 +53,5 @@ export * from "./WorkerEntrypoint.ts";
+ export * from "./WorkerLoader.ts";
+ export * from "./WorkerProvider.ts";
+ export { layerObjectHost, type ObjectHostOptions, type ObjectPlacement } from "./ObjectHost.ts";
++export * from "./BoundedUpload.ts";
++export * from "./DemandScheduler.ts";
+diff --git a/packages/ontology/src/BasinView.ts b/packages/ontology/src/BasinView.ts
+new file mode 100644
+index 00000000..8869e066
+--- /dev/null
++++ b/packages/ontology/src/BasinView.ts
+@@ -0,0 +1,162 @@
++import type { Query } from "./SqlCompile.ts";
++
++const columns = [
++  "uuid",
++  "source",
++  "subject",
++  "event",
++  "distinct_id",
++  "is_identified",
++  "session_id",
++  "device_id",
++  "occurred_at_ms",
++  "received_at_ms",
++  "properties_json",
++  "person_id",
++  "payload_digest",
++] as const;
++export type BasinColumn = (typeof columns)[number];
++export interface BasinViewSchema {
++  readonly columns: readonly string[];
++  readonly events: string;
++  readonly changes: string;
++  readonly project: string;
++  readonly tenant: string;
++  readonly source: string;
++  readonly id: string;
++  readonly subject: string;
++  readonly distinct: string;
++  readonly received: string;
++  readonly digest: string;
++  readonly occurred: string;
++  readonly person: string;
++  readonly version: string;
++  readonly sequence: string;
++  readonly logicalId: string;
++  readonly kind: string;
++  readonly denied: string;
++}
++export const defaultBasinViewSchema: BasinViewSchema = {
++  columns,
++  events: "events_v1",
++  changes: "changes_v1",
++  project: "project_id",
++  tenant: "tenant_id",
++  source: "source",
++  id: "uuid",
++  subject: "subject",
++  distinct: "distinct_id",
++  received: "received_at_ms",
++  digest: "payload_digest",
++  occurred: "occurred_at_ms",
++  person: "person_id",
++  version: "version",
++  sequence: "seq",
++  logicalId: "logical_id",
++  kind: "kind",
++  denied: "denied",
++};
++
++export interface BasinView {
++  namespace?: string;
++  project: string;
++  tenant: string;
++  from?: number;
++  until?: number;
++  /** Supply only a complete, current snapshot of denied principals. A 65th result forces the join. */
++  denials?: readonly string[];
++  resolveLinks?: boolean;
++  /** Only the caller who verified a prefix against all retries can supply this watermark. */
++  uniqueBefore?: number;
++}
++const literal = (s: string) => "'" + s.replaceAll("'", "''") + "'";
++/** Compile a read-only append-lake view. Rank globally within the scope before filtering the report window. */
++export function compileForBasin(view: BasinView, projection: readonly BasinColumn[]): Query;
++export function compileForBasin<const S extends BasinViewSchema>(
++  view: BasinView,
++  projection: readonly NoInfer<S["columns"][number]>[],
++  schema: S,
++): Query;
++export function compileForBasin(
++  view: BasinView,
++  projection: readonly string[],
++  schema = defaultBasinViewSchema,
++): Query {
++  const { columns, ...names } = schema;
++  if ([...Object.values(names), ...columns].some((name) => !/^[a-z][a-z0-9_]*$/i.test(name)))
++    return { sql: "", problems: ["Invalid schema identifier"] };
++  const problems: string[] = [];
++  if (!projection.length || projection.some((c) => !columns.includes(c)))
++    problems.push("Unknown or missing column");
++  if (
++    !view.project ||
++    !view.tenant ||
++    [view.project, view.tenant, ...(view.denials ?? [])].some((s) => s.includes("\0"))
++  )
++    problems.push("Invalid scope or denial");
++  if (view.namespace && !/^[a-z][a-z0-9_]*$/i.test(view.namespace))
++    problems.push("Invalid namespace");
++  for (const n of [view.from, view.until, view.uniqueBefore])
++    if (n !== undefined && !Number.isSafeInteger(n)) problems.push("Invalid time");
++  if (problems.length) return { sql: "", problems };
++  const prefix = view.namespace ? `"${view.namespace}".` : "";
++  const scope = `${schema.project}=${literal(view.project)} AND ${schema.tenant}=${literal(view.tenant)}`;
++  const inline = view.denials && view.denials.length <= 64 ? view.denials : undefined;
++  const links =
++    view.resolveLinks !== false &&
++    (projection.includes(schema.person) || !inline || inline.length > 0);
++  const fields = [
++    ...new Set([
++      ...projection.filter((c) => c !== schema.person),
++      schema.source,
++      schema.id,
++      schema.subject,
++      schema.distinct,
++      schema.received,
++      schema.digest,
++      schema.occurred,
++    ]),
++  ];
++  const ctes = [
++    `raw_events AS (SELECT ${fields.join(",")} FROM ${prefix}"${schema.events}" WHERE ${scope})`,
++  ];
++  const rank = `SELECT *, ROW_NUMBER() OVER(PARTITION BY ${schema.source},${schema.id} ORDER BY ${schema.received},${schema.occurred},${schema.digest}) AS rn FROM raw_events`;
++  // A verified unique prefix can skip ranking. Anti-join the suffix to avoid resurrecting late retries.
++  if (view.uniqueBefore !== undefined) {
++    ctes.push(
++      `prefix_rows AS (SELECT * FROM raw_events WHERE ${schema.received}<${view.uniqueBefore})`,
++      `ranked AS (SELECT *,1 AS rn FROM prefix_rows UNION ALL SELECT suffix.* FROM (${rank} WHERE ${schema.received}>=${view.uniqueBefore}) suffix WHERE NOT EXISTS (SELECT 1 FROM prefix_rows p WHERE p.${schema.source}=suffix.${schema.source} AND p.${schema.id}=suffix.${schema.id}))`,
++    );
++  } else ctes.push(`ranked AS (${rank})`);
++  const conditions = ["e.rn=1"];
++  let join = "",
++    person = `e.${schema.distinct}`;
++  if (links) {
++    ctes.push(
++      `links AS (SELECT ${schema.distinct},${schema.person},ROW_NUMBER() OVER(PARTITION BY ${schema.distinct} ORDER BY ${schema.version} DESC,${schema.sequence} DESC,${schema.logicalId} DESC) AS priority FROM ${prefix}"${schema.changes}" WHERE ${scope} AND ${schema.kind}='link')`,
++    );
++    join = ` LEFT JOIN links l ON l.${schema.distinct}=e.${schema.distinct} AND l.priority=1`;
++    person = `COALESCE(l.${schema.person},e.${schema.distinct})`;
++  }
++  const principals = [`e.${schema.subject}`, `e.${schema.distinct}`, ...(links ? [person] : [])];
++  if (!inline) {
++    ctes.push(
++      `denials AS (SELECT ${schema.distinct},${schema.denied},ROW_NUMBER() OVER(PARTITION BY ${schema.distinct} ORDER BY ${schema.version} DESC,${schema.sequence} DESC,${schema.logicalId} DESC) AS priority FROM ${prefix}"${schema.changes}" WHERE ${scope} AND ${schema.kind}='denial')`,
++    );
++    for (const id of principals)
++      conditions.push(
++        `NOT EXISTS(SELECT 1 FROM denials d WHERE d.priority=1 AND d.${schema.denied}=TRUE AND d.${schema.distinct}=${id})`,
++      );
++  } else if (inline.length) {
++    for (const id of principals) conditions.push(`${id} NOT IN (${inline.map(literal).join(",")})`);
++  }
++  if (view.from !== undefined) conditions.push(`e.${schema.occurred}>=${view.from}`);
++  if (view.until !== undefined) conditions.push(`e.${schema.occurred}<${view.until}`);
++  const select = projection.map((c) =>
++    c === schema.person ? person + ` AS ${schema.person}` : `e."${c}"`,
++  );
++  return {
++    sql: `WITH ${ctes.join(",\n")}\nSELECT ${select.join(",")} FROM ranked e${join} WHERE ${conditions.join(" AND ")}`,
++    problems,
++  };
++}
+diff --git a/packages/ontology/src/Lake.ts b/packages/ontology/src/Lake.ts
+index fbef41c5..dcf58a58 100644
+--- a/packages/ontology/src/Lake.ts
++++ b/packages/ontology/src/Lake.ts
+@@ -346,6 +346,16 @@ const layoutOf = (compiled: Compiled, options: Options): Layout => {
+         return type === "json"
+           ? `CAST(CAST(${json} AS json) -> '${key}' AS TEXT)`
+           : cast(`CAST(${json} AS json) ->> '${key}'`);
++      case "basin": {
++        const fn = {
++          json: "json",
++          string: "str",
++          integer: "int",
++          decimal: "float",
++          boolean: "bool",
++        }[type];
++        return `json_get_${fn}(${json}, '${key.replaceAll("'", "''")}')`;
++      }
+       case "trino":
+         return type === "json"
+           ? `json_format(json_extract(${json}, '$.${key}'))`
+@@ -1121,3 +1131,4 @@ export const EngineStore = <Name extends string>(
+ const unnamed = `"\u0000lake\u0000"`;
+ /** The mark, as any dialect's rendering leaves it. */
+ const marked = /["`]\u0000lake\u0000["`]/g;
++export { compileForBasin, type BasinView, type BasinColumn } from "./BasinView.ts";
+diff --git a/packages/ontology/src/SqlCompile.ts b/packages/ontology/src/SqlCompile.ts
+index f2ac730d..a3efd961 100644
+--- a/packages/ontology/src/SqlCompile.ts
++++ b/packages/ontology/src/SqlCompile.ts
+@@ -35,6 +35,7 @@ export type Dialect =
+   | "mysql"
+   | "sqlite"
+   | "trino"
++  | "basin"
+   | "clickhouse"
+   | "bigquery"
+   | "redshift"
+@@ -246,6 +247,7 @@ const nameOf: Record<Dialect, string> = {
+   mysql: "MySQL",
+   sqlite: "SQLite",
+   trino: "Trino",
++  basin: "Basin",
+   clickhouse: "ClickHouse",
+   bigquery: "BigQuery",
+   redshift: "Redshift",
+@@ -282,6 +284,7 @@ export const columnType = (type: ValueType, dialect: Dialect, keyed = false): st
+           : type === "boolean"
+             ? "BOOLEAN"
+             : "TEXT";
++    case "basin":
+     case "trino":
+       return type === "integer"
+         ? "BIGINT"
