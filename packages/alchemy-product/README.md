@@ -36,7 +36,7 @@ The default `repairSweep` mode performs one hourly D1 batch to discover abandone
 
 From this package directory, run `pnpm test` with Bun installed. The suite covers crash recovery, byte limits, retries, scoped queries, consent, browser builds, and a one-day idle simulation. The SQLite provider only implements a subset of DataFusion. A separate local D1 database plays the role of the lake inside workerd.
 
-For the optional PyIceberg, PyArrow and DataFusion comparison, install `uv` and cache the pinned Python 3.12 script dependencies once while online.
+For the offline visual SQL parity test and the optional full Iceberg comparison, install `uv` and cache the pinned Python 3.12 script dependencies once while online.
 
 ```sh
 uv sync --script node_modules/@alchemy.run/cloudflare/scripts/local-basin.py
@@ -54,3 +54,18 @@ Live operation requires deployment credentials, `BASIN_CATALOG_TOKEN` for the si
 The live coordinator waits 330 seconds for a 300-second rolling sink before verifying a page of up to 100 transactional rows per lane by default. Set `batchLimit` on `define` to change the page size for both lanes. This bounds repeated scans but can build backlog under sustained traffic. Direct browser sends bypass that checkpoint. The generic barrier accepts an optional catalog snapshot hint. The example relies on timed verification, without granting the Worker a catalog token.
 
 The cloud path has not been deployed or benchmarked. Check actual quotas, pipeline delivery, backlog growth, scan charges and replacement behavior on an isolated stage before production use.
+
+## Visual reports and warehouse data
+
+Use `Insight.define` and `Insight.compile(spec, "sqlite" | "basin")` from `/Insights`. Each plan pins one evaluation instant for `sql` and `drill(label, series)`. Bind the event relation to a tenant-scoped, consent-filtered source with `user_id`, `event`, `timestamp` in milliseconds, JSON `properties`, and `session_id` for session paths. UTC and America/Chicago support day and Sunday-based week buckets. Basin supports path pairs. JSON journey aggregation is SQLite-only.
+
+Use `/Warehouse` to declare sources and models. Feed `WarehouseSource.fromStripe` verified events, persist its delivery IDs and rows together per Stripe account, and supply a source version function when updates can share a creation second. Equal versions prefer deletion. Reconcile through the same ingestion function. For D1, use an indexed, unique, increasing integer cursor on a change log with string keys and 0/1 tombstones. Advance the checkpoint after consuming each page. `WarehouseModel.define` returns dependency order. Rebuild a keyed model when `canIncrement` returns false.
+
+An endpoint's `authorize` returns false or a server-derived scope. Use a unique endpoint name, JSON inputs, and a separate authorization scope for every distinct visibility policy. Advance the durable privacy revision on every withdrawal or erasure and invalidate the tenant in each active cache. The bounded cache is local to its isolate. Freshness and cutoff timestamps use milliseconds. For complete reports, supply inclusive ISO calendar dates and explicit per-day coverage. Issue embed grants from a trusted host with a board-specific HMAC key and a durable revocation epoch. The maximum lifetime is 15 minutes.
+
+## Operations and presentation
+
+- Use `/Delivery` with a scheduler that serializes ticks per subscription. Persist state for production. Webhook receivers should deduplicate on the idempotency key. Email includes the same delivery ID in a header and can still arrive twice after a crash.
+- In `/Privacy`, persist sequenced receipts atomically. Serialize erasure per subject and make each checkpointed operation safe to replay. Supply a physical history verifier only when the storage provider can account for all retained snapshots and copies.
+- `AnalyticsMcp.serve` in `/Mcp` returns Effect HTTP and stdio layers. Provide the Domain implementation and authentication middleware. Approve explicit result fields using dotted paths. Only queries and explicitly approved proposal commands named `Propose…` are eligible.
+- `/Charts` renders SVG and escaped figures without dependencies. Mount the query services from `ProductConsole.from(api).session(tenant, user)` in `/Console`. Remount on a session change and discard the previous UI.

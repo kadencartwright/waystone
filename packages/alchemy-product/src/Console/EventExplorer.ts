@@ -1,4 +1,4 @@
-import * as DomainUI from "@alchemy.run/domain/EffectUI";
+import { ProductConsole } from "./index.ts";
 import * as Effect from "effect/Effect";
 import * as Fetch from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
@@ -8,7 +8,7 @@ import { Component, UiSchema } from "effect/ui";
 import { Html, BrowserHost } from "effect/ui/html";
 import { ProductApi } from "../Domain/ProjectControl.ts";
 
-const ui = DomainUI.make(ProductApi);
+const ui = ProductConsole.from(ProductApi).ui;
 const messages = UiSchema.TaggedEnum({ Filter: { value: S.String } });
 const panel = Html.component({
   name: "ProductExplorer",

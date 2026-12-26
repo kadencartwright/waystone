@@ -97,19 +97,23 @@ function path(name: string) {
     throw Error("Use a top-level event property of up to 64 letters, numbers, underscores, dots, $ or -")
   return `'$."${name}"'`
 }
-function property(name: string) {
+function property(name: string, basin = false) {
+  if (basin) {
+    path(name)
+    return "json_as_text(properties," + literal(name) + ")"
+  }
   // A period in a key is literal. JSON booleans should read 'true' or 'false', not 1 or 0.
   const key = path(name)
   return `CASE json_type(properties,${key}) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false'
     ELSE CAST(json_extract(properties,${key}) AS TEXT) END`
 }
-function filter(f: Filter): string {
+function filter(f: Filter, basin: boolean): string {
   if (!f || typeof f !== "object") throw Error("Expected a property and value for each filter")
   const key = path(f.property)
-  if (f.op === "set" || f.op === "unset")
-    return `json_extract(properties,${key}) IS ${f.op === "set" ? "NOT " : ""}NULL`
+  const prop = property(f.property, basin)
+  const extract = basin ? prop : `json_extract(properties,${key})`
+  if (f.op === "set" || f.op === "unset") return `${extract} IS ${f.op === "set" ? "NOT " : ""}NULL`
   const value = literal(f.value)
-  const prop = property(f.property)
   switch (f.op) {
     case undefined:
     case "eq":
@@ -117,7 +121,7 @@ function filter(f: Filter): string {
     // Negative filters include missing and JSON null values. Compose with
     // "Is set" when only known values should qualify.
     case "neq":
-      return prop + " IS NOT " + value
+      return prop + (basin ? " IS DISTINCT FROM " : " IS NOT ") + value
     case "contains":
       return `instr(${prop},${value}) > 0`
     case "notContains":
@@ -125,6 +129,8 @@ function filter(f: Filter): string {
     case "gt":
     case "lt":
       if (!Number.isFinite(Number(f.value))) throw Error("Use a numeric comparison value")
+      if (basin)
+        return `coalesce(json_get_float(properties,${literal(f.property)}),json_get_int(properties,${literal(f.property)})) ${f.op === "gt" ? ">" : "<"} ${Number(f.value)}`
       return `(json_type(properties,${key}) IN ('integer','real') AND json_extract(properties,${key}) ${f.op === "gt" ? ">" : "<"} ${Number(f.value)})`
     default:
       throw Error("Unknown property filter operator")
@@ -218,7 +224,7 @@ function check(spec: Insight) {
 const day = 86400000
 // The date label belongs to the local civil day, whose midnight may change
 // offset around DST. Emit one CASE branch per offset change, not one per day.
-function calendar(spec: Insight) {
+function calendar(spec: Insight, basin: boolean) {
   const now = spec.asOf ?? Date.now()
   const chicago = spec.timezone === "America/Chicago"
   const formatter = chicago
@@ -261,10 +267,23 @@ function calendar(spec: Insight) {
   // the comparison window doesn't contain a whole number of weeks.
   const first = start + offset(start)
   const previous = spec.compare ? `timestamp < ${first}` : "0"
-  const aligned = spec.compare ? `(${local}) + (${previous}) * ${spec.days * day}` : local
-  const bucket = `date((${aligned}) / 1000.0,'unixepoch'${step === 7 ? ",'-6 days','weekday 0'" : ""})`
+  const prior = basin && spec.compare ? `CASE WHEN ${previous} THEN 1 ELSE 0 END` : previous
+  const aligned = spec.compare ? `(${local}) + (${prior}) * ${spec.days * day}` : local
+  const instant = `to_timestamp_millis(${aligned})`
+  const sunday = `date_trunc('week',${instant} + interval '1 day') - interval '1 day'`
+  const bucket = basin
+    ? `to_char(${step === 7 ? sunday : instant},'%Y-%m-%d')`
+    : `date((${aligned}) / 1000.0,'unixepoch'${step === 7 ? ",'-6 days','weekday 0'" : ""})`
   const iso = (date: number) => "'" + new Date(week(date)).toISOString().slice(0, 10) + "'"
-  return { now, step, bucket, previous, first: oldest + offset(oldest), start: iso(start), end: iso(today) }
+  return {
+    now,
+    step,
+    bucket,
+    previous: prior,
+    first: oldest + offset(oldest),
+    start: iso(start),
+    end: iso(today),
+  }
 }
 
 const offsets = `_digits(n) AS (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)),
@@ -286,11 +305,28 @@ export function compileDrill(spec: Insight, label: string, series?: string, coho
   return compile(spec, { label, ...(series !== undefined ? { series } : {}) }, cohortSQL)
 }
 
-function compile(spec: Insight, point?: { label: string; series?: string }, cohortSQL?: string): string {
+export function compileDialect(
+  spec: Insight,
+  dialect: "sqlite" | "basin",
+  point?: { label: string; series?: string },
+) {
+  if (dialect !== "sqlite" && dialect !== "basin") throw Error("Unsupported dialect")
+  if (point && spec.formula) throw Error("Cannot drill a formula")
+  if (dialect === "basin" && spec.pathView === "journeys")
+    throw Error("Unsupported Basin JSON journey aggregation")
+  return compile(spec, point, undefined, dialect === "basin")
+}
+
+function compile(
+  spec: Insight,
+  point?: { label: string; series?: string },
+  cohortSQL?: string,
+  basin = false,
+): string {
   check(spec)
   const events = Array.from(spec.events, (event) => literal(event))
-  const filters = Array.from(spec.filters ?? [], filter)
-  const dashboard = Array.from(spec.dashboardFilters ?? [], filter)
+  const filters = Array.from(spec.filters ?? [], (f) => filter(f, basin))
+  const dashboard = Array.from(spec.dashboardFilters ?? [], (f) => filter(f, basin))
   const where = [
     filters.length && "(" + filters.join(spec.filterMode === "any" ? " OR " : " AND ") + ")",
     ...dashboard,
@@ -301,10 +337,10 @@ function compile(spec: Insight, point?: { label: string; series?: string }, coho
     .join("\n      ")
   const by = spec.breakdown !== undefined
   const dimension = (key?: string) =>
-    key === undefined ? undefined : `coalesce(${property(key)}, '(missing)')`
+    key === undefined ? undefined : `coalesce(${property(key, basin)}, '(missing)')`
   const series = joinSeries(dimension(spec.breakdown), dimension(spec.secondBreakdown))
   const projection = by ? "series, " : ""
-  const { now, step, bucket, previous, first, start, end } = calendar(spec)
+  const { now, step, bucket, previous, first, start, end } = calendar(spec, basin)
   const unrestricted = spec.allHistory || spec.kind === "lifecycle"
   const sessions = spec.pathScope === "session"
   const data = `WITH _filtered AS (
@@ -316,7 +352,14 @@ function compile(spec: Insight, point?: { label: string; series?: string }, coho
       ${sessions ? "AND session_id IS NOT NULL AND session_id <> ''" : ""}
       ${where}
   )`
-  const axis = `${offsets}, _buckets AS (
+  const days = (date: string) =>
+    basin ? `date_part('epoch',cast(${date} as date))/86400` : `julianday(${date})`
+  const axis = basin
+    ? `${offsets}, _buckets AS (
+    SELECT to_char(cast(${end} as date) - cast(n * ${step} as int),'%Y-%m-%d') AS bucket
+    FROM _offsets WHERE n * ${step} <= ${days(end)} - ${days(start)}
+  )`
+    : `${offsets}, _buckets AS (
     SELECT date(${end}, '-'||(n * ${step})||' days') AS bucket
     FROM _offsets WHERE n * ${step} <= julianday(${end}) - julianday(${start})
   )`
@@ -327,9 +370,10 @@ function compile(spec: Insight, point?: { label: string; series?: string }, coho
   if (spec.kind === "trend") {
     const multi = events.length > 1 && spec.formula === undefined
     const name = joinSeries(
-      multi && "event",
-      by && "series",
-      spec.compare && "CASE WHEN prior THEN 'Previous' ELSE 'Current' END",
+      multi && (point ? "event" : "_events.event"),
+      by && (point ? "series" : "_groupset.series"),
+      spec.compare &&
+        `CASE WHEN ${point ? "prior" : "_periods.prior"} = 1 THEN 'Previous' ELSE 'Current' END`,
     )
     if (point)
       return people(`${data}, _points AS (SELECT user_id,bucket AS label,${name} AS series FROM _filtered)`)
@@ -353,10 +397,10 @@ function compile(spec: Insight, point?: { label: string; series?: string }, coho
       SELECT bucket, series, prior${eventKey}, ${aggregate}
       FROM _filtered GROUP BY bucket, series, prior${eventKey}
     )
-    SELECT bucket AS label, ${name === "''" ? "" : name + " AS series,"} ${value} AS value
+    SELECT _buckets.bucket AS label, ${name === "''" ? "" : name + " AS series,"} ${value} AS value
     FROM _buckets CROSS JOIN _groupset CROSS JOIN _periods ${multi ? "CROSS JOIN _events" : ""}
     LEFT JOIN _totals USING(bucket,series,prior${eventKey})
-    ORDER BY bucket, prior, series`
+    ORDER BY _buckets.bucket, _periods.prior, ${name === "''" ? "_groupset.series" : "series"}`
   }
 
   if (spec.kind === "paths") {
@@ -392,7 +436,7 @@ function compile(spec: Insight, point?: { label: string; series?: string }, coho
     )`
     if (point) return people(paths)
     return `${paths} SELECT label,${projection} count(*) AS value, count(DISTINCT user_id) AS people,source,target
-      FROM _points GROUP BY source,target,series ORDER BY value DESC,label,series`
+      FROM _points GROUP BY source,target,series,label ORDER BY value DESC,label,series`
   }
   if (spec.kind === "stickiness") {
     const active = `${data}, _points AS (
@@ -415,10 +459,10 @@ function compile(spec: Insight, point?: { label: string; series?: string }, coho
       WINDOW w AS (PARTITION BY user_id,series ORDER BY bucket)
     ), _classified AS (
       SELECT user_id,series,bucket,CASE WHEN prev IS NULL THEN 'New'
-        WHEN julianday(bucket)-julianday(prev) = ${step} THEN 'Returning' ELSE 'Resurrected' END AS status FROM _active
+        WHEN ${days("bucket")}-${days("prev")} = ${step} THEN 'Returning' ELSE 'Resurrected' END AS status FROM _active
       UNION ALL
-      SELECT user_id,series,date(bucket,'+${step} days'),'Dormant' FROM _active
-      WHERE following IS NULL OR julianday(following)-julianday(bucket) > ${step}
+      SELECT user_id,series,${basin ? `to_char(cast(bucket as date) + ${step},'%Y-%m-%d')` : `date(bucket,'+${step} days')`},'Dormant' FROM _active
+      WHERE following IS NULL OR ${days("following")}-${days("bucket")} > ${step}
     ), _points AS (
       SELECT user_id, bucket AS label,${status} AS series FROM _classified
       WHERE bucket BETWEEN ${start} AND ${end} AND ${observable}
@@ -478,19 +522,19 @@ function compile(spec: Insight, point?: { label: string; series?: string }, coho
     const conversion = spec.funnelView === "conversion"
     return `${points}, _steps(step,label) AS (VALUES ${steps.map(({ label, i }) => "(" + i + "," + label + ")").join(",")}),
     _sizes AS (SELECT series,count(*) AS entrants FROM _entrants GROUP BY series)
-    SELECT label,${projection} ${conversion ? "round(100.0 * count(user_id)/entrants,2)" : "count(user_id)"} AS value
-    FROM _steps CROSS JOIN _groupset LEFT JOIN _points USING(step,label,series) LEFT JOIN _sizes USING(series)
-    GROUP BY step,label,series ORDER BY step,series`
+    SELECT _steps.label,${by ? "_groupset.series," : ""} ${conversion ? "round(100.0 * count(user_id)/max(entrants),2)" : "count(user_id)"} AS value
+    FROM _steps CROSS JOIN _groupset LEFT JOIN _points ON _steps.step=_points.step AND _groupset.series=_points.series LEFT JOIN _sizes ON _sizes.series=_groupset.series
+    GROUP BY _steps.step,_steps.label,_groupset.series ORDER BY _steps.step,_groupset.series`
   }
 
   // Return rate excludes the current unfinished period. Keep the cohort
   // dimension for a grid, or combine cohorts using their eligible populations.
   const grid = spec.retentionView === "grid"
   const cohort = joinSeries(grid && "p.bucket", by && "p.series")
-  const period = `'${step === 7 ? "Week" : "Day"} '||n`
+  const period = (column: string) => `'${step === 7 ? "Week" : "Day"} '||${column}`
   const returns = `${entries}, ${offsets}, _visits AS (
     SELECT DISTINCT p.user_id, ${cohort} AS series,
-      CAST((julianday(e.bucket) - julianday(p.bucket)) / ${step} AS INTEGER) AS n
+      CAST((${days("e.bucket")} - ${days("p.bucket")}) / ${step} AS INTEGER) AS n
     FROM _entrants p JOIN _filtered e ON e.user_id = p.user_id
     WHERE e.event = ${events[1]} AND e.bucket > p.bucket AND e.bucket < ${end}
   )`
@@ -504,17 +548,17 @@ function compile(spec: Insight, point?: { label: string; series?: string }, coho
       : "SELECT * FROM _visits") +
     ")"
   if (point)
-    return people(`${returned}, _points AS (SELECT user_id,series,${period} AS label FROM _returned)`)
+    return people(`${returned}, _points AS (SELECT user_id,series,${period("n")} AS label FROM _returned)`)
   return `${returned},
   _cohorts AS (
-    SELECT ${cohort} AS series, (julianday(${end}) - julianday(p.bucket)) / ${step} AS age, count(*) AS people
+    SELECT ${cohort} AS series, (${days(end)} - ${days("p.bucket")}) / ${step} AS age, count(*) AS people
     FROM _entrants p GROUP BY p.series,p.bucket
   ),
   _eligible AS (
     SELECT series, n, sum(people) AS eligible FROM _cohorts JOIN _offsets ON n > 0 AND n < age GROUP BY series, n
   ),
   _returns AS (SELECT series,n,count(*) AS retained FROM _returned GROUP BY series,n)
-  SELECT ${period} AS label, ${grid || by ? "series," : ""} round(100.0*coalesce(retained,0)/eligible,2) AS value,
+  SELECT ${period("_eligible.n")} AS label, ${grid || by ? "_eligible.series," : ""} round(100.0*coalesce(retained,0)/eligible,2) AS value,
     coalesce(retained,0) AS retained, eligible
-  FROM _eligible LEFT JOIN _returns USING(n,series) ORDER BY n, series`
+  FROM _eligible LEFT JOIN _returns USING(n,series) ORDER BY _eligible.n, _eligible.series`
 }

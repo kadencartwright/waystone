@@ -1,6 +1,7 @@
 import * as Data from "effect/Data"
 import * as Effect from "effect/Effect"
 import {
+  deliveryId,
   comparisons,
   evaluateAlert,
   nextOccurrence,
@@ -34,7 +35,6 @@ type Job = {
   sent: number | null
   status: string
 }
-const deliveryId = (job: Job) => job.id + "-" + job.occurrence
 const now = () => Math.floor(Date.now() / 1000)
 
 // A dashboard author can only select a preconfigured endpoint in this project.

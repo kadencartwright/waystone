@@ -38,7 +38,15 @@
     "./Domain/Governance": "./src/Domain/Governance.ts",
     "./Domain/Study": "./src/Domain/Study.ts",
     "./Cloudflare/Flagship": "./src/Cloudflare/Flagship.ts",
-    "./ReviewGate": "./src/ReviewGate.ts"
+    "./ReviewGate": "./src/ReviewGate.ts",
+    "./Insights": "./src/Insights.ts",
+    "./Warehouse": "./src/Warehouse.ts",
+    "./Cloudflare/QueryCache": "./src/Cloudflare/QueryCache.ts",
+    "./Delivery": "./src/Delivery.ts",
+    "./Domain/Erasure": "./src/Domain/Erasure.ts",
+    "./Mcp": "./src/Mcp.ts",
+    "./Charts": "./src/Charts/index.ts",
+    "./Console": "./src/Console/index.ts"
   },
   "scripts": {
     "build": "bun scripts/build.ts",

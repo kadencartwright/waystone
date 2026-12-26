@@ -1,3 +1,4 @@
+import { validId, validErasureGroup } from "@waystone/alchemy-product/Privacy"
 import * as Effect from "effect/Effect"
 import { bridges, Ingestion } from "./ingestion.js"
 import { send } from "./studio.js"
@@ -9,13 +10,6 @@ import { auditStatement, requireAdmin, type Actor } from "./governance.js"
 import { eraseTraits } from "./profiles.js"
 import { listSources } from "./sources.js"
 import type { Erase } from "./warehousePrivacy.js"
-
-const validId = (v: unknown): v is string =>
-  typeof v === "string" &&
-  v.length > 0 &&
-  v.length <= 400 &&
-  v.trim() === v &&
-  !/[\u0000-\u001f\u007f]|[\ud800-\udfff]/u.test(v)
 
 // Server-side consent is independent of browser token lifetimes. The primary
 // check runs inside each D1 write, including requests already in flight.
@@ -77,7 +71,7 @@ const journal = Effect.fn("Privacy.journal")(function* (
           : pending,
       ),
     )
-  if (!Array.isArray(ids) || ids[0] !== id || ids.length > 513 || !ids.every(validId)) return yield* pending
+  if (!validErasureGroup(ids,id)) return yield* pending
   return ids
 })
 

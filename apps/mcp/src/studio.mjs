@@ -1,3 +1,4 @@
+import { approvedColumn } from "@waystone/core/report"
 import { z } from "zod"
 import { chartTypes } from "@waystone/core/insights"
 
@@ -160,14 +161,7 @@ function definition(b, ctx) {
 // Only exact, operator-projected output columns can leave the adapter. A clipped
 // response and a truncated warehouse result have different recovery options.
 function result(data, columns, budget = 14000) {
-  if (
-    columns.some(
-      (c) =>
-        !data.columns.includes(c) ||
-        /^(user_id|distinct_id|session_id|email|properties|uuid|unit|token)$/i.test(c),
-    )
-  )
-    unavailable()
+  if (columns.some((column) => !approvedColumn(column, data.columns))) unavailable()
   let bytes = 0
   const rows = []
   for (const row of data.rows.slice(0, 50)) {

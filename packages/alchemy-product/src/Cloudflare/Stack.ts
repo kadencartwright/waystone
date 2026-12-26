@@ -13,11 +13,12 @@ export const providers = (): Layer.Layer<
   Layer.Error<ProviderLayers>,
   Layer.Services<ProviderLayers>
 > => Layer.mergeAll(CF.providers(), DomainCloudflare.providers());
-/** Build both browser entry points outside the Worker graph. */
+/** Build browser entry points outside the Worker graph. */
 export async function assets(directory: string) {
   const build = await Bun.build({
     entrypoints: [
       new URL("../Console/EventExplorer.ts", import.meta.url).pathname,
+      new URL("../Charts/index.ts", import.meta.url).pathname,
       new URL("../browser-snippet.ts", import.meta.url).pathname,
     ],
     target: "browser",
@@ -27,6 +28,11 @@ export async function assets(directory: string) {
       {
         name: "browser-boundary",
         setup(build) {
+          build.onResolve({ filter: /.*/ }, (args) => {
+            if (args.importer.endsWith("/Charts/index.ts"))
+              throw Error("Charts must be dependency-free: " + args.path);
+            return undefined;
+          });
           build.onResolve(
             { filter: /^(@alchemy\.run\/cloudflare|node:|bun:|.*sql-parser)/ },
             (args) => {
@@ -42,7 +48,12 @@ export async function assets(directory: string) {
     const snippet = file.path.endsWith("browser-snippet.js");
     if (snippet && Bun.gzipSync(new Uint8Array(await file.arrayBuffer())).length >= 3072)
       throw new Error("Browser SDK exceeds 3 KiB");
-    await Bun.write(directory + "/_product/" + (snippet ? "waymark.js" : "explorer.js"), file);
+    await Bun.write(
+      directory +
+        "/_product/" +
+        (snippet ? "waymark.js" : file.path.endsWith("index.js") ? "charts.js" : "explorer.js"),
+      file,
+    );
   }
   return { directory, runWorkerFirst: true };
 }
