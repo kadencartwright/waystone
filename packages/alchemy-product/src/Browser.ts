@@ -1,9 +1,13 @@
 export type FlagDecision = { variant: string; value: unknown; rule?: string };
 
 /** Only same-origin paths. Previously queued events never follow a new login or consent epoch. */
-export function browser(send: (path: string, init?: RequestInit) => Promise<Response> = fetch) {
+export function browser(
+  send: (path: string, init?: RequestInit) => Promise<Response> = fetch,
+  now: () => number = Date.now,
+) {
   let current = "",
-    generation = 0;
+    generation = 0,
+    flagRead = 0;
   let decisions: Record<string, FlagDecision> = {};
   const listeners = new Set<(next: Record<string, FlagDecision>) => void>();
   const queue: { name: string; uuid: string; at: number; properties: object }[] = [];
@@ -42,7 +46,11 @@ export function browser(send: (path: string, init?: RequestInit) => Promise<Resp
           flags?: { decisions?: Record<string, FlagDecision> };
         } | null;
         if (epoch !== generation) return;
-        if (body?.flags?.decisions) updateFlags(body.flags.decisions);
+        if (body?.flags?.decisions) {
+          // A GET started before this capture may still return the old audience.
+          flagRead++;
+          updateFlags(body.flags.decisions);
+        }
         queue.shift();
       }
     } catch {
@@ -70,12 +78,13 @@ export function browser(send: (path: string, init?: RequestInit) => Promise<Resp
     },
     async flags() {
       const epoch = generation;
+      const read = ++flagRead;
       const r = await send("/_product/flags", { cache: "no-store" });
       if (!r.ok || epoch !== generation) return decisions;
       const body = (await r.json().catch(() => null)) as {
         decisions?: Record<string, FlagDecision>;
       } | null;
-      if (epoch === generation && body?.decisions) updateFlags(body.decisions);
+      if (epoch === generation && read === flagRead && body?.decisions) updateFlags(body.decisions);
       return decisions;
     },
     flag<T>(key: string, fallback: T): T {
@@ -93,7 +102,7 @@ export function browser(send: (path: string, init?: RequestInit) => Promise<Resp
         name,
         properties: structuredClone(properties),
         uuid: crypto.randomUUID(),
-        at: Date.now(),
+        at: now(),
       });
       await flush();
     },

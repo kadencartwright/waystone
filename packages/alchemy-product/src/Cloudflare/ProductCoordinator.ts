@@ -70,9 +70,9 @@ export function ProductCoordinator(
       (a) => a.event === event.name && (!a.source || a.source === event.source),
     );
   async function capture(event: InputEvent, delta: Delta = {}, revision?: number) {
-    const result = await store.capture(event, delta, revision);
-    const matched = result.replay ? [] : matchingAudiences(event);
-    if (!matched.length) return { ...result, realtimeUpdated: false };
+    const matched = matchingAudiences(event);
+    if (!matched.length)
+      return { ...(await store.capture(event, delta, revision)), realtimeUpdated: false };
     const ts = now();
     const at = event.source === "browser" ? ts : event.at;
     const ensure = matched.map((a) => {
@@ -103,8 +103,8 @@ export function ProductCoordinator(
       ts,
       event.source,
     );
-    await db.batch([...ensure, ...hits]);
-    return { ...result, realtimeUpdated: true };
+    const result = await store.capture(event, delta, revision, [...ensure, ...hits]);
+    return { ...result, realtimeUpdated: !result.replay };
   }
   async function evaluate(
     subject: string,

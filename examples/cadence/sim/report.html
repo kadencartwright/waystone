@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Cadence · Local simulation</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        color-scheme: light dark;
+        --paper: var(--background, light-dark(#fffef9, #14201a));
+        --ink: var(--foreground, light-dark(#182d24, #f4f6eb));
+        --dim: color-mix(in srgb, var(--muted-foreground, light-dark(#56675f, #b3bfb6)) 76%, var(--ink));
+        --line: var(--border, light-dark(#d9dfd8, #3f514a));
+        --a: var(--chart-2, light-dark(#007461, #7cdebe));
+        --b: var(--chart-1, light-dark(#cd5729, #ffab7b));
+      }
+      body {
+        color: var(--ink);
+        font: 14px/1.45 var(--font-sans, system-ui, sans-serif);
+        font-variant-numeric: tabular-nums;
+        margin: 0;
+      }
+      @media (display-mode: standalone) {
+        body {
+          background: var(--paper);
+        }
+      }
+      main {
+        max-width: 900px;
+        margin: auto;
+      }
+      .brand {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 16px;
+        font-size: 12px;
+        color: var(--dim);
+      }
+      h1 {
+        margin: 0;
+        font-size: 19px;
+        letter-spacing: -0.6px;
+        color: var(--ink);
+      }
+      h2 {
+        margin: 0;
+        font-weight: 620;
+        line-height: 1.3;
+        font-size: 18px;
+        letter-spacing: -0.4px;
+      }
+      p {
+        margin: 7px 0;
+        color: var(--dim);
+        text-wrap: pretty;
+      }
+      .figures {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 6px;
+        padding-bottom: 17px;
+        border-bottom: 1px solid var(--line);
+      }
+      .figures span {
+        font-size: 12px;
+        color: var(--dim);
+      }
+      .figures strong {
+        display: block;
+        font-size: clamp(20px, 4.1vw, 30px);
+        letter-spacing: -0.045em;
+        font-weight: 630;
+        color: var(--ink);
+      }
+      nav,
+      .rates,
+      .legend {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      nav {
+        margin: 13px 0 19px;
+      }
+      button {
+        font: inherit;
+        font-size: 13px;
+        background: transparent;
+        color: var(--dim);
+        border: 1px solid var(--line);
+        padding: 6px 12px;
+        border-radius: 30px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      button:focus-visible {
+        outline: 2px solid var(--a);
+        outline-offset: 2px;
+      }
+      button:hover {
+        border-color: var(--ink);
+      }
+      button[aria-pressed="true"] {
+        color: var(--paper);
+        background: var(--ink);
+        border-color: var(--ink);
+      }
+      .bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      .rates button {
+        padding: 4px 10px;
+      }
+      .legend {
+        margin-top: 12px;
+        gap: 16px;
+        font-size: 12px;
+        color: var(--dim);
+      }
+      .legend span:before {
+        content: "";
+        display: inline-block;
+        border-radius: 2px;
+        background: var(--b);
+        width: 11px;
+        height: 10px;
+        margin-right: 6px;
+      }
+      .legend span:last-child:before {
+        background: var(--a);
+      }
+      .graph {
+        height: 176px;
+        display: flex;
+        align-items: end;
+        border-bottom: 1px solid var(--line);
+        background: repeating-linear-gradient(0deg, var(--line) 0 1px, transparent 1px 44px);
+        background-position: 0 1px;
+      }
+      .group {
+        flex: 1;
+        display: flex;
+        height: 100%;
+        align-items: end;
+        justify-content: center;
+        gap: 6px;
+      }
+      .column {
+        width: clamp(34px, 28%, 68px);
+        border-radius: 5px 5px 0 0;
+        position: relative;
+        background: var(--b);
+      }
+      .column:last-child {
+        background: var(--a);
+      }
+      .column b {
+        position: absolute;
+        bottom: 100%;
+        width: 100%;
+        font-size: 12px;
+        text-align: center;
+        font-weight: 600;
+        padding-bottom: 4px;
+      }
+      .axis {
+        display: flex;
+        margin: 6px 0 15px;
+      }
+      .axis span {
+        flex: 1;
+        font-size: 12px;
+        text-align: center;
+        color: var(--dim);
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 14px 0;
+        font-size: 13px;
+      }
+      th,
+      td {
+        text-align: right;
+        padding: 9px 3px;
+        border-bottom: 1px solid var(--line);
+      }
+      th:first-child,
+      td:first-child {
+        text-align: left;
+      }
+      th {
+        color: var(--dim);
+        font-size: 12px;
+        font-weight: 500;
+      }
+      footer {
+        margin-top: 15px;
+        padding-top: 10px;
+        border-top: 1px solid var(--line);
+        font-size: 12px;
+        color: var(--dim);
+      }
+      #note {
+        margin-top: 9px;
+      }
+      .series {
+        margin: 17px 9px 4px 31px;
+        position: relative;
+        height: 168px;
+      }
+      .series svg,
+      .series .tick {
+        position: absolute;
+        width: 100%;
+        left: 0;
+      }
+      .series svg {
+        height: 100%;
+        overflow: visible;
+      }
+      .series .tick {
+        border-top: 1px solid var(--line);
+      }
+      .tick span {
+        position: absolute;
+        right: calc(100% + 7px);
+        font-size: 11px;
+        transform: translateY(-55%);
+        color: var(--dim);
+      }
+      .scrub {
+        margin: 0 0 8px 22px;
+      }
+      .scrub input {
+        display: block;
+        width: 100%;
+        margin: 8px 0 2px;
+        accent-color: var(--ink);
+        cursor: pointer;
+      }
+      .times {
+        display: flex;
+        justify-content: space-between;
+        font-size: 11px;
+        color: var(--dim);
+      }
+      .readout {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+        padding-top: 4px;
+      }
+      .readout span {
+        font-size: 13px;
+        color: var(--dim);
+      }
+      @media (max-width: 480px) {
+        h1 {
+          font-size: 17px;
+        }
+        .brand {
+          font-size: 11px;
+        }
+        .figures span,
+        th {
+          font-size: 11px;
+        }
+        button {
+          font-size: 12px;
+          padding: 5px 8px;
+        }
+        nav {
+          gap: 4px;
+        }
+        .graph {
+          height: 153px;
+        }
+        .column b {
+          font-size: 11px;
+        }
+        .group {
+          gap: 5px;
+        }
+        th,
+        td {
+          padding: 7px 2px;
+        }
+        p {
+          font-size: 13px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="brand">
+        <h1>Cadence · Local simulation</h1>
+        <span id="mode"></span>
+      </div>
+      <div class="figures" id="figures"></div>
+      <nav aria-label="Explore measurements" id="sections"></nav>
+      <div id="detail"></div>
+      <footer>
+        In-process SDK and SQLite · Synthetic listeners · No hosted traffic or billing measurements
+      </footer>
+    </main>
+    <script type="application/json" id="data">
+      __EVIDENCE__
+    </script>
+    <script>
+      const byId = (id) => document.getElementById(id);
+      const report = JSON.parse(byId("data").textContent);
+      const { mixed, controls, tests, uiMs, history, hour, direct } = report;
+      const num = (n) => n.toLocaleString("en-US");
+      const time = (n) => (n == null ? "Limit" : n.toFixed(2) + " s");
+      const minutes = (n) => +(n / 60000).toFixed(1) + " min";
+      byId("mode").textContent = report.paced ? "Paced run" : "Accelerated";
+      byId("figures").innerHTML = [
+        [mixed.listeners, "SDK sessions"],
+        [mixed.logical, "Browser events"],
+        [mixed.flagReads, "Flag reads"],
+      ]
+        .map(([n, label]) => `<span><strong>${num(n)}</strong>${label}</span>`)
+        .join("");
+      const table = (head, body) =>
+        "<table><thead><tr>" +
+        head.map((v) => "<th>" + v + "</th>").join("") +
+        "</tr></thead><tbody>" +
+        body.map((row) => "<tr>" + row.map((v) => "<td>" + v + "</td>").join("") + "</tr>").join("") +
+        "</tbody></table>";
+      function choices(id, labels, selected, render) {
+        const buttons = labels.map((label, i) => {
+          const button = document.createElement("button");
+          button.textContent = label;
+          button.onclick = () => pick(i);
+          return button;
+        });
+        function pick(index) {
+          buttons.forEach((button, i) => button.setAttribute("aria-pressed", String(i === index)));
+          render(index);
+        }
+        byId(id).replaceChildren(...buttons);
+        pick(selected);
+      }
+      const panels = {
+        Delivery() {
+          byId("detail").innerHTML =
+            `<div class="bar"><h2>Subscription records awaiting verification</h2><div class="rates" id="rates" role="group" aria-label="Subscriptions per second"></div></div>
+        <p>Paid access changed immediately. These counts track pending analytics records per stream every 330 simulated seconds.</p>
+        <div class="legend"><span>100 rows per page</span><span>400 rows per page</span></div>
+        <div id="plot" class="graph" role="img"></div>
+        <div class="axis"><span>5½ min</span><span>11 min</span><span>16½ min</span></div>
+        <div id="note" aria-live="polite"></div>`;
+          const rates = Array.from(new Set(tests.traffic.map((t) => t.rate)));
+          choices(
+            "rates",
+            rates.map((r) => r + "/s"),
+            1,
+            (i) => {
+              const rows = tests.traffic.filter((r) => r.rate === rates[i]);
+              const top = Math.max(...rows.flatMap((r) => r.depths), 1);
+              byId("plot").innerHTML = [0, 1, 2]
+                .map(
+                  (k) =>
+                    `<div class="group">${rows.map((row) => `<div class="column" style="height:${(row.depths[k] * 80) / top}%"><b>${num(row.depths[k])}</b></div>`).join("")}</div>`,
+                )
+                .join("");
+              byId("plot").setAttribute(
+                "aria-label",
+                rows
+                  .map((r) => r.pageSize + " rows per page. Queue depths " + r.depths.join(", "))
+                  .join(". "),
+              );
+              const grows = rows.map((r) => r.depths[2] > r.depths[0]);
+              const detail = grows[1]
+                ? "The backlog grew at both page sizes."
+                : grows[0]
+                  ? "The larger page kept the backlog stable."
+                  : "Both page sizes kept the backlog stable.";
+              byId("note").innerHTML =
+                `<strong>${detail}</strong><p>After traffic stopped, confirmation took ${minutes(rows[0].recoveryMs)} with 100 rows per page and ${minutes(rows[1].recoveryMs)} with 400. Browser telemetry bypasses this queue.</p>`;
+            },
+          );
+        },
+        Listener() {
+          byId("detail").innerHTML =
+            `<h2>Did the next screen change?</h2>
+        <p>All ${num(mixed.matches)} qualifying actions returned flag decisions. All ${num(uiMs.n)} headless UI journeys showed the new prompt and kept paid access locked until activation.</p>` +
+            table(
+              ["Target/s", "Actions", "p95 (ms)", "p99 (ms)", "Late waves"],
+              mixed.stages.map((s) => [
+                num(s.targetRate),
+                num(s.actions),
+                s.decisionMs.p95,
+                s.decisionMs.p99,
+                report.paced ? num(s.lateWaves) + "/" + num(s.dispatchMs.n) : "—",
+              ]),
+            ) +
+            `<p>Each wave sends 20 individual captures. Decision times include local scheduling delays. Late waves missed one full interval. The headless UI p95 was ${uiMs.p95} ms, excluding networking and browser paint.</p>
+        <p>${num(mixed.eventRows.rows)} physical rows reconciled to ${num(mixed.distinctIds)} logical events including ${mixed.activations} ${mixed.activations === 1 ? "subscription" : "subscriptions"}. ${mixed.retries} retries reused their original IDs.</p>`;
+        },
+        Writes() {
+          byId("detail").innerHTML =
+            `<h2>What drives operational writes?</h2><p>Same volume, varying the share of events that qualify for an audience. Counts exclude consent setup.</p>` +
+            table(
+              ["Matching share", "Browser events", "Qualifying", "Row changes"],
+              controls.map((c) => [
+                c.matchingPercent + "%",
+                num(c.logical),
+                num(c.matches),
+                num(c.writes),
+              ]),
+            ) +
+            `<p>There were ${tests.journey.idleLakeQueries} lake queries during ${tests.journey.idleHours} simulated idle hours. SQLite counts changed rows, excluding D1 billing multipliers and index costs.</p>
+        <p>The offline SDK accepted ${tests.offline.queued} of ${tests.offline.attemptedOffline} actions. All queued events recovered. The remaining ${tests.offline.overflow} exceeded its in-memory limit.</p>`;
+        },
+      };
+      if (hour)
+        panels.Freshness = () => {
+          const n = hour.snapshots.length;
+          const total = hour.activations;
+          const at = (m) => (m === 0 ? 0 : hour.snapshots[m - 1][2]);
+          // The simulated hour injects a subscription every ten seconds.
+          const sent = (m) => (m * total) / n;
+          const y = (v) => 168 * (1 - v / total);
+          const step = hour.snapshots.map((row, i) => `H${i + 1} V${y(row[2])}`).join(" ");
+          byId("detail").innerHTML = `<h2>When does a subscription reach the report?</h2>
+      <p>In a separate simulated hour, listeners subscribed every ten seconds alongside ${num(hour.logical)} captures and ${num(hour.flagReads)} flag reads. The creator checked the funnel every minute.</p>
+      <div class="legend"><span>Paid access granted</span><span>Visible to creator</span></div>
+      <div class="series">
+        ${[0, 1, 2, 3, 4].map((v) => `<div class="tick" style="bottom:${v * 25}%"><span>${(v * total) / 4}</span></div>`).join("")}
+        <svg viewBox="0 0 ${n} 168" preserveAspectRatio="none" role="img" aria-label="Subscriptions increase steadily while visible conversions appear in batches, ending at ${at(n)} of ${total}.">
+          <path d="M0 168 L${n} 0" stroke="var(--b)" stroke-width="2.4" vector-effect="non-scaling-stroke" fill="none"/>
+          <path d="M0 168 ${step}" stroke="var(--a)" stroke-width="2.6" vector-effect="non-scaling-stroke" fill="none"/>
+          <path id="cursor" stroke="var(--ink)" stroke-dasharray="3 3" stroke-width="1.4" vector-effect="non-scaling-stroke" fill="none"/>
+        </svg>
+      </div>
+      <div class="scrub"><input id="minute" aria-label="Simulated minute" type="range" min="0" max="${n}" value="${n}"><div class="times"><span>0 min</span><span>15</span><span>30</span><span>45</span><span>60 min</span></div></div>
+      <div class="readout" id="readout" aria-live="polite"></div>
+      <p>After delivery finished, the report showed all ${hour.settledFunnel[2]} subscriptions. This run used SQLite with a five-minute publication delay.</p>`;
+          const update = () => {
+            const m = Number(byId("minute").value);
+            byId("cursor").setAttribute("d", `M${m} 0 V168`);
+            byId("readout").innerHTML =
+              `<strong>Minute ${m} · ${at(m)} of ${sent(m)} visible</strong><span>${sent(m) - at(m)} still pending</span>`;
+          };
+          byId("minute").oninput = update;
+          update();
+        };
+      if (history)
+        panels.Iceberg = () => {
+          const last = history.at(-1);
+          byId("detail").innerHTML =
+            `<h2>Creator funnel on local Iceberg</h2><p>Each snapshot includes the SDK run plus the history shown. The audit checks event totals, identities and consent filtering.</p>` +
+            table(
+              [
+                "Added history",
+                "Eligible events",
+                "Audit",
+                "Original",
+                ...(last.alternativeSeconds != null ? ["Trial"] : []),
+              ],
+              history.map((r) => [
+                num(r.history),
+                num(r.counts.rows_total),
+                time(r.auditSeconds),
+                time(r.funnelSeconds),
+                ...(last.alternativeSeconds != null ? [time(r.alternativeSeconds)] : []),
+              ]),
+            ) +
+            `<p>${last.funnelError ? "The original query reached the 3 GiB DataFusion memory limit. " : ""}${last.alternativeSeconds != null ? "The trial query uses the scoped event view once and takes " + time(last.alternativeSeconds) + " without saving a copy." : ""}</p>
+      <p>Separately, preparing a temporary copy of the filtered events took ${time(last.projectionSeconds)}. Running the original funnel on that copy took ${time(last.projectedFunnelSeconds)}.</p>
+      <p>The verified funnel counted ${num(last.funnel.LockedEpisodeClicked)} listeners who clicked a locked episode, ${num(last.funnel.UpgradeModalOpened)} who opened the offer and ${num(last.funnel.SubscriptionActivated)} who subscribed.</p>
+      <p>${direct ? "The separate loopback test changed the offer before Iceberg published the listener’s " + direct.committedEvents + " events. After consent withdrawal, the scoped query returned " + direct.visibleAfterWithdrawal + "." : ""}</p>`;
+        };
+      const labels = Object.keys(panels);
+      if (hour) labels.unshift(...labels.splice(labels.indexOf("Freshness"), 1));
+      choices("sections", labels, 0, (i) => panels[labels[i]]());
+      if (location.protocol === "file:") {
+        document.body.style.background = "var(--paper)";
+        document.body.style.padding = "clamp(12px,4vw,48px)";
+      }
+    </script>
+  </body>
+</html>

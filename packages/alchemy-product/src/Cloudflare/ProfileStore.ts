@@ -143,7 +143,12 @@ export function ProfileStore(
       subject,
       revision,
     );
-  async function capture(event: InputEvent, delta: Delta = {}, revision?: number) {
+  async function capture(
+    event: InputEvent,
+    delta: Delta = {},
+    revision?: number,
+    projection: readonly Statement[] = [],
+  ) {
     if (
       !scope.project ||
       !scope.tenant ||
@@ -155,14 +160,15 @@ export function ProfileStore(
     )
       throw new CaptureError({ status: 400 });
     const fast = Capture.route(event) === "direct";
+    const gate = sql(
+      `SELECT revision,permission FROM consent_fences WHERE scope=? AND subject=? AND purpose='analytics' AND ${allowed}`,
+      key,
+      event.subject,
+      key,
+      event.subject,
+    );
     const [fence, old = [], profile = [], memberFence = []] = await db.batch([
-      sql(
-        `SELECT revision,permission FROM consent_fences WHERE scope=? AND subject=? AND purpose='analytics' AND ${allowed}`,
-        key,
-        event.subject,
-        key,
-        event.subject,
-      ),
+      gate,
       ...(fast
         ? []
         : [
@@ -208,6 +214,22 @@ export function ProfileStore(
     if (fast) {
       if (delta.traits || delta.member) throw new CaptureError({ status: 400 });
       await direct([row]);
+      // Consent may have changed while the stream was accepting the event.
+      // Ordinary telemetry still executes no operational writes.
+      if (projection.length) {
+        try {
+          await db.batch([
+            granted(event.subject, Number(current.revision)),
+            requireRow(allowed, key, event.subject),
+            ...projection,
+          ]);
+        } catch (error) {
+          const [[latest]] = await db.batch([gate]);
+          if (latest?.permission !== "grant" || latest.revision !== current.revision)
+            throw new CaptureError({ status: 403 });
+          throw error;
+        }
+      }
       return { replay: false };
     }
     const base = Number(profile[0]?.version ?? 0),
@@ -233,6 +255,8 @@ export function ProfileStore(
       events.register("lake"),
       ...events.append("event", hash, JSON.stringify(row)),
       ...append(change(scope, "receipt", hash, event.subject, version, received)),
+      // A receipt suppresses retries, so it must also fence the audience projection.
+      ...projection,
     ];
     if (delta.traits) {
       const updated = reduceTraits(

@@ -20,6 +20,10 @@ Open [Cadence](http://127.0.0.1:8787/). For the Alchemy development lifecycle, s
 2. **Growth studio** compares matching episodes with the rest of the catalog. Combine tags and metadata, expand a lesson row, download CSV, inspect the SQLite funnel and Basin SQL, then propose an arm and approve as reviewer. Choose a series to issue a five-minute report link or run its delivery jobs.
 3. **Live ops** shows measured event rows and operational changes, including setup. Run a burst or send 50 heartbeats in the player. Open the event console, call the hosted MCP funnel tool, or erase a listener from the library footer and inspect the Vault result.
 
+## Rehearse at scale
+
+Run `bun run sim` from this directory for a local check of the SDK, Effect UI, consent, retries and delayed delivery. For the 5,000-session run with real local Iceberg snapshots, use `bun run sim --full --paced --iceberg`. Both write an interactive report and machine-readable results under `.local/sim/`. See the [simulation guide](sim/README.md) for offline prerequisites, workload definitions and limits.
+
 ## Data and trust boundaries
 
 - The 14-day fixture contains 120 listeners and 6,785 events. The explorer, funnel and creator reports read this snapshot. The experiment scorecard combines fixture and live renders. Live counters exclude the fixture. Shares and completions use starts as their denominator. Upgrade assists count subscriptions per locked click. A dash means there was no denominator.

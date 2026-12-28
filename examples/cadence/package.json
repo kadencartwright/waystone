@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "bun alchemy-test test --timeout 30000",
     "smoke": "bun test/smoke.ts",
+    "sim": "bun sim/run.ts",
     "dev": "vite build && ALCHEMY_TELEMETRY_DISABLED=1 ALCHEMY_DISABLE_VERSION_CHECK=1 bun alchemy dev --stage local"
   },
   "dependencies": {
