@@ -6,7 +6,7 @@ Waystone connects product analytics, a warehouse, feature flags and experiments 
 
 ## Trace the implementation
 
-Open the [interactive architecture walkthrough](docs/architecture.html) locally to follow a listen through ingestion, experiments, Studio and the optional listener importer. Select any step for its source reference. Chapters 4–6 cover the four-feed assumption and the boundary between JSON imports and Parquet storage. The walkthrough documents revision `a2396e6` and works offline. The listener importer in chapters 4–5 has since been removed.
+Open the [interactive architecture walkthrough](docs/architecture.html) locally to follow a listen through ingestion, experiments, Studio and the optional listener importer. Select any step for its source reference. Chapters 4–6 cover the four-feed assumption and the boundary between JSON imports and Parquet storage. The walkthrough documents revision `107017c` and works offline. The listener importer in chapters 4–5 has since been removed.
 
 ## Run locally
 

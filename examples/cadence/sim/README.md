@@ -23,7 +23,7 @@ Run `bun run test` in Cadence for the partial-publication, delayed withdrawal an
 
 ## Reference run on 26 December 2026
 
-On `pure-alchemy` at `7554694` with these changes and Bun 1.4.5, all 100 UI journeys passed. The mixed workload reconciled 720,216 physical rows with 720,072 logical events, including 72 subscriptions. All 144 extra copies came from the injected retries. The separate offline stress case exceeded the 256-event buffer by four actions.
+On `pure-alchemy` at `a0ccc58` with these changes and Bun 1.4.5, all 100 UI journeys passed. The mixed workload reconciled 720,216 physical rows with 720,072 logical events, including 72 subscriptions. All 144 extra copies came from the injected retries. The separate offline stress case exceeded the 256-event buffer by four actions.
 
 | Target captures/s | Scheduled duration | Late waves | SDK decision p95 | SDK decision p99 |
 | ---: | ---: | ---: | ---: | ---: |

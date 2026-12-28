@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Waystone · Architecture walkthrough · a2396e6</title>
+    <title>Waystone · Architecture walkthrough · 107017c</title>
     <style>
       :root {
         color-scheme: light dark;
@@ -643,7 +643,7 @@
     </p>
     <main id="waystone">
       <header class="mast">
-        <div><span class="brand">Waystone</span><span class="version">Architecture · a2396e6</span></div>
+        <div><span class="brand">Waystone</span><span class="version">Architecture · 107017c</span></div>
         <div class="actions">
           <button id="export" disabled>Export notes</button><button id="print">Print walkthrough</button>
         </div>
@@ -659,7 +659,7 @@
           <div class="pages"></div>
           <section id="comparison" class="comparison" aria-label="Where one listen appears">
             <div class="printhead">
-              <span>Waystone · a2396e6</span><span>Reference / Consumer coverage</span>
+              <span>Waystone · 107017c</span><span>Reference / Consumer coverage</span>
             </div>
             <h2>Where would one listen appear?</h2>
             <p class="intro">
@@ -2187,7 +2187,7 @@
           const page = el("article", "page");
           const printhead = el("div", "printhead");
           printhead.append(
-            el("span", "", "Waystone · a2396e6"),
+            el("span", "", "Waystone · 107017c"),
             el("span", "", number + " / " + chapters.length + "    " + chapter.label),
           );
           const heading = el("h1", "", chapter.title);
@@ -2354,7 +2354,7 @@
           el(
             "p",
             "callout",
-            "Source walkthrough at a2396e6. No deployment or production data inspected. Step IDs are stable within this edition.",
+            "Source walkthrough at 107017c. No deployment or production data inspected. Step IDs are stable within this edition.",
           ),
         );
         function openChapter(index, id, remember = true) {
@@ -2385,7 +2385,7 @@
         $("#next").onclick = () => openChapter(active + 1);
         $("#print").onclick = () => window.print();
         $("#export").onclick = () => {
-          const lines = ["# Waystone architecture review · a2396e6", ""];
+          const lines = ["# Waystone architecture review · 107017c", ""];
           for (const [index, text] of [...notes].sort(([a], [b]) => a - b)) {
             lines.push(
               "## " + numbers[index] + " · " + chapters[index].label,

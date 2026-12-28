@@ -27,7 +27,7 @@ The [benchmark](../apps/flags/scripts/benchmark-counters.ts) runs the warehouse 
 | Audit of 2,940 rows                       |                  — |             2,940 |                   — |                  0 |
 | Next tick after restart                   |                  — |                 0 |                   — |                  0 |
 
-The previous columns use the same harness with the warehouse and privacy modules from `cb6b66f`. The script checks the current implementation and fails if projection or cleanup reads grow beyond the fixture's bounds, the counts drift, or the audit repeats after restart. The [regression tests](../apps/flags/test/warehouse-counters.test.ts) also cover duplicates, expiration, rollback, lake replacements, aliases and cache invalidation.
+The previous columns use the same harness with the warehouse and privacy modules from `82390a4`. The script checks the current implementation and fails if projection or cleanup reads grow beyond the fixture's bounds, the counts drift, or the audit repeats after restart. The [regression tests](../apps/flags/test/warehouse-counters.test.ts) also cover duplicates, expiration, rollback, lake replacements, aliases and cache invalidation.
 
 The two reads in each projection come from checking the retention cutoffs. The previous implementation also recounted every retained event and fact after each mixed batch. Expiring a large set of rows still requires work proportional to the data removed. Cleanup costs also depend on matching rows, any local source snapshots and downstream models that need refreshing.
 
