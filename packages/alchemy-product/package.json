@@ -30,6 +30,8 @@
     "./package.json": "./package.json",
     "./Flags": "./src/Flags.ts",
     "./Metrics": "./src/Metrics.ts",
+    "./MetricContract": "./src/MetricContract.ts",
+    "./Otlp": "./src/Otlp.ts",
     "./Audiences": "./src/Audiences.ts",
     "./Experiments": "./src/Experiments.ts",
     "./Server": "./src/Server.ts",

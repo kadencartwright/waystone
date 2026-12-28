@@ -51,6 +51,7 @@ export function verifyPins(kv: { get<T>(key: string): T | undefined }, pins: Pin
 }
 
 export * from "./internal/metrics.ts"
+export * from "./MetricContract.ts"
 export { membership }
 export function metricSql(spec: MetricSpec) {
   const members = membership(spec)

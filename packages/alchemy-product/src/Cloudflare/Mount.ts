@@ -3,6 +3,12 @@ import * as Effect from "effect/Effect";
 import { page } from "../Console/Page.ts";
 import { Capture } from "../Events.ts";
 import type { Config, Json } from "../Flags.ts";
+import {
+  createOtlpTraceHandler,
+  OtlpError,
+  type OtlpHandlerOptions,
+  type OtlpTracePolicy,
+} from "../Otlp.ts";
 import type {
   ProductCoordinator,
   RollingAudienceDefinition,
@@ -104,4 +110,44 @@ export async function mount(
     if (error instanceof SyntaxError) return response(null, 400);
     return response(null, 503);
   }
+}
+
+export type MountOtlpOptions = OtlpHandlerOptions & {
+  /**
+   * How to handle OTLP spans for subjects without active analytics consent:
+   * - `"fail"` (default): fail closed with 403.
+   * - `"skipUnconsented"`: drop spans for unconsented/withdrawn subjects while still failing on conflicts or storage errors.
+   */
+  readonly onUnconsented?: "fail" | "skipUnconsented";
+};
+
+/**
+ * Mount a private allowlisted OTLP/HTTP JSON trace receiver backed by ProductCoordinator.
+ * Retries with identical traceId/spanId deduplicate through capture_receipts.
+ */
+export function mountOtlp(
+  policy: OtlpTracePolicy,
+  app: Runtime,
+  options: MountOtlpOptions = {},
+) {
+  const onUnconsented = options.onUnconsented ?? "fail";
+  return createOtlpTraceHandler(
+    policy,
+    async (events) => {
+      for (const event of events) {
+        try {
+          await app.capture(event);
+        } catch (error) {
+          if (error instanceof CaptureError) {
+            if (error.status === 403 && onUnconsented === "skipUnconsented") continue;
+            if (error.status === 403) throw new OtlpError(403, "Consent required");
+            if (error.status === 409) throw new OtlpError(409, "Conflicting OTLP span replay");
+            if (error.status === 400) throw new OtlpError(400, "Invalid OTLP span");
+          }
+          throw error;
+        }
+      }
+    },
+    options,
+  );
 }
