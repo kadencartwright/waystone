@@ -124,6 +124,18 @@ export function ProfileStore(
         value.revision,
         action,
       ),
+      ...(purpose === "analytics" && action !== "grant"
+        ? [
+            sql(
+              `DELETE FROM rollout_visitors WHERE scope=? AND (subject=? OR subject IN
+          (SELECT member FROM identity_claims WHERE scope=? AND owner=?))`,
+              key,
+              subject,
+              key,
+              subject,
+            ),
+          ]
+        : []),
       ...append(denial),
     ]);
     return value;

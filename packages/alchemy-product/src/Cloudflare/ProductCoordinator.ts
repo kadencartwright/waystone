@@ -15,14 +15,11 @@ import { projectHits, projection, type RollingAudience } from "../Audiences.ts";
 import { productBasinViewSchema, type Lane, type Scope, scopeKey } from "../Contracts.ts";
 import { RecentRow } from "../Domain/ProjectControl.ts";
 import type { InputEvent } from "../Events.ts";
-import {
-  evaluate as evaluateFlags,
-  type Config,
-  type Decision,
-  type Json,
-} from "../Flags.ts";
+import { evaluate as evaluateFlags, type Config, type Decision, type Json } from "../Flags.ts";
 import type { Cell } from "../Identity.ts";
-import { ProfileStore, type Delta } from "./ProfileStore.ts";
+import { rolloutFlag, type RolloutPolicy } from "../Rollouts.ts";
+import { RolloutStore } from "./RolloutStore.ts";
+import { CaptureError, ProfileStore, type Delta } from "./ProfileStore.ts";
 export interface Lake {
   sql: SqlClient;
   visibilityDelayMs?: number;
@@ -36,6 +33,7 @@ export interface RollingAudienceDefinition extends RollingAudience {
 }
 export interface RealtimeConfig {
   readonly flags?: Config;
+  readonly rollouts?: readonly RolloutPolicy[];
   readonly audiences?: readonly RollingAudienceDefinition[];
 }
 const lanes: Lane[] = ["events_v1", "changes_v1"];
@@ -64,6 +62,10 @@ export function ProductCoordinator(
     throw new Error("Invalid product scope");
   const scheduler = DemandScheduler(db, key, mode, alarm);
   const store = ProfileStore(db, scope, scheduler, (rows) => lake.send("events_v1", rows), now);
+  const policies = realtime?.rollouts ?? [];
+  const rollouts = RolloutStore(db, key, policies, now);
+  if (policies.some((p) => realtime?.flags?.flags.some((f) => f.key === p.flag)))
+    throw Error("Rollout keys must be distinct from static flag keys");
   const configuredAudiences = realtime?.audiences ?? [];
   const matchingAudiences = (event: InputEvent) =>
     configuredAudiences.filter(
@@ -71,7 +73,8 @@ export function ProductCoordinator(
     );
   async function capture(event: InputEvent, delta: Delta = {}, revision?: number) {
     const matched = matchingAudiences(event);
-    if (!matched.length)
+    const observation = policies.length ? rollouts.observation(event) : undefined;
+    if (!matched.length && !observation)
       return { ...(await store.capture(event, delta, revision)), realtimeUpdated: false };
     const ts = now();
     const at = event.source === "browser" ? ts : event.at;
@@ -93,34 +96,40 @@ export function ProductCoordinator(
         expiresAt,
       );
     });
-    const hits = projectHits(
-      stmtAdapter,
-      key,
-      event.subject,
-      `${event.source}:${event.uuid}`,
-      event.name,
-      at,
-      ts,
-      event.source,
-    );
-    const result = await store.capture(event, delta, revision, [...ensure, ...hits]);
-    return { ...result, realtimeUpdated: !result.replay };
+    const hits = matched.length
+      ? projectHits(
+          stmtAdapter,
+          key,
+          event.subject,
+          `${event.source}:${event.uuid}`,
+          event.name,
+          at,
+          ts,
+          event.source,
+        )
+      : [];
+    try {
+      const result = await store.capture(event, delta, revision, [
+        ...ensure,
+        ...hits,
+        ...(observation?.projection ?? []),
+      ]);
+      return { ...result, realtimeUpdated: !result.replay && matched.length > 0 };
+    } catch (error) {
+      if (observation && !(error instanceof CaptureError)) await observation.unavailable();
+      throw error;
+    }
   }
   async function evaluate(
     subject: string,
     attributes?: Record<string, Json>,
     keys?: string[],
   ): Promise<{ version: number; decisions: Record<string, Decision> }> {
-    const flags = realtime?.flags;
-    if (!flags) return { version: 0, decisions: {} };
+    const base = realtime?.flags;
+    if (!base && !policies.length) return { version: 0, decisions: {} };
     const ts = now();
     const [audienceRows, profileRows] = await db.batch([
-      statement(
-        `SELECT ${projection} FROM (SELECT ?2 AS env, ?3 AS subject) s`,
-        ts,
-        key,
-        subject,
-      ),
+      statement(`SELECT ${projection} FROM (SELECT ?2 AS env, ?3 AS subject) s`, ts, key, subject),
       statement("SELECT traits FROM profiles WHERE scope=? AND subject=?", key, subject),
     ]);
     const refsRaw = audienceRows[0]?.refs;
@@ -130,8 +139,14 @@ export function ProductCoordinator(
     const storedTraits = Object.fromEntries(
       cells.filter(([, cell]) => cell.op !== "unset").map(([k, cell]) => [k, cell.value as Json]),
     );
+    const staged = await Promise.all(
+      policies.map(async ({ flag }) => {
+        const assignment = await rollouts.assign(flag, subject);
+        return rolloutFlag(flag, assignment.variant === "candidate");
+      }),
+    );
     const decisions = evaluateFlags(
-      flags,
+      { ...base, segments: base?.segments ?? {}, flags: [...(base?.flags ?? []), ...staged] },
       { id: subject, attributes: { ...storedTraits, ...attributes, audiences } },
       { keys, now: ts },
     );
@@ -170,6 +185,7 @@ export function ProductCoordinator(
     }
   }
   async function repair() {
+    await Promise.all(policies.map((p) => rollouts.status(p.flag)));
     await scheduler.repair([
       ...lanes.map((lane) => AppendOutbox(key, lane).pending("lake")),
       statement(
@@ -210,5 +226,5 @@ export function ProductCoordinator(
         Option.getOrThrow(S.decodeUnknownOption(RecentRow)({ ...r, consent: "granted" })),
       );
   }
-  return { ...store, capture, evaluate, drain, repair, recent };
+  return { ...store, capture, evaluate, drain, repair, recent, rollouts };
 }

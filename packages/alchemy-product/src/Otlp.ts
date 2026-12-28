@@ -1,3 +1,4 @@
+import { rolloutStages } from "./Rollouts.ts";
 import type { InputEvent } from "./Events.ts";
 
 export type OtlpAttributeRule =
@@ -367,8 +368,6 @@ export function createOtlpTraceHandler(
   };
 }
 
-const DEFAULT_ROLLOUT_STAGES = ["off", "employee", "team", "5%", "25%", "100%"] as const;
-
 export type RolloutOtlpOptions = {
   readonly serviceName?: string;
   readonly stages?: readonly string[];
@@ -382,7 +381,7 @@ export type RolloutOtlpOptions = {
  * (`exposure`, `request`, `invite_created`, `first_guest_joined`).
  */
 export function rolloutOtlpPolicy(options: RolloutOtlpOptions = {}): OtlpTracePolicy {
-  const stages = options.stages ?? DEFAULT_ROLLOUT_STAGES;
+  const stages = options.stages ?? rolloutStages;
   const baseAttributes: Record<string, OtlpAttributeRule> = {
     revision: { type: "hex", length: 64 },
     visitor: { type: "hex", length: 32 },

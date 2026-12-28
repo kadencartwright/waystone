@@ -9,10 +9,9 @@ import {
   type OtlpHandlerOptions,
   type OtlpTracePolicy,
 } from "../Otlp.ts";
-import type {
-  ProductCoordinator,
-  RollingAudienceDefinition,
-} from "./ProductCoordinator.ts";
+import type { ProductCoordinator, RollingAudienceDefinition } from "./ProductCoordinator.ts";
+import { rolloutStages, type RolloutPolicy } from "../Rollouts.ts";
+import { RolloutConflict } from "./RolloutStore.ts";
 import { CaptureError } from "./ProfileStore.ts";
 
 export type Runtime = ReturnType<typeof ProductCoordinator>;
@@ -27,6 +26,7 @@ export type Settings = {
   project: string;
   tenant: string;
   flags?: Config;
+  rollouts?: readonly RolloutPolicy[];
   audiences?: readonly RollingAudienceDefinition[];
 };
 export const denied = () =>
@@ -60,6 +60,34 @@ export async function mount(
   }
   if (pathname === "/_product/flags" && request.method === "GET") {
     return response(await app.evaluate(session.subject, session.attributes));
+  }
+  const rollout = /^\/_product\/rollouts\/([A-Za-z0-9._-]+)$/.exec(pathname);
+  if (rollout) {
+    if (!session.operator) return response(null, 403);
+    const flag = rollout[1];
+    try {
+      if (request.method === "GET")
+        return response({
+          ...(await app.rollouts.status(flag)),
+          history: await app.rollouts.history(flag),
+        });
+      if (request.method !== "POST") return response(null, 405);
+      const body = JSON.parse(await Effect.runPromise(BoundedUpload(request, { expanded: 4096 })));
+      if (
+        !body ||
+        typeof body.revision !== "string" ||
+        !Number.isSafeInteger(body.generation) ||
+        !Number.isSafeInteger(body.version) ||
+        !rolloutStages.includes(body.target)
+      )
+        return response(null, 400);
+      return response(await app.rollouts.change(flag, body, body.target, session.subject));
+    } catch (error) {
+      if (error instanceof RolloutConflict) return response(null, 409);
+      if (error instanceof UploadError) return response(null, error.status);
+      if (error instanceof SyntaxError) return response(null, 400);
+      return response(null, 503);
+    }
   }
   const current = await app.consent(session.subject);
   if (pathname === "/_product/session" && request.method === "GET") {
@@ -99,7 +127,7 @@ export async function mount(
       return response(null, 400);
     }
     const result = await app.capture(event, {}, current.revision);
-    if (options.flags && result.realtimeUpdated) {
+    if ((options.flags || options.rollouts?.length) && result.realtimeUpdated) {
       const flags = await app.evaluate(session.subject, session.attributes);
       return response({ ...result, flags });
     }
@@ -125,11 +153,7 @@ export type MountOtlpOptions = OtlpHandlerOptions & {
  * Mount a private allowlisted OTLP/HTTP JSON trace receiver backed by ProductCoordinator.
  * Retries with identical traceId/spanId deduplicate through capture_receipts.
  */
-export function mountOtlp(
-  policy: OtlpTracePolicy,
-  app: Runtime,
-  options: MountOtlpOptions = {},
-) {
+export function mountOtlp(policy: OtlpTracePolicy, app: Runtime, options: MountOtlpOptions = {}) {
   const onUnconsented = options.onUnconsented ?? "fail";
   return createOtlpTraceHandler(
     policy,

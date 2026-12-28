@@ -21,9 +21,7 @@ export function define(settings: Settings) {
         env.MODE,
         Date.now,
         settings.batchLimit,
-        settings.flags || settings.audiences
-          ? { flags: settings.flags, audiences: settings.audiences }
-          : undefined,
+        settings,
       ),
     mount: mount.bind(null, settings),
   };

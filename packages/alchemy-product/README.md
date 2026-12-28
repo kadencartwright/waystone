@@ -32,6 +32,51 @@ Operational D1 holds the current consent fence and the transactionally appended 
 
 The default `repairSweep` mode performs one hourly D1 batch to discover abandoned work and clean expired receipts. It issues no idle lake queries. Pass `{ mode: "preArmedPermit" }` to `stackProps` to omit the cron and require a durable alarm before a transactional write can commit. A strict-mode alarm fences old writers before checking for work.
 
+## Staged rollouts
+
+Apply [the rollout migration](migrations/0003_rollouts.sql) and add a policy to the Cloudflare product settings. Each policy creates a boolean flag with a `control` fallback and a `candidate` variant. Give it a key distinct from static flags. Staff membership and telemetry health come from the host.
+
+```ts
+import { define } from "@waystone/alchemy-product/Cloudflare"
+import { mountOtlp } from "@waystone/alchemy-product/Cloudflare/Mount"
+import { rolloutOtlpPolicy } from "@waystone/alchemy-product/Otlp"
+
+const product = define({
+  project: "bookshop",
+  tenant: "demo",
+  events: [],
+  rollouts: [{
+    flag: "checkout",
+    revision: checkoutReleaseDigest,
+    generation: 1,
+    audience: id => pilot.has(id) ? "employee" : team.has(id) ? "team" : "sample",
+    healthy: async () => telemetry.hasFreshHeartbeat(),
+  }],
+})
+const app = product.live(env, alarm)
+const traces = mountOtlp(rolloutOtlpPolicy(), app, { authorize: verifyGateway })
+const assignment = await app.rollouts.assign("checkout", visitor)
+```
+
+Use a unique lowercase 64-character hex digest for each flag release. Increase the generation on every deployment that changes its release or policy. A new generation starts off. Its first promotion fences older generations. The same subject stays in the same percentage bucket through both ramps.
+
+Use a stable server-issued pseudonymous visitor ID (32 hex digits, excluding the all-zero ID). Check the assignment at the gateway and attach the returned fields to the corresponding OTLP `exposure` or `request` span. Route private OTLP/HTTP JSON requests to `traces` and authenticate the sender. The analytics grant must belong to that same visitor. Browser events cannot advance a rollout. Ordinary flag reads use `app.evaluate` or `GET /_product/flags`.
+
+| Current stage | Candidate traffic | Evidence required to advance |
+| --- | --- | --- |
+| off | None | Healthy telemetry |
+| employee | Pilot employees | 1 distinct candidate visitor |
+| team | Pilot and team | 2 distinct candidate visitors |
+| 5% | Staff and a stable 5% sample | 3 distinct non-staff candidate visitors |
+| 25% | Staff and a stable 25% sample | 3 distinct non-staff candidate visitors |
+| 100% | Everyone | Final stage, guardrails remain active |
+
+Every advance requires healthy telemetry and an operator decision. Each stage starts with zero credited visitors. D1 retains at most the required sample for each gate, removes withdrawn visitors, and clears the sample on transition. A trusted candidate error or a duration of at least 2,000 ms stops the rollout in the same D1 transaction as its capture receipt. A failed capture due to a storage error attempts a separate emergency stop. If D1 itself is unreachable, the gateway must serve control on errors. Turn off any downstream decision caching for these flags.
+
+The host's health probe should check recent end-to-end delivery independently of candidate traffic. Active assignment, status, promotion and coordinator repair check health. A false result, exception or two-second timeout stops an active stage. Use `app.rollouts.snapshot(flag)` for a read without a probe or side effects. Schedule status checks if you need detection during idle periods between repair sweeps.
+
+Use an authenticated operator session with the existing product mount. `GET /_product/rollouts/checkout` returns stage, version, gate progress, next stage and up to 100 audit entries. Send a same-origin POST to that path with the returned `revision`, `generation`, `version` and a `target` equal to `nextStage` or `"off"`. Stale writes and skipped stages return HTTP 409. The emergency stop bypasses telemetry. The host supplies the operator ID from the authenticated session.
+
 ## Local tests
 
 From this package directory, run `pnpm test` with Bun installed. The suite covers crash recovery, byte limits, retries, scoped queries, consent, browser builds, and a one-day idle simulation. The SQLite provider only implements a subset of DataFusion. A separate local D1 database plays the role of the lake inside workerd.
